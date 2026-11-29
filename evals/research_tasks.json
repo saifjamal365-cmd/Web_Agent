@@ -1,0 +1,10 @@
+[
+  {"id": "res-longest-battery", "category": "research: compare a table", "request": "On http://127.0.0.1:8765/table.html, which laptop has the longest battery life and what does it cost?", "expect_all": ["Zen Pad", "749"]},
+  {"id": "res-cheapest-16gb", "category": "research: filter + compare", "request": "On http://127.0.0.1:8765/table.html, which laptop with at least 16 GB of memory is the cheapest, and what is its price?", "expect_all": ["Aero", "999"]},
+  {"id": "res-list-total", "category": "research: add up", "request": "On http://127.0.0.1:8765/list.html, what is the total price if I buy one of each product?", "expect_any": ["1056.5", "1,056.5"]},
+  {"id": "res-friday", "category": "research: two pages", "request": "Is Tiny Shop (http://127.0.0.1:8765/index.html) open on Fridays? Check its pages.", "expect_any": ["closed", "not open", "isn't open", "is not open"]},
+  {"id": "res-travel-count", "category": "research: count", "request": "How many books are in the Travel category on https://books.toscrape.com?", "expect_any": ["11"]},
+  {"id": "res-einstein-quotes", "category": "research: count on a page", "request": "On the first page of https://quotes.toscrape.com, how many quotes are by Albert Einstein?", "expect_any": ["3", "three"]},
+  {"id": "res-book-price", "category": "research: find an item", "request": "What is the price of the book 'Tipping the Velvet' on books.toscrape.com?", "expect_all": ["53.74"]},
+  {"id": "ar-res-founded", "category": "research (Arabic)", "request": "متى تأسس المتجر الموجود على http://127.0.0.1:8765/about.html وفي أي مدينة؟", "expect_all": ["2019"], "expect_any": ["عمّان", "عمان", "Amman"]}
+]

@@ -13,6 +13,7 @@ import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -40,6 +41,7 @@ class NewTask(BaseModel):
     request: str = Field(min_length=3, max_length=2000)
     conversation_id: str | None = Field(default=None, max_length=36)
     start_url: str | None = Field(default=None, max_length=2000)
+    source: Literal["user", "eval"] = "user"     # eval: from the eval scripts (traced in "web-agent-eval")
 
     @field_validator("request")
     @classmethod
@@ -100,7 +102,7 @@ def health() -> dict:
 
 @app.post("/api/tasks", dependencies=[Depends(require_key)], status_code=201)
 def create_task(body: NewTask) -> dict:
-    task = db.create_task(body.request, body.conversation_id, body.start_url)
+    task = db.create_task(body.request, body.conversation_id, body.start_url, source=body.source)
     try:
         dispatch.submit(task["id"])
     except Exception as exc:

@@ -71,6 +71,9 @@ How you work:
   facts only the person knows (their message text, personal details, a choice that matters to them).
 - A follow-up that says "it", "this", "the image", "فيها", "فيه", "هذه" means the thing the latest question in
   EARLIER IN THIS CHAT was about (a file, a page, a product): work on that again, never ask which one.
+- What a photo, picture, cover, logo or chart on a page shows, or its colours: open the page and call look with
+  your question. Page text, "img"/"src" searches and image addresses cannot show a picture; clicking a picture
+  opens a viewer, where you look once too (never click through the other pictures).
 - Images the person gave (list_files marks them "image"): look with file="<name>" sees the file itself, read_file
   gives all its text. Plain look only sees the browser page, never your files.
 - After you create or change something (typed into a sheet, saved a document, moved a card, changed settings),

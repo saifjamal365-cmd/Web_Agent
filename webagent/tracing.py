@@ -31,9 +31,10 @@ import contextvars
 import functools
 import json
 import logging
+import re
 from typing import Any, Callable
 
-from webagent.config import settings
+from webagent.config import ROOT, settings
 
 log = logging.getLogger(__name__)
 _enabled = False
@@ -343,17 +344,94 @@ def person(asked: dict, answer: Any) -> None:
         log.warning("MLflow person span failed: %s", exc)
 
 
+# ---------------------------------------------------------------- experiments, versions, tags
+
+EXPERIMENTS = {"user": "web-agent", "watch": "web-agent", "eval": "web-agent-eval"}
+_models: dict[str, str] = {}          # experiment name -> MLflow LoggedModel id of this agent version
+_version: str | None = None
+
+
+def agent_version() -> str:
+    """The code version the worker runs: WA_AGENT_VERSION, else the git commit (+"-dirty" when webagent/ has
+    uncommitted changes), else "dev". Each version is an MLflow LoggedModel: the UI's "Agent versions" page then
+    shows every trace and evaluation per version, so a change can be compared with the one before."""
+    global _version
+    if _version is None:
+        import os
+        import subprocess
+
+        _version = os.environ.get("WA_AGENT_VERSION", "").strip()
+        if not _version:
+            try:
+                run = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, timeout=5,  # noqa: E731
+                                                cwd=ROOT).stdout.strip()
+                sha = run("rev-parse", "--short", "HEAD")
+                _version = (sha + ("-dirty" if run("status", "--porcelain", "--", "webagent") else "")) if sha else "dev"
+            except Exception:
+                _version = "dev"
+    return _version
+
+
+_TYPES = [   # first match wins; a rough label to filter and compare traces by kind of task
+    ("picture", None),
+    ("email", re.compile(r"\b(e-?mail|gmail|inbox|outlook|reply to)\b|بريد", re.I)),
+    ("form", re.compile(r"\b(form|fill|sign ?up|register|contact|book(ing)? a)\b|نموذج|استمارة", re.I)),
+    ("files", re.compile(r"\b(file|upload|download|pdf|attach(ment)?|csv|excel|docx?)\b|ملف", re.I)),
+    ("shopping", re.compile(r"\b(cart|buy|order|checkout|price|cheapest|amazon|shop|store|product)\b|سعر|شراء|سلة", re.I)),
+    ("desktop", re.compile(r"\b(desktop|notepad|calculator app|window|excel app)\b", re.I)),
+]
+
+
+def task_type(request: str) -> str:
+    from webagent.agent import tools as T
+
+    if T.picture_task(request):
+        return "picture"
+    for name, rx in _TYPES[1:]:
+        if rx.search(request or ""):
+            return name
+    return "lookup"
+
+
+def _use_experiment(source: str) -> None:
+    """Point this task's trace at its experiment (the worker runs one task at a time) and at this agent version."""
+    import mlflow
+
+    name = EXPERIMENTS.get(source, "web-agent")
+    mlflow.set_experiment(name)
+    key = f"{mlflow.get_tracking_uri()} {name}"    # tests use other stores
+    try:
+        if key in _models:
+            mlflow.set_active_model(model_id=_models[key])
+        else:
+            _models[key] = mlflow.set_active_model(name=f"web-agent-{agent_version()}").model_id
+    except Exception as exc:  # versions are a help, never a reason to lose the trace
+        log.warning("MLflow agent version not set: %s", exc)
+
+
 @contextlib.contextmanager
-def task_trace(task_id: str, request: str):
-    """One top-level trace per task, tagged with the task id so it can be found in the MLflow UI."""
+def task_trace(task_id: str, request: str, source: str = "user", conversation_id: str | None = None):
+    """One top-level trace per task, in the experiment for its source ("web-agent" for real use and watches,
+    "web-agent-eval" for the eval scripts), tagged so traces can be filtered and compared in the MLflow UI."""
     if not setup():
         yield _Handle()
         return
     import mlflow
 
+    try:
+        _use_experiment(source)
+    except Exception as exc:
+        log.warning("MLflow experiment not switched: %s", exc)
+    tags = {"task_id": task_id, "source": source, "task_type": task_type(request),
+            "language": "ar" if re.search(r"[؀-ۿ]", request or "") else "en",
+            "agent_version": agent_version(), "model": settings.model, "vision_model": settings.vision_model}
+    if conversation_id:
+        tags["conversation_id"] = conversation_id
     with span(f"task {task_id}", "AGENT", inputs={"request": request}, attrs={"task_id": task_id}) as h:
         try:
-            mlflow.update_current_trace(tags={"task_id": task_id}, request_preview=request[:1000])
+            mlflow.update_current_trace(tags=tags, request_preview=request[:1000])
+            if conversation_id:   # MLflow's Sessions page groups the turns of one chat
+                mlflow.update_current_trace(metadata={"mlflow.trace.session": conversation_id})
         except Exception:
             pass
         yield h

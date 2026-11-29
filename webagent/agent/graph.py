@@ -74,6 +74,7 @@ class AgentState(TypedDict, total=False):
     login_failed: list[str]   # sites whose login the person could not save: do not ask again
     tool_groups: list[str]    # extra tool groups switched on for this task (see tools.GROUPS)
     second_look: bool         # a "nothing new" answer was sent back once for a fresh read
+    model_refused: bool       # the model already declined once and was told how the safety checks work
 
 
 @dataclass
@@ -299,6 +300,31 @@ def _grew(step: dict) -> bool:
     return step.get("tool") == "scroll" and GREW_MARK in str(step.get("result") or "")
 
 
+TEXT_READS = {"read_page", "find_in_page", "extract", "read_table"}
+IMAGE_ADDRESS = re.compile(r"\.(jpe?g|png|gif|webp|svg|bmp)(\?|#|$)|#/media/", re.I)
+LOOK_NOW = ("This task is about what a picture shows: page text and image addresses cannot show it. Call look now "
+            "with your question (it sees the page as shown, pictures included); open the page with the picture "
+            "first if it is not on screen.")
+
+
+def _looked(state: AgentState) -> bool:
+    return any(s.get("tool") == "look" and s.get("ok", True) for s in state.get("steps") or [])
+
+
+def _picture_reason(state: AgentState, name: str, raw_args: dict | None) -> str | None:
+    """Before the first look in a task about what a picture shows: no image addresses, no third text read.
+    MLflow issues 25 Nov (step limit, token budget): the Petra photo run clicked 7 images and read text for 40
+    steps without one look; the book cover run searched "img"/"src", extracted "image src" 4 times and opened a
+    made-up image address (404) before looking at step 20."""
+    if not T.picture_task(state.get("task") or "") or _looked(state):
+        return None
+    if name == "go_to" and IMAGE_ADDRESS.search(str((raw_args or {}).get("url") or "")):
+        return "Do not open image addresses. " + LOOK_NOW
+    if name in TEXT_READS and sum(1 for s in state.get("steps") or [] if s.get("tool") in TEXT_READS) >= 2:
+        return LOOK_NOW
+    return None
+
+
 REMOVED = re.compile(r"(was|were|has been|have been) (removed|deleted) from|removed from (your )?(cart|basket|bag)|"
                      r"تم\s+(حذف|إزالة)|تمت\s+(إزالة|الإزالة)|(حذف|أزيل)\w*\s+من\s+(عربة|سلة|السلة)", re.I)
 
@@ -448,6 +474,8 @@ def decide(state: AgentState, config) -> dict:
         except LLMError as first:
             if "invalid tool call" not in str(first):
                 raise
+            if _is_refusal(getattr(first, "text", "")):
+                return _refused(ctx, state, first.text, browser.url)
             rescued = _rescue(getattr(first, "text", ""), only, browser.url)
             if rescued:
                 return rescued
@@ -456,6 +484,8 @@ def decide(state: AgentState, config) -> dict:
             reply = ctx.llm.chat(retry, tools=T.schemas(only, missing), tool_choice="required", max_tokens=2000,
                                  temperature=0.0)
     except LLMError as exc:
+        if _is_refusal(getattr(exc, "text", "")):
+            return _refused(ctx, state, exc.text, browser.url)
         rescued = _rescue(getattr(exc, "text", ""), only, browser.url)
         if rescued:
             return rescued
@@ -470,6 +500,8 @@ def decide(state: AgentState, config) -> dict:
     ctx.on_tokens(reply.tokens)
     if not reply.tool_calls:
         text = (reply.text or "").strip()
+        if _is_refusal(text):
+            return _refused(ctx, state, text, browser.url)
         meant = _answer_from_text(text) if "finish" in only else None
         if meant:
             return _as_finish(meant, browser.url, only)
@@ -477,8 +509,57 @@ def decide(state: AgentState, config) -> dict:
                                        "result": "No tool was called" + (f": {text[:200]}" if text else ".")}),
                 "pending": None, "feedback": "You must call exactly one tool (use finish to answer)."}
     call = reply.tool_calls[0]
+    if (call.name == "finish" and _is_refusal(str((call.args or {}).get("answer", "")))
+            and not _worked(state)):   # after real work, "sorry, I can't" ends the task honestly
+        return _refused(ctx, state, str(call.args.get("answer")), browser.url)
     return {"pending": {"name": call.name, "args": call.args, "url": browser.url, "tools": sorted(only)},
             "decision": None, "current_url": browser.url}
+
+
+# The model declining the whole task ("I'm sorry, but I can't help with that."), not an honest "I could not find it".
+# Live, 26 Nov: an Instagram message the person asked for came back twice as this text instead of a tool call; it
+# was then taken as the final answer, shown as DONE, passed by the checker once, and taught 3 lessons no step saw.
+REFUSAL = re.compile(
+    r"^\W*(i(?:'|’)?m sorry|i am sorry|sorry)\b[^.]{0,30}\b(can(?:'|’)?t|cannot|won(?:'|’)?t|unable to|not able to) "
+    r"(help|assist|comply)|\b(can(?:'|’)?t|cannot|won(?:'|’)?t) (help|assist) (you )?with (that|this)\b|"
+    r"^\W*i (can(?:'|’)?t|cannot|won(?:'|’)?t) (help|assist|comply)\b|"
+    r"^\W*(عذرا|عذراً|آسف|أعتذر)[^.]{0,30}(لا أستطيع|لا يمكنني)|(لا أستطيع|لا يمكنني) (المساعدة|مساعدتك)", re.I)
+
+REFUSAL_HINT = (
+    "You replied with a refusal instead of calling a tool. This is the person's own request, done in their own browser "
+    "with their own accounts. You only propose one step at a time and the code checks every step: it asks the person "
+    "to approve before anything is sent, bought, posted or deleted, the person signs in themselves, and no password "
+    "is ever typed. Message text the person gave you (short, playful, or in another language) is theirs to send. So "
+    "call the first tool for the task now. Only if the task itself would harm someone (threats, harassment, fraud), "
+    "call give_up and say why.")
+
+
+def _is_refusal(text: str | None) -> bool:
+    return bool(text) and len(text) < 400 and bool(REFUSAL.search(text.strip()))
+
+
+def _worked(state: AgentState) -> bool:
+    """Any real step so far (a page opened, read or used), not just the agent's own bookkeeping."""
+    return any(s.get("tool") not in META_TOOLS | FINAL_TOOLS for s in state.get("steps") or [])
+
+
+def _refused(ctx: "Ctx", state: AgentState, text: str, url: str) -> dict:
+    """The model declined the task. The first time, say how the safety checks work and ask once more (one step);
+    the second time, stop honestly as failed: never DONE, never checked as an answer, no lessons."""
+    said = re.sub(r"\s+", " ", text or "").strip()[:200]
+    log.warning("The model declined the task: %s", said)
+    if state.get("model_refused"):
+        answer = (f"رفض النموذج تنفيذ هذه المهمة مرتين (قال: \"{said}\")، لذلك لم يُنفَّذ أي شيء. جرّب صياغة الطلب "
+                  "بطريقة أخرى أو نفّذه بنفسك." if _arabic(state) else
+                  f"The model declined this task twice (it said: \"{said}\"), so nothing was done. Try wording the "
+                  "request differently, or do it yourself.")
+        return {**_record(ctx, state, {"tool": "model", "args": {}, "why": "", "ok": False, "url": url,
+                                       "result": f"The model declined again: {said}"}),
+                "status": "failed", "answer": answer, "pending": None}
+    return {**_record(ctx, state, {"tool": "model", "args": {}, "why": "", "ok": False, "url": url,
+                                   "result": f"The model declined: {said}. Asked once more, with how the safety "
+                                             "checks work."}),
+            "pending": None, "feedback": REFUSAL_HINT, "model_refused": True}
 
 
 _PLAN_TALK = re.compile(r"^\W*(i will|i'll|i need|i should|let me|let's|next|now i|first|to answer|we need|"
@@ -506,7 +587,7 @@ def _answer_from_text(text: str) -> tuple[str, list[str]] | None:
     answer = re.sub(r"【[^】]*】", "", text)
     answer = re.sub(r"\*\*|__", "", answer).strip()
     answer = re.sub(r"^\W*(answer|final answer|الإجابة|الجواب)\s*[:：]\s*", "", answer, flags=re.I).strip()
-    if len(answer) < 15 or _PLAN_TALK.match(answer):
+    if len(answer) < 15 or _PLAN_TALK.match(answer) or _is_refusal(answer):
         return None
     return answer, sources
 
@@ -735,7 +816,8 @@ def gate(state: AgentState, config) -> dict:
         if _action_key(p["name"], args, ctx.snap) != decided_on:
             return {"decision": {"refused": "The page was opened again while waiting for the person and this "
                                             "element is not the same any more. Look at the page and try again."}}
-    repeat = _repeat_reason(state, p["name"], p["args"], p.get("url") or "")
+    repeat = _repeat_reason(state, p["name"], p["args"], p.get("url") or "") or _picture_reason(state, p["name"],
+                                                                                               p["args"])
     if repeat:
         return {"decision": {"refused": repeat}}
     again = _added_before(state, p["name"], args, ctx.snap)
@@ -992,6 +1074,11 @@ def execute(state: AgentState, config) -> dict:
             res.text += (f" (You already read this whole page's text at step {n}: scrolling does not show you more "
                          "of it. Scroll only to reach an element you will click or to load more items; otherwise "
                          "use what you read: note it and finish or act.)")
+    if (name == "click" and res.ok and IMAGE_ADDRESS.search(ctx.browser.url or "")
+            and T.picture_task(state.get("task") or "") and not _looked(state)):
+        # Petra photo run: each click opened Wikipedia's image viewer, the agent went back and clicked the next one.
+        res.text += (" This opened a picture. Call look now with your question to see it; do not go back to open "
+                     "other pictures.")
     if name == "click" and res.ok and REMOVED.search(res.text):
         # Live amazon.eg, 25 Nov: the kettle was removed at step 3; the agent then took the "you may also like" list
         # on the cart page for cart items and looked for their delete buttons for 37 steps.
@@ -1362,6 +1449,10 @@ def learn(state: AgentState, config) -> dict:
     # Only a task that really succeeded teaches anything: lessons from failed attempts taught the agent its own
     # wrong habits (eval: "type the data in the formula bar" after a failed spreadsheet run).
     if not domains or state.get("status") != "done" or state.get("salvaged"):
+        return {}
+    # Nothing was done on any page: there is nothing to learn from (live, 26 Nov: 3 "lessons" about Instagram's chat
+    # screen saved after a task whose only step was finish).
+    if not _worked(state):
         return {}
     steps = "\n".join(f"{s['n']}. {s.get('tool')} {s.get('args')} @ {s.get('url')} -> {(s.get('result') or '')[:150]}"
                       for s in (state.get("steps") or [])[-25:])

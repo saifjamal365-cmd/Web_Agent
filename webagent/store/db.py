@@ -58,6 +58,9 @@ class Task(Base):
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     current_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     watch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # Who asked: "user" (dashboard, API), "eval" (scripts/eval*.py), "watch" (a scheduled repeat). Decides the MLflow
+    # experiment the trace goes to, so test runs do not mix with real use.
+    source: Mapped[str | None] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -195,7 +198,7 @@ def task_dict(t: Task) -> dict:
         "id": t.id, "conversation_id": t.conversation_id, "request": t.request, "start_url": t.start_url,
         "status": t.status, "answer": t.answer, "sources": t.sources or [], "plan": t.plan or [],
         "error": t.error, "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
-        "watch_id": t.watch_id,
+        "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -203,10 +206,10 @@ def task_dict(t: Task) -> dict:
 
 
 def create_task(request: str, conversation_id: str | None = None, start_url: str | None = None,
-                watch_id: str | None = None) -> dict:
+                watch_id: str | None = None, source: str | None = None) -> dict:
     with session() as s:
         t = Task(request=request, conversation_id=conversation_id or uuid.uuid4().hex[:12], start_url=start_url,
-                 sources=[], plan=[], watch_id=watch_id)
+                 sources=[], plan=[], watch_id=watch_id, source=source or ("watch" if watch_id else "user"))
         s.add(t)
         s.flush()
         return task_dict(t)

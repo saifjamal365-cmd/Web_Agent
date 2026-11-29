@@ -205,7 +205,7 @@ def run_one(spec, timeout=420):
     STATE.clear()
     RUN["id"] = str(time.time())
     t0 = time.time()
-    t = call("POST", "/api/tasks", {"request": spec["request"]})
+    t = call("POST", "/api/tasks", {"request": spec["request"], "source": "eval"})
     approvals, approved = 0, []
     while time.time() - t0 < timeout:
         d = call("GET", f"/api/tasks/{t['id']}")

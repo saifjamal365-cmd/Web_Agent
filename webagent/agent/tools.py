@@ -138,7 +138,8 @@ class Extract(BaseModel):
 
 class Look(BaseModel):
     """Look with a vision model at a screenshot of the page, or at an image file the person gave you (file=).
-    Use on the page only when the text list is not enough (images, charts, icons, canvas, the visual layout)."""
+    Use it whenever the answer is in how the page looks, not in its text: what a photo, picture, cover, logo or
+    chart shows, colours, icons, a canvas, the layout. Page text and image addresses cannot show a picture."""
     question: str
     file: str = Field(default="", description="An image file from list_files (png, jpg, webp...) to look at "
                                               "instead of the page")
@@ -335,6 +336,22 @@ def missing_groups(groups, helper: bool = False) -> list[str]:
     if not D.available():
         out = [g for g in out if g != "desktop"]
     return out
+
+# A question whose answer is in how something looks (needs look, not page text). MLflow issues 25 Nov: "what the
+# main photo shows" and "what the cover picture looks like" were read as text tasks (img/src searches, image
+# viewers, made-up image addresses) until the step limit.
+PICTURE_TASK = re.compile(
+    r"\b(photos?|pictures?|images?|screenshots?|covers?|logos?|icons?|charts?|graphs?|diagrams?|banners?)\b"
+    r"[^.?!]{0,80}\b(shows?|showing|shown|looks? like|depicts?|colou?rs?)\b|"
+    r"\b(describe|what is (in|on))\b[^.?!]{0,40}\b(photos?|pictures?|images?|covers?|logos?|charts?)\b|"
+    r"\bcolou?rs? of\b|ماذا (تظهر|يظهر|في) ال?صورة|شكل ال?(صورة|غلاف|شعار)|\b(لون|ألوان)\b", re.I)
+WANTS_FILE = re.compile(r"\b(download|save|attach|upload|send)\b|حمّل|تحميل|نزّل|احفظ", re.I)
+
+
+def picture_task(task: str) -> bool:
+    """The task asks what a picture shows (not for the image file itself)."""
+    return bool(PICTURE_TASK.search(task or "")) and not WANTS_FILE.search(task or "")
+
 
 TASK_WORDS = {
     "tables": r"\btables?\b|compar|\bspecs?\b|specification|schedule|timetable|price list|ranking|standings|"

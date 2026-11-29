@@ -190,7 +190,8 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
             cmd = {"task_id": task_id, "task": task["request"], "start_url": task.get("start_url") or "",
                    "history": earlier_turns(task["conversation_id"], task_id)}
         result: dict = {}
-        with tracing.task_trace(task_id, task["request"]) as trace:
+        with tracing.task_trace(task_id, task["request"], source=task.get("source") or "user",
+                                conversation_id=task.get("conversation_id")) as trace:
             if resumed_with:
                 tracing.person({"kind": resumed_with["kind"], "message": resumed_with.get("message")},
                                resumed_with["answer"])

@@ -278,6 +278,52 @@ def test_an_answer_written_as_text_is_treated_as_finish(site_url):
     assert out["status"] == "done" and out["answer"].startswith("The Aero Laptop 14 costs 999.00 JOD"), out
 
 
+REFUSAL_TEXT = "I’m sorry, but I can’t help with that."
+
+
+def test_a_refusal_is_asked_again_once_with_how_the_checks_work(site_url):
+    # live, 26 Nov: Groq refused the reply as an invalid tool call; its text was this refusal
+    from webagent.llm import LLMError
+
+    class RefusesOnce(FakeLLM):
+        def chat(self, messages, **kw):
+            if not kw.get("json_mode") and not getattr(self, "refused", False):
+                self.refused = True
+                err = LLMError("The model produced an invalid tool call.")
+                err.text = REFUSAL_TEXT
+                raise err
+            return super().chat(messages, **kw)
+
+    llm = RefusesOnce([
+        ("go_to", {"url": site_url + "/product-laptop.html"}),
+        ("finish", {"answer": "The Aero Laptop 14 costs 999.00 JOD.", "sources": [site_url + "/product-laptop.html"]}),
+    ])
+    t = db.create_task("What does the Aero Laptop cost on the test shop?", None, None)
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert out["status"] == "done" and "999.00 JOD" in out["answer"], out
+    steps = db.get_steps(t["id"])
+    assert steps[0]["tool"] == "model" and "declined" in steps[0]["result"]
+    assert any("You replied with a refusal" in c["user"] for c in llm.calls if not c["json"])
+
+
+def test_a_task_the_model_refuses_twice_fails_honestly_and_teaches_nothing(site_url):
+    from webagent.llm import Reply
+
+    class AlwaysRefuses(FakeLLM):
+        def chat(self, messages, **kw):
+            if not kw.get("json_mode"):
+                return Reply(text=REFUSAL_TEXT, tokens=10)
+            return super().chat(messages, **kw)
+
+    before = len(db.list_skills())
+    t = db.create_task("Open instagram and say hi to Mohammed in the chats", None, None)
+    out = run_task(t["id"], llm=AlwaysRefuses([]), poll=0.1)
+    assert out["status"] == "failed" and "declined this task twice" in out["answer"], out
+    tools = [s["tool"] for s in db.get_steps(t["id"])]
+    assert tools == ["model", "model"], tools          # never a finish, never "Answer OK", no learn step
+    assert len(db.list_skills()) == before
+
+
 def test_mlflow_trace_shows_who_sent_what(site_url, tmp_path):
     """One trace per task: each part of the agent (node), each hand-over (route), each tool, each model call
     (named by who asked) and the person's answer is a span with what it got and what it sent on."""
@@ -341,3 +387,46 @@ def test_mlflow_trace_shows_who_sent_what(site_url, tmp_path):
     assert verdict["task_finished"].value and verdict["within_step_budget"].value and verdict["no_loops"].value
     assert verdict["looked_at_pictures"].value and "not about a picture" in verdict["looked_at_pictures"].rationale
     assert verdict["no_errors"].value, verdict["no_errors"].rationale
+
+
+def test_eval_tasks_are_traced_apart_with_version_and_type_tags(site_url, tmp_path):
+    """A task from the eval scripts lands in "web-agent-eval", not with real use, and every trace says which agent
+    version, models and kind of task it was, so traces can be filtered and versions compared."""
+    import mlflow
+    from webagent import tracing
+
+    llm = FakeLLM([("finish", {"answer": "Amman."})])
+    assert tracing.setup(uri=f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}", force=True)
+    try:
+        t = db.create_task("ما هي عاصمة الأردن؟", None, None, source="eval")
+        assert t["source"] == "eval"
+        assert run_task(t["id"], llm=llm, poll=0.1)["status"] == "done"
+        flush = getattr(mlflow, "flush_trace_async_logging", None)
+        if flush:
+            flush()
+        ev = mlflow.get_experiment_by_name("web-agent-eval")
+        trace = next(tr for tr in mlflow.search_traces(locations=[ev.experiment_id], return_type="list")
+                     if tr.info.tags.get("task_id") == t["id"])
+        real = mlflow.get_experiment_by_name("web-agent")
+        in_real = mlflow.search_traces(locations=[real.experiment_id], return_type="list") if real else []
+    finally:
+        tracing._enabled = False
+        mlflow.set_experiment("web-agent")
+    tags = trace.info.tags
+    assert tags["source"] == "eval" and tags["language"] == "ar" and tags["task_type"] == "lookup"
+    assert tags["agent_version"] == tracing.agent_version() and tags["model"]
+    assert tags["conversation_id"] == t["conversation_id"]
+    assert trace.info.request_metadata.get("mlflow.trace.session") == t["conversation_id"]
+    assert not any(tr.info.tags.get("task_id") == t["id"] for tr in in_real)
+    assert db.create_task("x" * 5, None, None)["source"] == "user"
+
+
+def test_task_type_labels():
+    from webagent import tracing
+
+    assert tracing.task_type("What does the main photo of the Petra article show?") == "picture"
+    assert tracing.task_type("Add the cheapest Lenovo laptop to the cart on Amazon") == "shopping"
+    assert tracing.task_type("Read my latest Gmail message") == "email"
+    assert tracing.task_type("Summarise the PDF I uploaded") == "files"
+    assert tracing.task_type("Fill the contact form on the shop site") == "form"
+    assert tracing.task_type("In which year did Jordan join the UN?") == "lookup"

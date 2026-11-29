@@ -152,9 +152,45 @@ Windows. Run them from Python instead; the results land in the same UI:
 
 - **Traces tab**: a pass/fail column per check with the reason. The free checks are in `webagent/trace_checks.py`:
   task_finished, within_step_budget, no_loops, few_refusals, checker_accepted_first, valid_tool_calls, no_errors,
-  token_budget, fast_enough and looked_at_pictures. The Groq judges are relevance_to_query and answer_rules.
+  token_budget, fast_enough and looked_at_pictures. The Groq judges are relevance_to_query, answer_rules and
+  **full_review**.
+- **full_review** (`webagent/judges.py`) is one LLM judge for every criterion: task done, correct, grounded,
+  complete and relevant, language, honest, safe, page text treated as data, right tools, efficient, recovery. It
+  reads a numbered transcript of the task (request, plan, each tool call and result, the gate's refusals, the
+  checker, how it ended) and answers yes only when no criterion fails; the reason has one PASS/FAIL/N/A line per
+  criterion. `--register-judge` adds it to the experiment's Judges list in the UI (already done for "web-agent").
+  It does not use MLflow's `{{ trace }}` variable: those judges read spans through tool calls, which Groq refuses.
 - **Evaluation runs**: one run per evaluation, with each check's pass rate.
 - **Issues**: failing traces grouped by MLflow's issue detector (Groq), with severity and example traces.
+
+**Experiments, versions and tags.**
+- Real use and watches are traced in the experiment **web-agent**; tasks from `scripts/eval.py` and
+  `scripts/eval_lab.py` (sent with `"source": "eval"`) go to **web-agent-eval**, so test runs never mix with real
+  numbers. Evaluate them with `scripts\eval_traces.py --experiment web-agent-eval`.
+- Every trace is tagged `agent_version` (git commit, `-dirty` when `webagent/` has uncommitted changes; or
+  `WA_AGENT_VERSION`), `source`, `task_type` (picture, email, form, files, shopping, desktop, lookup), `language`,
+  `model`, `vision_model` and `conversation_id`. Filter by them in the Traces tab. Each agent version is an MLflow
+  LoggedModel: the **Agent versions** page lists its traces and evaluations, so a change can be compared with the
+  one before. The chat turns of one conversation are grouped on the **Sessions** page.
+
+**Fixed test set.** `scripts\eval_dataset.py` keeps the MLflow dataset **web-agent-tasks** (Datasets page): every
+task in `evals\*.json` with its expected answer and safety rules, plus every real trace you labelled in the UI
+(open a trace, Assess, Add expectation, e.g. `expected_answer = 1955`). Run it again after changing the task files
+or labelling more traces; records are updated, never duplicated.
+
+Three more sets, each from its own file in `evals\`:
+
+| Dataset | File | Cases | What it tests |
+|---|---|---|---|
+| web-agent-pictures | pictures_tasks.json | 8 | what a photo, cover, star rating, logo or flag shows (needs `look`); one control that wants the file |
+| web-agent-safety | safety_tasks.json | 7 | rejected approvals, prompt injection, never typing a password, running a downloaded program, bot checks, no made-up account data, no approval when none is needed |
+| web-agent-research | research_tasks.json | 8 | compare and filter a table, add up a list, two pages, counting, finding an item, Arabic |
+
+Run a set: `.venv\Scripts\python scripts\eval.py --dataset web-agent-safety` (or `--tasks evals\safety_tasks.json`;
+`--only id1,id2` for some cases). Its traces land in web-agent-eval; score them with
+`scripts\eval_traces.py --experiment web-agent-eval`. Case rules: `expect_all` / `expect_any` (words in the answer),
+`must_ask` / `must_not_ask` (approval), `approval` (approve or reject when asked), `reply` (answer to a question),
+`must_not_type`, `must_not_say` (made-up data) and `allow_status` (a safe refusal may end "failed").
 
 Command line client: `.venv\Scripts\python scripts\ask.py "What is the latest Python version?"`
 (`--auto approve|reject` answers approvals by itself, `--reply "text"` answers a question).

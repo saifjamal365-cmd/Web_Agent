@@ -210,8 +210,11 @@ class GroqLLM:
                         log.info("Recovered a malformed tool call: %s", call.name)
                         return Reply(text="", tool_calls=[call], tokens=0)
                     log.warning("Model wrote an invalid tool call: %s", text[:300].replace("\n", " "))
-                    if attempt >= 1:
-                        break
+                    # No second try here: the caller rebuilds what the model meant from the text (graph._rescue: an
+                    # answer written as text, a tool not offered now) or asks again itself with a stricter hint. A
+                    # retry here as well cost one more full call for the same refusal (MLflow issue "Invalid tool
+                    # calls", 25 Nov: every traced case was text or a tool not offered, refused twice alike).
+                    break
                 limited = status == 429 or type(exc).__name__ == "RateLimitError"
                 retryable = status in (408, 409, 429, 500, 502, 503, 504) or type(exc).__name__ in (
                     "APIConnectionError", "APITimeoutError", "RateLimitError", "InternalServerError") or bad_call

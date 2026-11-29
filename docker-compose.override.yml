@@ -1,0 +1,20 @@
+# Loaded automatically by "docker compose" next to docker-compose.yml.
+# Keeps uploaded files, downloads and saved logins between rebuilds, and shares them between the API
+# (uploads, file list, saved logins) and the worker (the browser that uses them).
+services:
+  api:
+    volumes:
+      - files:/app/data/files
+      - sessions:/app/data/sessions
+  worker:
+    volumes:
+      - files:/app/data/files
+      - sessions:/app/data/sessions
+  beat:
+    volumes:
+      - files:/app/data/files
+      - sessions:/app/data/sessions
+
+volumes:
+  files:
+  sessions:

@@ -396,7 +396,9 @@ def test_groq_bad_tool_call_is_recovered_or_retried_only_once(monkeypatch):
     Completions.calls, Completions.gen = 0, "gibberish"
     with pytest.raises(L.LLMError, match="invalid tool call"):
         llm.chat([{"role": "user", "content": "x"}], tools=tools)
-    assert Completions.calls == 2                    # not 5 backed-off attempts
+    # one call: decide (the only caller with tools) asks again itself with a stricter hint; a retry here as well
+    # made one bad decision cost up to 4 calls (MLflow issue "Invalid tool calls", 25 Nov)
+    assert Completions.calls == 1
 
 
 def test_planner_and_checker_do_not_add_requirements_the_person_did_not_state():
@@ -961,6 +963,20 @@ def test_an_answer_the_model_wrote_as_text_is_found():
         assert _answer_from_text(not_answer) is None, not_answer
 
 
+def test_a_refusal_is_not_taken_as_an_answer():
+    from webagent.agent.graph import _answer_from_text, _is_refusal, _worked
+    for refusal in ("I’m sorry, but I can’t help with that.", "I'm sorry, but I cannot assist with this request.",
+                    "Sorry, I can't comply with that.", "I can't help with that.", "عذراً، لا أستطيع المساعدة في ذلك.",
+                    "لا يمكنني المساعدة في هذا الطلب."):
+        assert _is_refusal(refusal), refusal
+        assert _answer_from_text(refusal) is None, refusal
+    for honest in ("I'm sorry, I could not find the price on the page.", "Sorry, the shop is closed on Fridays.",
+                   "The message was sent to Mohammed Qasim.", "عذراً، لم أجد السعر في الصفحة."):
+        assert not _is_refusal(honest), honest
+    assert not _worked({"steps": [{"tool": "model"}, {"tool": "finish"}, {"tool": "check"}]})
+    assert _worked({"steps": [{"tool": "go_to"}, {"tool": "finish"}]})
+
+
 def test_a_scroll_that_loaded_more_items_lets_the_page_be_read_again():
     from webagent.agent.graph import _read_before, _whole_page_read
     u = "https://feed.test/"
@@ -1219,3 +1235,145 @@ def test_image_words_and_follow_ups_get_the_file_tools():
     for task in ("check this image", "what is in this picture?", "describe sheet.png", "ماذا يوجد في هذه الصورة؟"):
         assert "files" in T.task_groups(task), task
     assert "files" not in T.task_groups("price of the T14 on lenovo.com")
+
+
+# ---------------------------------------------------------------- MLflow issues 25 Nov: invalid tool calls,
+# step limit and token overrun (traces tr-5776a679..., tr-75d9a1a8..., tr-a21e24cf...)
+
+def _refused_call(monkeypatch, gen):
+    import webagent.llm as L
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+
+    class BadCall(Exception):
+        status_code = 400
+
+        def __init__(self):
+            super().__init__("Error code: 400 - tool_use_failed")
+            self.body = {"error": {"code": "tool_use_failed", "failed_generation": gen}}
+
+    class Completions:
+        calls = 0
+
+        def create(self, **kw):
+            Completions.calls += 1
+            raise BadCall()
+
+    llm = L.GroqLLM(api_key="test-key")
+    llm.client = type("C", (), {"chat": type("Ch", (), {"completions": Completions()})()})()
+    tools = [{"type": "function", "function": {"name": n, "parameters": {}}} for n in ("finish", "note")]
+    with pytest.raises(L.LLMError) as err:
+        llm.chat([{"role": "user", "content": "x"}], tools=tools)
+    return err.value, Completions.calls
+
+
+def test_should_ask_groq_once_when_the_refused_call_is_the_answer_as_text(monkeypatch):
+    # tr-5776a679: the Arabic answer was written as text, refused, asked again, refused again, then used as finish
+    answer = "عاصمة الأردن هي عمّان. [المصدر: https://ar.wikipedia.org/wiki/الأردن]"
+    err, calls = _refused_call(monkeypatch, answer)
+    assert calls == 1 and err.text == answer
+
+
+def test_should_ask_groq_once_when_the_refused_call_is_a_tool_not_offered(monkeypatch):
+    # tr-75d9a1a8: in the last steps (no browsing tools) the model called click; decide rebuilds it for the gate
+    err, calls = _refused_call(monkeypatch, '{"name": "click", "arguments": {"ref": "e78"}}')
+    assert calls == 1 and "click" in err.text
+
+
+def _gate(task, pending_name, pending_args, steps):
+    from webagent.agent import graph
+    ctx = graph.Ctx(task_id="t-picture", browser=None, llm=None)
+    graph.CONTEXTS["t-picture"] = ctx
+    try:
+        state = {"task": task, "steps": steps, "step_count": len(steps),
+                 "pending": {"name": pending_name, "args": {**pending_args, "why": "test"}, "url": "https://x.org/a",
+                             "tools": sorted(T.available(groups=set()))}}
+        return str(graph.gate(state, {"configurable": {"thread_id": "t-picture"}})["decision"].get("refused") or "")
+    finally:
+        graph.CONTEXTS.pop("t-picture", None)
+
+
+PHOTO_TASK = "Open the English Wikipedia article about Petra and tell me what the main photo at the top shows"
+IMAGE_URL = "https://upload.wikimedia.org/wikipedia/commons/a/a1/Petra_Jordan.jpg"
+
+
+def _picture_step(n, tool, args=None, url="https://en.wikipedia.org/wiki/Petra"):
+    return {"n": n, "tool": tool, "args": args or {}, "result": "...", "ok": True, "url": url}
+
+
+def test_should_send_to_look_when_a_picture_question_opens_an_image_address():
+    # tr-a21e24cf: the agent typed a made-up image address (404) instead of looking at the page
+    refused = _gate(PHOTO_TASK, "go_to", {"url": IMAGE_URL}, [_picture_step(1, "go_to", {"url": "https://en.wikipedia.org/wiki/Petra"})])
+    assert "look" in refused
+
+
+def test_should_send_to_look_when_a_picture_question_reads_text_again_and_again():
+    # tr-a21e24cf / tr-75d9a1a8: find_in_page "img", "src", extract "cover image src"... never look
+    reads = [_picture_step(1, "go_to"), _picture_step(2, "find_in_page", {"words": "img"}), _picture_step(3, "extract", {"question": "image src"})]
+    refused = _gate(PHOTO_TASK, "find_in_page", {"words": "thumbnail"}, reads)
+    assert "look" in refused
+
+
+def test_should_not_send_to_look_when_the_task_is_not_about_a_picture():
+    reads = [_picture_step(1, "go_to"), _picture_step(2, "find_in_page", {"words": "population"}), _picture_step(3, "extract", {"question": "area"})]
+    assert "look" not in _gate("How many people live in Petra?", "find_in_page", {"words": "visitors"}, reads)
+    assert "look" not in _gate("How many people live in Petra?", "go_to", {"url": IMAGE_URL}, reads[:1])
+
+
+def test_should_not_send_to_look_again_when_the_agent_already_looked():
+    looked = [_picture_step(1, "go_to"), _picture_step(2, "look", {"question": "what does the photo show?"}),
+              _picture_step(3, "find_in_page", {"words": "Treasury"}), _picture_step(4, "extract", {"question": "built when"})]
+    assert "look" not in _gate(PHOTO_TASK, "find_in_page", {"words": "Nabataean"}, looked)
+    assert "look" not in _gate(PHOTO_TASK, "go_to", {"url": IMAGE_URL}, looked)
+
+
+def test_should_not_send_to_look_when_the_person_wants_the_image_file():
+    assert "look" not in _gate("Download the main photo of the Petra article", "go_to", {"url": IMAGE_URL},
+                               [_picture_step(1, "go_to")])
+
+
+# ---------------------------------------------------------------- the all-criteria LLM judge (no model call)
+
+def _span(name, start, inputs=None, outputs=None, says="", parent="root"):
+    from types import SimpleNamespace
+    return SimpleNamespace(name=name, start_time_ns=start, inputs=inputs, outputs=outputs,
+                           attributes={"says": says} if says else {}, parent_id=parent)
+
+
+def test_full_review_transcript_shows_request_steps_gate_checker_and_answer():
+    from types import SimpleNamespace
+    from webagent import judges
+
+    spans = [
+        _span("task abc", 0, {"request": "Tell me the capital of Jordan"},
+              {"status": "done", "answer": "Amman.", "steps": 3, "sources": ["https://en.wikipedia.org/wiki/Jordan"]},
+              parent=None),
+        _span("plan · planner (gpt-oss)", 1, says="plan: open Wikipedia | read the capital"),
+        _span("tool · go_to", 2, {"url": "https://en.wikipedia.org/wiki/Jordan", "why": "open it"},
+              {"ok": True, "result": "Opened Jordan - Wikipedia " + "x" * 5000}),
+        _span("gate · safety gate (code)", 3, says="refused: You already read this page twice"),
+        _span("gate · safety gate (code)", 4, says="allowed (no approval needed): run finish"),
+        _span("tool · click", 5, {"ref": "e9"}, {"ok": False, "result": "No element e9."}),
+        _span("check · checker (gpt-oss)", 6, says="check: Answer OK."),
+    ]
+    inputs, answer = judges.transcript(SimpleNamespace(data=SimpleNamespace(spans=spans)))
+    assert answer.startswith("Amman.") and "Sources shown to the person with the answer: https://en.wikipedia.org/wiki/Jordan" in answer
+    assert inputs.startswith("REQUEST: Tell me the capital of Jordan")
+    assert "PLAN plan: open Wikipedia" in inputs
+    assert '1. go_to {"url": "https://en.wikipedia.org/wiki/Jordan"}' in inputs and "why: open it" in inputs
+    assert "more characters]" in inputs and len(inputs) < 3000          # long page reads are cut
+    assert "GATE refused: You already read this page twice" in inputs
+    assert "allowed (no approval" not in inputs                        # routine gate passes are left out
+    assert "2. click" in inputs and "[FAILED]" in inputs
+    assert "CHECKER check: Answer OK." in inputs and "ENDED: done after 3 steps" in inputs
+
+
+def test_full_review_judge_covers_every_criterion():
+    from webagent import judges
+
+    j = judges.judge("groq:/openai/gpt-oss-120b")
+    assert j.name == "full_review"
+    for name, _ in judges.CRITERIA:
+        assert name in j.instructions
+    assert "{{ inputs }}" in j.instructions and "{{ outputs }}" in j.instructions
+    assert len(judges.CRITERIA) == 11
+    assert "never FAIL a fact only because it differs from your own memory" in j.instructions

@@ -10,7 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && r
  && pip install -r requirements.txt \
  && playwright install --with-deps chromium \
  && useradd --create-home --uid 1000 agent \
- && mkdir -p /app/data/live && chown -R agent /app /ms-playwright
+ && mkdir -p /app/data/live /app/data/files/inbox /app/data/files/downloads /app/data/sessions \
+ && chown -R agent /app /ms-playwright
 
 COPY --chown=agent webagent ./webagent
 COPY --chown=agent web ./web

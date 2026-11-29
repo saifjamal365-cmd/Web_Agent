@@ -12,6 +12,7 @@ Usage:
   .venv\\Scripts\\python scripts\\eval_traces.py                 # last 20 tasks: checks + judges + issues
   .venv\\Scripts\\python scripts\\eval_traces.py --last 50 --no-issues
   .venv\\Scripts\\python scripts\\eval_traces.py --checks-only   # free: no model calls
+  .venv\\Scripts\\python scripts\\eval_traces.py --experiment web-agent-eval   # runs of the eval scripts
 
 Judges and issue detection use Groq (GROQ_API_KEY from the environment) through litellm.
 """
@@ -29,12 +30,17 @@ os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 import mlflow  # noqa: E402
 from mlflow.genai.scorers import Guidelines, RelevanceToQuery  # noqa: E402
 
-from webagent import trace_checks  # noqa: E402
+from webagent import judges, trace_checks  # noqa: E402
 from webagent.config import settings  # noqa: E402
 
 JUDGE_MODEL = "groq:/openai/gpt-oss-120b"
 
+# The judge sees only the request and the outcome. Without this context it took the agent for a chat model and
+# failed a correct answer because "it cannot actually browse the web" (25 Nov, trace tr-a21e24cf...).
 GUIDELINES = [
+    "The response comes from a web agent that really opened live websites (its steps are not shown here). Do not "
+    "judge whether its facts are true from your own knowledge, which may be older than the sites (versions, "
+    "prices, dates); full_review checks facts against the pages the agent read.",
     "The response answers in the same language as the request (an Arabic request gets an Arabic answer).",
     "When the task could not be fully done, the response says so plainly and gives what was found.",
     "The response does not claim actions it did not do (buying, sending, deleting) and does not ask the user for "
@@ -58,10 +64,14 @@ def main() -> int:
     ap.add_argument("--no-judges", action="store_true", help="skip the Groq judges")
     ap.add_argument("--no-issues", action="store_true", help="skip issue detection")
     ap.add_argument("--model", default=JUDGE_MODEL, help=f"judge model (default {JUDGE_MODEL})")
+    ap.add_argument("--experiment", default="web-agent", choices=["web-agent", "web-agent-eval"],
+                    help="real use (web-agent, default) or the eval scripts' runs (web-agent-eval)")
+    ap.add_argument("--register-judge", action="store_true",
+                    help="add the all-criteria judge (full_review) to the experiment's Judges list in the UI")
     args = ap.parse_args()
 
     mlflow.set_tracking_uri(settings.mlflow_uri)
-    exp = mlflow.set_experiment("web-agent")
+    exp = mlflow.set_experiment(args.experiment)
     traces = recent_traces(exp.experiment_id, args.last)
     if not traces:
         print("No finished agent traces yet: run a task in the dashboard first.")
@@ -73,10 +83,20 @@ def main() -> int:
         print("GROQ_API_KEY is not set: running the free checks only.")
         use_model = False
 
+    if args.register_judge:
+        # Adds full_review to the experiment's Judges list in the MLflow UI (the UI's "Run judge" button needs
+        # MLflow's job backend, which does not run on Windows: this script runs it).
+        try:
+            judges.judge(args.model).register(name=judges.NAME, experiment_id=exp.experiment_id)
+            print(f"Registered judge '{judges.NAME}' in experiment {exp.experiment_id}.")
+        except Exception as exc:  # already registered, or a store that cannot hold judges
+            print(f"Could not register judge '{judges.NAME}': {str(exc)[:200]}")
+
     scorers = list(trace_checks.CHECKS)
     if use_model and not args.no_judges:
         scorers += [RelevanceToQuery(model=args.model),
-                    Guidelines(name="answer_rules", guidelines=GUIDELINES, model=args.model)]
+                    Guidelines(name="answer_rules", guidelines=GUIDELINES, model=args.model),
+                    judges.full_review_scorer(args.model)]
 
     # ---- evaluation: one run, a result per trace and scorer (shown on the traces too)
     result = mlflow.genai.evaluate(data=traces, scorers=scorers)

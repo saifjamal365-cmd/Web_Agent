@@ -82,7 +82,7 @@ personal token into a file in the repository.
 ```bash
 cp .env.example .env
 chmod 600 .env
-openssl rand -hex 24   # run twice: one value for POSTGRES_PASSWORD, one for WA_API_KEY
+openssl rand -hex 24   # a value for POSTGRES_PASSWORD
 nano .env
 ```
 
@@ -90,8 +90,7 @@ Set these lines in `.env` (type the keys yourself; never send them in chat, emai
 
 ```ini
 GROQ_API_KEY=<your Groq key>
-POSTGRES_PASSWORD=<first random value>
-WA_API_KEY=<second random value>         # the dashboard asks for it once; every API call sends X-API-Key
+POSTGRES_PASSWORD=<the random value>
 WA_BROWSER_CHANNEL=chromium
 WA_HEADLESS=1
 WA_DESKTOP=0
@@ -129,7 +128,7 @@ curl -s http://127.0.0.1:8020/api/health
 ```
 
 `/api/health` should show `"db_engine": "postgresql"`, `"queue_mode": "redis + celery"`,
-`"groq_key": "set (… chars)"` and `"api_key_required": true`. It never prints the keys themselves.
+`"groq_key": "set (… chars)"`. It never prints the key itself.
 
 ## 7. HTTPS with Caddy (reverse proxy)
 
@@ -152,7 +151,7 @@ agent.example.com {
 sudo systemctl reload caddy
 ```
 
-Open `https://agent.example.com` and enter the `WA_API_KEY` value when the dashboard asks for it.
+Open `https://agent.example.com`. The dashboard is open: it asks for no key, so anyone who has the address can use it.
 
 No domain? Don't open port 8020 to the internet. Reach the dashboard through an SSH tunnel instead, as with
 MLflow in step 9.
@@ -191,7 +190,7 @@ While it runs, open http://127.0.0.1:5000 on your PC: experiment **web-agent**, 
 | Task | Command (on the server, in `~/webagent`) |
 |---|---|
 | Logs | `docker compose logs -f worker` (or `api`, `beat`) |
-| Check before a restart | `curl -s -H "X-API-Key: $(grep ^WA_API_KEY= .env \| cut -d= -f2)" http://127.0.0.1:8020/api/tasks \| grep -o '"status":"[a-z_]*"' \| sort \| uniq -c` (none `queued`, `running`, `waiting_approval` or `waiting_user`) |
+| Check before a restart | `curl -s http://127.0.0.1:8020/api/tasks \| grep -o '"status":"[a-z_]*"' \| sort \| uniq -c` (none `queued`, `running`, `waiting_approval` or `waiting_user`) |
 | Update to the newest code | `git pull && docker compose up -d --build` |
 | More tasks at once | `docker compose up -d --scale worker=3` (about 1 GB RAM each) |
 | Stop everything | `docker compose down` (data stays in the volumes) |
@@ -218,7 +217,7 @@ over on purpose.
 ## 12. Security checklist
 
 - [ ] `.env` exists only on the server, with `chmod 600`. It is not in git (`.gitignore` and `.dockerignore` already exclude it).
-- [ ] `WA_API_KEY` is set, so the dashboard and API refuse calls without it.
+- [ ] The dashboard and API are open to anyone: set a spending limit on the Groq key (console.groq.com) and do not copy saved logins to a public server.
 - [ ] Only ports 22, 80 and 443 are open (`sudo ufw status`). Ports 8020, 5000, 5432 and 6379 are not.
 - [ ] MLflow only through the SSH tunnel.
 - [ ] Optional: limit the sites the agent may visit with `WA_ALLOWED_DOMAINS` / `WA_BLOCKED_DOMAINS`.
@@ -231,6 +230,5 @@ over on purpose.
 | `set GROQ_API_KEY in .env` when starting | `.env` is missing or the key line is empty |
 | Tasks stay "queued" | worker not running: `docker compose logs worker` |
 | Browser crashes / "Target closed" | not enough RAM or shared memory; keep `shm_size: 1gb`, add RAM, fewer workers |
-| Dashboard says 401 | wrong or missing API key in the dashboard |
 | `web_search` falls back to Wikipedia | search sites block the server IP: set `WA_BRAVE_SEARCH_KEY` |
 | Login button: "No screen on this server" | expected: make the login on your PC (step 8) |

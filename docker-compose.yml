@@ -1,5 +1,5 @@
 # Production-style stack: docker compose up -d --build
-# Needs a .env file next to this one with at least GROQ_API_KEY and POSTGRES_PASSWORD (and WA_API_KEY).
+# Needs a .env file next to this one with at least GROQ_API_KEY and POSTGRES_PASSWORD.
 x-app: &app
   build: .
   image: webagent:latest
@@ -9,7 +9,6 @@ x-app: &app
       required: false
   environment:
     GROQ_API_KEY: ${GROQ_API_KEY:?set GROQ_API_KEY in .env or the shell}
-    WA_API_KEY: ${WA_API_KEY:-}
     DATABASE_URL: postgresql+psycopg://webagent:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/webagent
     REDIS_URL: redis://redis:6379/0
     MLFLOW_TRACKING_URI: http://mlflow:5000

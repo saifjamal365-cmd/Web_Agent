@@ -110,7 +110,7 @@ app window the same way (`d5 [Button] "Seven"`).
 - Helper agents only look things up: risky actions are refused automatically, they cannot start helpers.
 - The same action 3 times with the same result is refused; the last 5 steps are only for writing the answer.
 - Domain allow list / block list, step limit, time limit, loop detection, CAPTCHA detection (asks the person).
-- Optional API key (`WA_API_KEY`) for every `/api` call.
+- Open API and dashboard (no key): anyone who can reach the server can use it.
 
 ## Run it (Windows)
 
@@ -244,7 +244,7 @@ in earlier runs are cleared first, so runs do not change each other.
 ## Run it (Docker, production style)
 
 ```powershell
-copy .env.example .env      # set GROQ_API_KEY, POSTGRES_PASSWORD, WA_API_KEY
+copy .env.example .env      # set GROQ_API_KEY, POSTGRES_PASSWORD
 docker compose up -d --build
 docker compose up -d --scale worker=3     # more browsers in parallel
 ```
@@ -290,7 +290,7 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 
 See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`, `DATABASE_URL`, `REDIS_URL`,
 `WA_INLINE`, `WA_BROWSER_CHANNEL`, `WA_HEADLESS`, `WA_MAX_STEPS`, `WA_MAX_SECONDS`, `WA_APPROVAL_TIMEOUT`,
-`WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_API_KEY`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
+`WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
 `WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30).
 
 Save a login from the command line: `.venv\Scripts\python scripts\login.py https://example.com/login`.

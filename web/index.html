@@ -153,19 +153,12 @@ const EXAMPLES = ["What is the latest Python version on python.org and when was 
   "Find the price of 'A Light in the Attic' on books.toscrape.com",
   "Search Wikipedia for 'Petra' and give me 3 key facts with the source",
   "Compare the top 3 results for 'best budget mechanical keyboard' and summarise them"];
-let key = (() => { try { return localStorage.getItem("wa_key") || ""; } catch { return ""; } })();
 let conv = (() => { try { return localStorage.getItem("wa_conv") || ""; } catch { return ""; } })();
 let selected = null, tasks = [], lastShot = 0, detail = null;
 
 async function api(path, opts = {}) {
   opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
-  if (key) opts.headers["X-API-Key"] = key;
   const r = await fetch(path, opts);
-  if (r.status === 401) {
-    key = prompt("This server needs an API key (X-API-Key):") || "";
-    try { localStorage.setItem("wa_key", key); } catch {}
-    return api(path, opts);
-  }
   if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = j.detail ? (typeof j.detail === "string" ? j.detail : j.detail.map(d => d.msg).join("; ")) : m; } catch {} throw new Error(m); }
   return r.status === 204 ? null : r.json();
 }
@@ -296,7 +289,7 @@ async function renderDownloads(d) {
     box.innerHTML = fs.length ? `<h3>FILES DOWNLOADED</h3><div class="dl">${fs.map(f => `<a href="#" data-n="${esc(f.name)}">${esc(f.name)}</a>`).join("")}</div>` : "";
     box.querySelectorAll("a").forEach(a => a.onclick = async e => {
       e.preventDefault();
-      const r = await fetch(`/api/files/downloads/${encodeURIComponent(a.dataset.n)}?task_id=${encodeURIComponent(d.id)}`, {headers: key ? {"X-API-Key": key} : {}});
+      const r = await fetch(`/api/files/downloads/${encodeURIComponent(a.dataset.n)}?task_id=${encodeURIComponent(d.id)}`);
       if (!r.ok) return alert("Could not get the file.");
       const url = URL.createObjectURL(await r.blob()); const t = document.createElement("a");
       t.href = url; t.download = a.dataset.n; t.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -319,7 +312,7 @@ $("#filepick").onchange = async () => {
   const f = $("#filepick").files[0]; if (!f) return;
   try {
     const r = await fetch(`/api/files?name=${encodeURIComponent(f.name)}`, {method: "POST", body: f,
-      headers: Object.assign({"Content-Type": "application/octet-stream"}, key ? {"X-API-Key": key} : {})});
+      headers: {"Content-Type": "application/octet-stream"}});
     if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail; } catch {} throw new Error(m); }
   } catch (e) { alert("Could not add the file: " + e.message); }
   $("#filepick").value = ""; refreshFiles();
@@ -343,11 +336,7 @@ function updateShot(d) {
   const img = $("#shot");
   const probe = new Image();
   probe.onload = () => { img.src = probe.src; img.hidden = false; $("#ph").hidden = true; };
-  probe.src = `/api/tasks/${d.id}/screen?t=${Date.now()}` + (key ? "" : "");
-  if (key) { // images cannot send headers: fetch as blob
-    fetch(`/api/tasks/${d.id}/screen`, {headers: {"X-API-Key": key}}).then(r => r.status === 200 ? r.blob() : null)
-      .then(b => { if (b) { img.src = URL.createObjectURL(b); img.hidden = false; $("#ph").hidden = true; } }).catch(() => {});
-  }
+  probe.src = `/api/tasks/${d.id}/screen?t=${Date.now()}`;
   $("#url").hidden = !d.current_url; $("#url").textContent = d.current_url || "";
 }
 

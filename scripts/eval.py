@@ -28,13 +28,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = os.environ.get("WA_URL", "http://127.0.0.1:8020")
-KEY = os.environ.get("WA_API_KEY", "")
 PRICE = float(os.environ.get("WA_COST_PER_MTOK", "0.20"))
 
 
 def call(method, path, body=None):
     req = urllib.request.Request(BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json", **({"X-API-Key": KEY} if KEY else {})})
+                                 headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode("utf-8") or "null")
 

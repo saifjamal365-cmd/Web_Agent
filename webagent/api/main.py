@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import secrets
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -15,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
@@ -30,11 +29,6 @@ log = logging.getLogger("webagent.api")
 
 app = FastAPI(title="Web Agent", version="1.0.0")
 WEB = ROOT / "web"
-
-
-def require_key(x_api_key: str | None = Header(default=None)) -> None:
-    if settings.api_key and not (x_api_key and secrets.compare_digest(x_api_key, settings.api_key)):
-        raise HTTPException(401, "Missing or wrong X-API-Key header.")
 
 
 class NewTask(BaseModel):
@@ -100,7 +94,7 @@ def health() -> dict:
     return {"ok": ok, "database": database, "queue": queue, **settings.describe()}
 
 
-@app.post("/api/tasks", dependencies=[Depends(require_key)], status_code=201)
+@app.post("/api/tasks", status_code=201)
 def create_task(body: NewTask) -> dict:
     task = db.create_task(body.request, body.conversation_id, body.start_url, source=body.source)
     try:
@@ -111,7 +105,7 @@ def create_task(body: NewTask) -> dict:
     return task
 
 
-@app.get("/api/tasks", dependencies=[Depends(require_key)])
+@app.get("/api/tasks")
 def list_tasks(conversation_id: str | None = None, limit: int = 50) -> list[dict]:
     return db.list_tasks(conversation_id, min(max(limit, 1), 200))
 
@@ -123,13 +117,13 @@ def _task_or_404(task_id: str) -> dict:
     return t
 
 
-@app.get("/api/tasks/{task_id}", dependencies=[Depends(require_key)])
+@app.get("/api/tasks/{task_id}")
 def get_task(task_id: str) -> dict:
     t = _task_or_404(task_id)
     return {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id)}
 
 
-@app.post("/api/tasks/{task_id}/approve", dependencies=[Depends(require_key)])
+@app.post("/api/tasks/{task_id}/approve")
 def approve(task_id: str, body: Approval) -> dict:
     _task_or_404(task_id)
     if not db.answer_interaction(task_id, {"approved": body.approved, "note": body.note or ""}, kind="approval"):
@@ -138,7 +132,7 @@ def approve(task_id: str, body: Approval) -> dict:
     return {"ok": True}
 
 
-@app.post("/api/tasks/{task_id}/reply", dependencies=[Depends(require_key)])
+@app.post("/api/tasks/{task_id}/reply")
 def reply(task_id: str, body: ReplyIn) -> dict:
     _task_or_404(task_id)
     if not db.answer_interaction(task_id, {"text": body.text}, kind="question"):
@@ -155,7 +149,7 @@ def _continue_if_parked(task_id: str) -> None:
         dispatch.submit(task_id, resume=True)
 
 
-@app.post("/api/tasks/{task_id}/cancel", dependencies=[Depends(require_key)])
+@app.post("/api/tasks/{task_id}/cancel")
 def cancel(task_id: str) -> dict:
     t = _task_or_404(task_id)
     if t["status"] in db.FINAL:
@@ -171,7 +165,7 @@ def cancel(task_id: str) -> dict:
     return {"ok": True}
 
 
-@app.get("/api/tasks/{task_id}/screen", dependencies=[Depends(require_key)])
+@app.get("/api/tasks/{task_id}/screen")
 def screen(task_id: str) -> Response:
     path = Path(settings.live_dir) / task_id / "latest.jpg"
     headers = {"Cache-Control": "no-store"}
@@ -183,7 +177,7 @@ def screen(task_id: str) -> Response:
     return Response(status_code=204, headers=headers)
 
 
-@app.get("/api/skills", dependencies=[Depends(require_key)])
+@app.get("/api/skills")
 def skills() -> list[dict]:
     return db.list_skills()
 
@@ -194,7 +188,7 @@ class NewWatch(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=36)
 
 
-@app.post("/api/watches", dependencies=[Depends(require_key)], status_code=201)
+@app.post("/api/watches", status_code=201)
 def create_watch(body: NewWatch) -> dict:
     w = db.create_watch(body.request.strip(), body.every_minutes, body.conversation_id)
     if settings.inline:
@@ -203,12 +197,12 @@ def create_watch(body: NewWatch) -> dict:
     return {**db.get_watch(w["id"]), "started_task": started[0] if started else None}
 
 
-@app.get("/api/watches", dependencies=[Depends(require_key)])
+@app.get("/api/watches")
 def list_watches() -> list[dict]:
     return db.list_watches()
 
 
-@app.delete("/api/watches/{watch_id}", dependencies=[Depends(require_key)])
+@app.delete("/api/watches/{watch_id}")
 def stop_watch(watch_id: str) -> dict:
     if not db.stop_watch(watch_id):
         raise HTTPException(404, "No such watch.")
@@ -220,7 +214,7 @@ def stop_watch(watch_id: str) -> dict:
 MAX_UPLOAD = 25 * 1024 * 1024
 
 
-@app.post("/api/files", dependencies=[Depends(require_key)], status_code=201)
+@app.post("/api/files", status_code=201)
 async def upload_file(request: Request, name: str) -> dict:
     """Give the agent a file (raw body, ?name=cv.pdf). It goes to the inbox; the agent can attach it to forms."""
     clean = files.safe_name(name)
@@ -236,12 +230,12 @@ async def upload_file(request: Request, name: str) -> dict:
     return {"name": path.name, "where": "inbox", "size": len(data)}
 
 
-@app.get("/api/files", dependencies=[Depends(require_key)])
+@app.get("/api/files")
 def list_files(task_id: str = "none") -> list[dict]:
     return files.list_files(task_id)
 
 
-@app.get("/api/files/{where}/{name}", dependencies=[Depends(require_key)])
+@app.get("/api/files/{where}/{name}")
 def get_file(where: str, name: str, task_id: str = "none") -> FileResponse:
     folder = files.INBOX if where == "inbox" else files.downloads_dir(task_id) if where == "downloads" else None
     if folder is None:
@@ -252,7 +246,7 @@ def get_file(where: str, name: str, task_id: str = "none") -> FileResponse:
     return FileResponse(path, filename=path.name)
 
 
-@app.delete("/api/files/inbox/{name}", dependencies=[Depends(require_key)])
+@app.delete("/api/files/inbox/{name}")
 def delete_file(name: str) -> dict:
     path = (files.INBOX / files.safe_name(name)).resolve()
     if path.parent != files.INBOX.resolve() or not path.is_file():
@@ -267,7 +261,7 @@ class LoginIn(BaseModel):
     url: str = Field(min_length=4, max_length=2000)
 
 
-@app.post("/api/logins", dependencies=[Depends(require_key)], status_code=202)
+@app.post("/api/logins", status_code=202)
 def open_login_window(body: LoginIn) -> dict:
     """Open a visible browser window on this computer at the site; the person logs in and closes it.
     Only the cookies of that website are kept (data/sessions/<site>.json)."""
@@ -311,7 +305,7 @@ def _login_status(site: str) -> dict:
         return {}
 
 
-@app.get("/api/logins/{site}/status", dependencies=[Depends(require_key)])
+@app.get("/api/logins/{site}/status")
 def login_status(site: str) -> dict:
     """What happened in the last login window for this site: open, saved or not_signed_in."""
     if settings.agent_edge:
@@ -320,14 +314,14 @@ def login_status(site: str) -> dict:
     return {"site": site, "state": st.get("state", ""), "message": st.get("message", ""), "age": st.get("age")}
 
 
-@app.get("/api/logins", dependencies=[Depends(require_key)])
+@app.get("/api/logins")
 def list_logins() -> list[dict]:
     files.SESSIONS.mkdir(parents=True, exist_ok=True)
     return [{"site": f.stem, "saved": datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()}
             for f in sorted(files.SESSIONS.glob("*.json"))]
 
 
-@app.delete("/api/logins/{site}", dependencies=[Depends(require_key)])
+@app.delete("/api/logins/{site}")
 def forget_login(site: str) -> dict:
     path = (files.SESSIONS / (files.safe_name(site) + ".json")).resolve()
     if path.parent != files.SESSIONS.resolve() or not path.is_file():

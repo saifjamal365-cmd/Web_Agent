@@ -61,13 +61,10 @@ def test_screen_is_empty_before_the_task_runs(client):
     assert client.get(f"/api/tasks/{t['id']}/screen").status_code == 204
 
 
-def test_api_key_is_enforced(client, monkeypatch):
-    from types import SimpleNamespace
-    fake = SimpleNamespace(**{**main.settings.__dict__, "api_key": "s3cret"})
-    monkeypatch.setattr(main, "settings", fake)
-    assert client.get("/api/tasks").status_code == 401
-    assert client.get("/api/tasks", headers={"X-API-Key": "wrong"}).status_code == 401
-    assert client.get("/api/tasks", headers={"X-API-Key": "s3cret"}).status_code == 200
+def test_the_api_is_open_without_a_key(client):
+    assert client.get("/api/tasks").status_code == 200
+    assert client.get("/api/tasks", headers={"X-API-Key": "anything"}).status_code == 200
+    assert "api_key_required" not in client.get("/api/health").json()
 
 
 def test_answer_to_a_parked_task_queues_it_again_and_stop_ends_it(client):

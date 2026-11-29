@@ -16,12 +16,11 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("WA_URL", "http://127.0.0.1:8020")
-KEY = os.environ.get("WA_API_KEY", "")
 
 
 def call(method: str, path: str, body: dict | None = None):
     req = urllib.request.Request(BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json", **({"X-API-Key": KEY} if KEY else {})})
+                                 headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read() or b"null")
 

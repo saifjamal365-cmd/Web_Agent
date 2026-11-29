@@ -71,7 +71,6 @@ class Settings:
     park_after: int = field(default_factory=lambda: int(_env("WA_PARK_AFTER", "30")))
     allowed_domains: list[str] = field(default_factory=lambda: _list("WA_ALLOWED_DOMAINS"))
     blocked_domains: list[str] = field(default_factory=lambda: _list("WA_BLOCKED_DOMAINS"))
-    api_key: str = field(default_factory=lambda: _env("WA_API_KEY"))
     tracing: bool = field(default_factory=lambda: _env("WA_TRACING", "1") != "0")
     mlflow_uri: str = field(default_factory=lambda: _env("MLFLOW_TRACKING_URI", f"sqlite:///{(DATA / 'mlflow.db').as_posix()}"))
     live_dir: Path = field(default_factory=lambda: Path(_env("WA_LIVE_DIR", str(DATA / "live"))))
@@ -107,7 +106,6 @@ class Settings:
                        f"{self.browser_channel} ({'headless' if self.headless else 'window'})",
             "agent_edge": self.agent_edge,
             "max_steps": self.max_steps,
-            "api_key_required": bool(self.api_key),
             "tracing": "mlflow" if self.tracing else "off",
             "desktop_apps": self.desktop_apps if self.desktop and sys.platform == "win32" else "off",
             "search": "Brave Search API (key set), then search sites" if self.brave_search_key else

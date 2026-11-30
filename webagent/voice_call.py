@@ -414,6 +414,15 @@ def make_settings():
 
 _runtime = None
 _tokens = None
+_settings = None
+
+
+def voice_settings():
+    """The package's settings of this process (made once): the call and the story share them."""
+    global _settings
+    if _settings is None:
+        _settings = make_settings()
+    return _settings
 
 
 def runtime():
@@ -422,7 +431,7 @@ def runtime():
     if _runtime is None:
         from t2_agentic_voice import VoiceRuntime
         from t2_agentic_voice.identity import SignedJoinTokens
-        s = make_settings()
+        s = voice_settings()
         _tokens = SignedJoinTokens.from_settings(s.join)
         _runtime = VoiceRuntime(make_agent(), settings=s, identity=_tokens)
     return _runtime
@@ -438,3 +447,168 @@ def mint_token(conversation_id: str | None, language: str | None = None) -> str:
     locale = {"ar": "ar-SA", "en": "en"}.get((language or "")[:2])
     caller = Caller(subject=subject, display_name=(user or {}).get("name") or None, locale=locale, attributes=attrs)
     return _tokens.mint(caller, consent=Consent(version=None, record_audio=False))
+
+
+# ---------------------------------------------------------------- the same voice outside the call
+# The story of the agent's steps (and the v1 voice, when a call cannot connect) use the call's own parts, built by the
+# package from the same settings (its public `Providers` and `stores`): Scribe v3 to hear and v4 Turbo to speak in the
+# call's voice when the ElevenLabs key is set (Groq's Whisper and Orpheus without it), the call's chat model (gpt-oss-120b
+# on Groq) to tell the story, and the package's clause cache, so a line said before plays again with no request.
+# So the person hears one voice, in one dialect, at the call's speed. Groq is the fallback when one of them fails.
+
+_speech: dict[str, Any] = {}
+_MARKS = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")   # text-direction marks Scribe puts around Arabic
+STORY_CLAUSES = VAR_DIR / AGENT_NAME / "story-clauses"   # beside the call's own clause cache, not in it
+
+
+def _adapter(kind: str):
+    if kind not in _speech:
+        from t2_agentic_voice import Providers
+        s = voice_settings()
+        build = {"tts": Providers.text_to_speech, "stt": Providers.speech_to_text, "chat": Providers.chat_model}
+        _speech[kind] = build[kind](s)
+    return _speech[kind]
+
+
+_cache_lock = None
+
+
+async def _spoken():
+    """The call's text-to-speech inside the package's clause cache (opened once)."""
+    global _cache_lock
+    if "cache" in _speech:
+        return _speech["cache"]
+    import asyncio
+    _cache_lock = _cache_lock or asyncio.Lock()
+    async with _cache_lock:
+        if "cache" not in _speech:
+            from t2_agentic_voice.stores import ClauseCache
+            cache = ClauseCache.from_settings(voice_settings(), _adapter("tts"), folder=STORY_CLAUSES)
+            await cache.open()
+            _speech["cache"] = cache
+    return _speech["cache"]
+
+
+def describe() -> dict:
+    """What hears, thinks and speaks on the call (for /api/health)."""
+    s = voice_settings()
+    voices = sorted({f"{s.tts.provider}:{v.model}" for v in s.tts.languages.values()})
+    hear = {"elevenlabs": "elevenlabs:scribe_v3"}.get(s.stt.provider, f"{s.stt.provider}:{s.stt.model}")
+    return {"hear": hear, "talk": f"{s.llm.provider}:{s.llm.model}", "speak": voices}
+
+
+def _parts(text: str, limit: int | None) -> list[str]:
+    """The text in pieces the voice takes in one request each, cut between sentences, then between words."""
+    if not limit or len(text) <= limit:
+        return [text]
+    out, cur = [], ""
+    for piece in re.split(r"(?<=[.!?؟،,;])\s+", text):
+        while len(piece) > limit:
+            cut = piece[:limit].rsplit(" ", 1)[0] or piece[:limit]
+            if cur:
+                out.append(cur); cur = ""
+            out.append(cut); piece = piece[len(cut):].strip()
+        if cur and len(cur) + 1 + len(piece) > limit:
+            out.append(cur); cur = piece
+        else:
+            cur = f"{cur} {piece}".strip()
+    return out + ([cur] if cur else [])
+
+
+def _wav(pcm: bytes, rate: int) -> bytes:
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+async def speak(text: str, arabic: bool) -> bytes:
+    """`text` spoken in the call's voice, as one WAV."""
+    if not text:
+        return b""
+    lang = "ar-SA" if arabic else "en"
+    tts = await _spoken()
+    pcm, rate = bytearray(), 24000
+    for part in _parts(text, tts.max_chars(lang)):
+        held = await tts.held(part, language=lang)   # said before: from the cache, no request
+        if held is not None:
+            pcm += held.pcm16
+            rate = held.sample_rate
+            continue
+        async for chunk in tts.synthesize(part, language=lang):   # the cache keeps a whole take
+            pcm += chunk.pcm16
+            rate = chunk.sample_rate
+    return _wav(bytes(pcm), rate) if pcm else b""
+
+
+async def transcribe(wav: bytes) -> tuple[str, float]:
+    """What was said in a WAV (mono, 16-bit), heard by the call's speech-to-text: (words, confidence as a mean
+    log-probability, 0 = sure, as Whisper gives it). ValueError for audio in another form."""
+    import io
+    import math
+    import wave
+    from t2_agentic_voice.ports import AudioClip
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as w:
+            if w.getnchannels() != 1 or w.getsampwidth() != 2:
+                raise ValueError("not mono 16-bit")
+            rate, pcm = w.getframerate(), w.readframes(w.getnframes())
+    except wave.Error as exc:
+        raise ValueError(str(exc)) from exc
+    heard = await _adapter("stt").transcribe(AudioClip(pcm16=pcm, sample_rate=rate), language=None, prompt=None)
+    c = heard.confidence
+    words = _MARKS.sub("", heard.text or "").strip()
+    return words, (math.log(max(c, 1e-3)) if c is not None and 0 < c <= 1 else 0.0)
+
+
+async def _tell(messages: list[dict], max_tokens: int | None, temperature: float | None,
+                reasoning: str | None) -> str:
+    """One answer of the call's chat model (the package's adapter, with the call's model and settings)."""
+    from t2_agentic_voice.ports import ChatMessage, ChatRequest, TextDelta
+    s = voice_settings()
+    make = {"system": ChatMessage.system, "assistant": ChatMessage.assistant, "user": ChatMessage.user}
+    request = ChatRequest(messages=tuple(make[m["role"]](m["content"]) for m in messages), model=s.llm.model,
+                          reasoning_effort=reasoning or s.llm.reasoning_effort, max_output_tokens=max_tokens,
+                          temperature=temperature)
+    out = []
+    async for event in _adapter("chat").stream(request):
+        if isinstance(event, TextDelta):
+            out.append(event.text)
+    return "".join(out)
+
+
+class StoryChat:
+    """The narrator's `chat(...)` (webagent.voice.narrate runs in a worker thread) answered by the call's chat model
+    on the server's event loop, where its connection lives. If it fails, Groq answers as before (voice v1)."""
+
+    def __init__(self, loop):
+        self._loop = loop
+
+    def chat(self, messages, json_mode=False, model=None, max_tokens=None, temperature=None, reasoning=None, **kw):
+        import asyncio
+        from types import SimpleNamespace
+        try:
+            future = asyncio.run_coroutine_threadsafe(_tell(messages, max_tokens, temperature, reasoning), self._loop)
+            text = future.result(timeout=30)
+            if text.strip():
+                return SimpleNamespace(text=text)
+        except Exception as exc:
+            log.warning("Voice: the call's chat model could not tell the story, Groq tells it: %s", exc)
+        from webagent import voice
+        return voice._talk_llm().chat(messages, json_mode=json_mode, model=model, max_tokens=max_tokens,
+                                      temperature=temperature, reasoning=reasoning, **kw)
+
+
+async def close_speech() -> None:
+    cache = _speech.pop("cache", None)
+    for a in ([cache] if cache else []) + list(_speech.values()):   # the cache first: it never closes its voice
+        try:
+            await a.aclose()
+        except Exception:   # closing is best effort
+            pass
+    _speech.clear()

@@ -348,15 +348,21 @@ With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) pa
   payments are never approved by voice. The tools run as the caller of the call (a signed, one-use join token
   from `/api/voice/call/token`), with the same owner checks as the dashboard. A job the voice starts opens on
   the screen.
-- **The story** of the agent's steps (v1's narration) still plays between turns; the call's mic is muted while
-  it plays, so the call never takes it for you.
-- **Providers**: Groq only by default (Whisper to hear, Orpheus to speak). An ElevenLabs key
-  (`T2V_ELEVENLABS__API_KEY`) switches to the package's own defaults, Scribe and v4 Turbo, its best for Arabic.
+- **The story** of the agent's steps plays between turns, with the call's mic muted while it plays (so the call
+  never takes it for you). It uses the call's own parts, built by the package from the same settings: the call's
+  chat model tells it, the call's voice says it (in Saudi Arabic or English), and the package's clause cache keeps
+  each line, so one said before plays again with no request. The v1 voice (when a call cannot connect) hears and
+  speaks with the call's parts too. So you hear one voice, not two. If one of them fails, Groq takes that line.
+- **Providers**: hear with ElevenLabs **Scribe v3**, think with Groq **`openai/gpt-oss-120b`**, speak with
+  ElevenLabs **v4 Turbo** (the package's defaults, its best for Arabic) when `T2V_ELEVENLABS__API_KEY` is set;
+  without it, Groq only (Whisper to hear, Orpheus to speak). `/api/health` shows which (`voice`). The package's other
+  providers (Speechmatics, Cohere, Telnyx, HUMAIN, Nabrah, OpenAI) are used only when chosen with
+  `T2V_STT__PROVIDER`, `T2V_TTS__PROVIDER` or `T2V_LLM__PROVIDER`; their keys are not needed otherwise.
 - **Windows**: the API must run on a selector event loop (`--loop asyncio:SelectorEventLoop`, which
   `scripts\start.ps1` adds). On a server, browsers on other networks need a TURN relay (`T2V_SERVER__ICE_SERVERS`,
   `T2V_SERVER__TURN_SECRET`): WebRTC needs UDP. If the call cannot connect in 20 s, the page falls back to the v1
   voice. `WA_VOICE_CALL=0` turns v2 off. The call's runtime keeps its files in `data/voice/` (its join key, an
-  outbox of approvals, a cache of spoken phrases).
+  outbox of approvals, caches of spoken phrases and of the story's lines).
 
 | Method | Path | What it does |
 |---|---|---|

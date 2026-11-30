@@ -137,3 +137,104 @@ def test_token_route_is_off_without_the_call(monkeypatch):
         assert client.get("/api/health").json()["voice_call"] is False
         assert client.post("/api/voice/call/token", json={}).status_code == 503
         assert client.get("/api/voice/call/nope").json() == {"conversation_id": None, "task_id": None}
+
+
+# ---------------------------------------------------------------- the story speaks in the call's voice
+
+def test_parts_cut_long_text_between_sentences():
+    text = "One short sentence. " * 30
+    parts = voice_call._parts(text.strip(), 100)
+    assert all(len(p) <= 100 for p in parts)
+    assert " ".join(parts) == text.strip()
+    assert voice_call._parts("short", None) == ["short"]
+
+
+def test_story_line_uses_the_call_voice_and_falls_back_to_groq(monkeypatch):
+    import asyncio
+    from webagent.api import main
+
+    async def call_voice(text, arabic):
+        return b"RIFF-call:" + text.encode()
+    monkeypatch.setattr(main, "_voice_started", True)
+    monkeypatch.setattr(main.voice_call, "speak", call_voice)
+    monkeypatch.setattr(main.voice, "speak", lambda text: b"RIFF-groq")
+    assert asyncio.run(main._speak("Hello there.")).startswith(b"RIFF-call:")
+
+    async def broken(text, arabic):
+        raise RuntimeError("ElevenLabs is down")
+    monkeypatch.setattr(main.voice_call, "speak", broken)
+    assert asyncio.run(main._speak("Hello there.")) == b"RIFF-groq"
+    monkeypatch.setattr(main, "_voice_started", False)
+    monkeypatch.setattr(main.voice_call, "speak", call_voice)
+    assert asyncio.run(main._speak("Hello there.")) == b"RIFF-groq"   # no call running: the v1 voice
+
+
+def test_hearing_strips_direction_marks(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    class Stt:
+        async def transcribe(self, clip, *, language, prompt):
+            assert clip.sample_rate == 16000 and language is None
+            return SimpleNamespace(text="‫افتح موقع example.com‬", confidence=None)
+    monkeypatch.setitem(voice_call._speech, "stt", Stt())
+    words, confidence = asyncio.run(voice_call.transcribe(voice_call._wav(b"\x00\x00" * 1600, 16000)))
+    assert words == "افتح موقع example.com" and confidence == 0.0
+    import pytest
+    with pytest.raises(ValueError):
+        asyncio.run(voice_call.transcribe(b"not a wav"))
+
+
+def test_story_is_told_by_the_call_chat_model_with_groq_as_backup(monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from webagent import voice
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    try:
+        async def told(messages, max_tokens, temperature, reasoning):
+            assert messages[0]["role"] == "system" and reasoning == "low"
+            return '{"say": "I opened the weather page."}'
+        monkeypatch.setattr(voice_call, "_tell", told)
+        groq = SimpleNamespace(chat=lambda *a, **k: SimpleNamespace(text='{"say": "from groq"}'))
+        monkeypatch.setattr(voice, "_talk_llm", lambda: groq)
+        chat = voice_call.StoryChat(loop)
+        msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        assert "weather" in chat.chat(msgs, json_mode=True, max_tokens=50, temperature=0.2, reasoning="low").text
+
+        async def broken(*a):
+            raise RuntimeError("timeout")
+        monkeypatch.setattr(voice_call, "_tell", broken)
+        assert chat.chat(msgs, json_mode=True, reasoning="low").text == '{"say": "from groq"}'
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+
+
+def test_story_voice_keeps_lines_in_the_clause_cache(monkeypatch, tmp_path):
+    import asyncio
+    from datetime import datetime
+    from t2_agentic_voice.ports import AudioChunk
+
+    class Voice:
+        name, asked, data_flow = "fake", [], None
+        def max_chars(self, language): return 50
+        async def check_language(self, language): return datetime.now()
+        async def aclose(self): pass
+        async def synthesize(self, text, *, language):
+            self.asked.append(text)
+            yield AudioChunk(pcm16=b"\x01\x00" * 2400, sample_rate=24000)
+
+    fake = Voice()
+    monkeypatch.setattr(voice_call, "STORY_CLAUSES", tmp_path)
+    monkeypatch.setattr(voice_call, "_speech", {"tts": fake})
+
+    async def twice():
+        first = await voice_call.speak("Okay, the task is cancelled.", False)
+        await asyncio.sleep(0.5)   # the cache writes in the background
+        second = await voice_call.speak("Okay, the task is cancelled.", False)
+        await voice_call.close_speech()
+        return first, second
+    first, second = asyncio.run(twice())
+    assert first.startswith(b"RIFF") and first == second
+    assert fake.asked == ["Okay, the task is cancelled."]   # the second time came from the cache

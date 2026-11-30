@@ -63,6 +63,11 @@ class Task(Base):
     # Who asked: "user" (dashboard, API), "eval" (scripts/eval*.py), "watch" (a scheduled repeat). Decides the MLflow
     # experiment the trace goes to, so test runs do not mix with real use.
     source: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The account that asked (accounts on). None: made before accounts, or accounts are off (one person).
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # The person controls the browser themselves (to sign in): None, "requested" (the agent stops at its next
+    # step), "active" (the worker plays their clicks and keys; the agent is stopped).
+    takeover: Mapped[str | None] = mapped_column(String(12), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -137,7 +142,27 @@ class Watch(Base):
     changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class User(Base):
+    """An account (accounts on). The password is kept only as a salted PBKDF2 hash (webagent/auth.py)."""
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    password_hash: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AuthSession(Base):
+    """A signed-in browser. Only a SHA-256 of the cookie's random token is stored."""
+    __tablename__ = "auth_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 # ---------------------------------------------------------------- engine
@@ -212,6 +237,7 @@ def task_dict(t: Task) -> dict:
         "status": t.status, "answer": t.answer, "sources": t.sources or [], "plan": t.plan or [],
         "error": t.error, "paused": bool(t.pause_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
         "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
+        "user_id": t.user_id, "takeover": t.takeover,
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -219,10 +245,11 @@ def task_dict(t: Task) -> dict:
 
 
 def create_task(request: str, conversation_id: str | None = None, start_url: str | None = None,
-                watch_id: str | None = None, source: str | None = None) -> dict:
+                watch_id: str | None = None, source: str | None = None, user_id: str | None = None) -> dict:
     with session() as s:
         t = Task(request=request, conversation_id=conversation_id or uuid.uuid4().hex[:12], start_url=start_url,
-                 sources=[], plan=[], watch_id=watch_id, source=source or ("watch" if watch_id else "user"))
+                 sources=[], plan=[], watch_id=watch_id, source=source or ("watch" if watch_id else "user"),
+                 user_id=user_id)
         s.add(t)
         s.flush()
         return task_dict(t)
@@ -234,12 +261,30 @@ def get_task(task_id: str) -> dict | None:
         return task_dict(t) if t else None
 
 
-def list_tasks(conversation_id: str | None = None, limit: int = 50) -> list[dict]:
+ANYONE = object()   # list_tasks / list_watches: do not filter by account (accounts off, or the scheduler)
+
+
+def list_tasks(conversation_id: str | None = None, limit: int = 50, user_id=ANYONE) -> list[dict]:
     with session() as s:
         q = select(Task).order_by(Task.created_at.desc()).limit(limit)
         if conversation_id:
             q = q.where(Task.conversation_id == conversation_id)
+        if user_id is not ANYONE:
+            q = q.where(Task.user_id == user_id)
         return [task_dict(t) for t in s.scalars(q)]
+
+
+def conversation_owners(conversation_id: str) -> set:
+    """The accounts that have tasks or watches in this chat (a chat belongs to one account)."""
+    with session() as s:
+        owners = set(s.scalars(select(Task.user_id).where(Task.conversation_id == conversation_id).distinct()))
+        owners |= set(s.scalars(select(Watch.user_id).where(Watch.conversation_id == conversation_id).distinct()))
+        return owners
+
+
+def takeover_state(task_id: str) -> str | None:
+    with session() as s:
+        return s.scalar(select(Task.takeover).where(Task.id == task_id))
 
 
 def update_task(task_id: str, **fields) -> None:
@@ -370,6 +415,13 @@ def answer_interaction(task_id: str, answer: dict, kind: str | None = None) -> b
         return True
 
 
+def unpark_interaction(interaction_id: int) -> None:
+    """A worker holds the task again (it was started so the person can take over): an answer must not start it
+    a second time."""
+    with session() as s:
+        s.execute(update(Interaction).where(Interaction.id == interaction_id).values(parked=False))
+
+
 def park_interaction(interaction_id: int) -> bool:
     """Mark an open question/approval as parked. False if the person answered in the meantime."""
     from sqlalchemy import update
@@ -464,23 +516,26 @@ def watch_dict(w: Watch) -> dict:
             "last_status": w.last_status, "changed": w.changed,
             "changed_at": w.changed_at.isoformat() if w.changed_at else None,
             "next_run_at": w.next_run_at.isoformat() if w.next_run_at else None,
-            "last_run_at": w.last_run_at.isoformat() if w.last_run_at else None}
+            "last_run_at": w.last_run_at.isoformat() if w.last_run_at else None, "user_id": w.user_id}
 
 
-def create_watch(request: str, every_minutes: int, conversation_id: str | None = None) -> dict:
+def create_watch(request: str, every_minutes: int, conversation_id: str | None = None,
+                 user_id: str | None = None) -> dict:
     with session() as s:
         w = Watch(request=request, every_minutes=every_minutes, conversation_id=conversation_id or uuid.uuid4().hex[:12],
-                  next_run_at=now())
+                  next_run_at=now(), user_id=user_id)
         s.add(w)
         s.flush()
         return watch_dict(w)
 
 
-def list_watches(active_only: bool = True) -> list[dict]:
+def list_watches(active_only: bool = True, user_id=ANYONE) -> list[dict]:
     with session() as s:
         q = select(Watch).order_by(Watch.created_at.desc())
         if active_only:
             q = q.where(Watch.active.is_(True))
+        if user_id is not ANYONE:
+            q = q.where(Watch.user_id == user_id)
         return [watch_dict(w) for w in s.scalars(q)]
 
 
@@ -563,3 +618,61 @@ def delete_skills(domain: str) -> int:
         n = s.execute(delete(Skill).where(Skill.domain == domain.lower())).rowcount or 0
         s.commit()
         return n
+
+
+# ---------------------------------------------------------------- accounts
+
+def user_dict(u: User) -> dict:
+    return {"id": u.id, "email": u.email, "name": u.name or "",
+            "created_at": u.created_at.isoformat() if u.created_at else None}
+
+
+def create_user(email: str, name: str, password_hash: str) -> dict | None:
+    """None if an account with this email already exists."""
+    from sqlalchemy.exc import IntegrityError
+    try:
+        with session() as s:
+            u = User(email=email.strip().lower(), name=name.strip(), password_hash=password_hash)
+            s.add(u)
+            s.flush()
+            return user_dict(u)
+    except IntegrityError:
+        return None
+
+
+def user_login(email: str) -> tuple[dict, str] | None:
+    """The account and its password hash, to check a sign-in."""
+    with session() as s:
+        u = s.scalars(select(User).where(User.email == email.strip().lower())).first()
+        return (user_dict(u), u.password_hash) if u else None
+
+
+def get_user(user_id: str) -> dict | None:
+    with session() as s:
+        u = s.get(User, user_id)
+        return user_dict(u) if u else None
+
+
+def add_auth_session(token_hash: str, user_id: str, expires_at: datetime) -> None:
+    with session() as s:
+        s.add(AuthSession(token_hash=token_hash, user_id=user_id, expires_at=expires_at))
+
+
+def user_for_session(token_hash: str) -> dict | None:
+    with session() as s:
+        a = s.get(AuthSession, token_hash)
+        if not a:
+            return None
+        exp = a.expires_at if a.expires_at.tzinfo else a.expires_at.replace(tzinfo=timezone.utc)
+        if exp < now():
+            s.delete(a)
+            return None
+        u = s.get(User, a.user_id)
+        return user_dict(u) if u else None
+
+
+def delete_auth_session(token_hash: str) -> None:
+    with session() as s:
+        a = s.get(AuthSession, token_hash)
+        if a:
+            s.delete(a)

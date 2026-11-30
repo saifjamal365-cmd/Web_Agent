@@ -318,7 +318,8 @@ def test_agent_edge_mode_asks_to_sign_in_in_that_window(monkeypatch):
     q = tools.login_question("google.com")
     assert "agent's Edge" in q and "done" in q and "password" in q
     monkeypatch.setattr(tools, "settings", dataclasses.replace(config.settings, agent_edge=False))
-    assert "Open login window" in tools.login_question("google.com")
+    q = tools.login_question("google.com")
+    assert "Take over" in q and "Done" in q and "Open login window" in q   # a PC can also open a window
 
 
 def test_opening_the_same_address_a_third_time_is_refused():

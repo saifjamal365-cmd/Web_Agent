@@ -95,6 +95,12 @@ class Settings:
     # The agent's Edge: a visible Edge window with its own profile where the person signs in themselves (works
     # for Google). Off = the agent uses its own hidden browser and saved logins (data/sessions).
     agent_edge: bool = field(default_factory=lambda: _env("WA_AGENT_EDGE", "0") == "1")
+    # User accounts: each person signs in and sees only their own chats, tasks, files and saved logins.
+    # Off by default on a PC (one person); docker-compose.yml turns it on for the server.
+    accounts: bool = field(default_factory=lambda: _env("WA_ACCOUNTS", "0") == "1")
+    # Optional: new accounts need this code (so only your team can sign up). Empty = anyone can sign up.
+    signup_code: str = field(default_factory=lambda: _env("WA_SIGNUP_CODE"))
+    session_days: int = field(default_factory=lambda: int(_env("WA_SESSION_DAYS", "30")))
     agent_edge_port: int = field(default_factory=lambda: int(_env("WA_AGENT_EDGE_PORT", "9333")))
     agent_edge_profile: Path = field(default_factory=lambda: Path(_env(
         "WA_AGENT_EDGE_PROFILE", str(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WebAgent" / "edge-profile"))))
@@ -115,6 +121,9 @@ class Settings:
             "browser": "the agent's Edge window (your sign-ins)" if self.agent_edge else
                        f"{self.browser_channel} ({'headless' if self.headless else 'window'})",
             "agent_edge": self.agent_edge,
+            "accounts": self.accounts,
+            # A visible login window can open on this computer (a PC); on a server people sign in by taking over.
+            "login_window": sys.platform == "win32" or bool(os.environ.get("DISPLAY")),
             "max_steps": self.max_steps,
             "tracing": "mlflow" if self.tracing else "off",
             "desktop_apps": self.desktop_apps if self.desktop and sys.platform == "win32" else "off",

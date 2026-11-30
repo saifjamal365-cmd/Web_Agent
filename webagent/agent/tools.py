@@ -7,7 +7,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 import logging
+import os
 import re
+import sys
 import time
 from urllib.parse import quote_plus
 
@@ -679,9 +681,13 @@ def login_question(site: str) -> str:
         return (f"The task needs you to sign in to {site}. Press the button to show its sign-in page in the agent's "
                 f"Edge window, sign in there yourself (the agent never sees your password), then reply \"done\". "
                 f"Reply \"skip\" if you do not want to.")
-    return (f"The task needs your login for {site}. Press \"Open login window\", log in there yourself (the agent "
-            f"never sees your password), close that window, then reply \"done\". If the site refuses to sign you in "
-            f"in that window (Google often does), or you do not want to, reply \"skip\".")
+    take_over = (f"The task needs your login for {site}. Press \"Take over\", sign in yourself in the live browser "
+                 f"(the agent is stopped and never sees your password), then press \"Done\". If the site refuses to "
+                 f"sign you in, or you do not want to, reply \"skip\".")
+    if sys.platform != "win32" and not os.environ.get("DISPLAY"):   # a server: no window can open here
+        return take_over
+    return take_over + (" On this computer you can also press \"Open login window\", log in there, close that "
+                        "window, then reply \"done\".")
 
 
 def _gate_form(args: FillForm, snap: Snapshot | None) -> Gate:

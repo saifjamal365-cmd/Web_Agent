@@ -8,7 +8,8 @@ from typing import Callable
 
 from langgraph.types import Command
 
-from webagent import files, tracing
+from webagent import control, files, tracing
+from webagent.agent import safety
 from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer
 from webagent.browser.session import BrowserSession
 from webagent.config import settings
@@ -35,6 +36,7 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
 
 
 def default_browser(task_id: str) -> BrowserSession:
+    owner = (db.get_task(task_id) or {}).get("user_id")
     cdp = None
     if settings.agent_edge:
         from webagent.browser import agent_edge
@@ -43,7 +45,7 @@ def default_browser(task_id: str) -> BrowserSession:
         cdp = agent_edge.endpoint()
     return BrowserSession(task_id, headless=settings.headless, channel=settings.browser_channel,
                           live_dir=settings.live_dir, downloads_dir=files.downloads_dir(task_id),
-                          sessions_dir=files.SESSIONS, cdp=cdp).start()
+                          sessions_dir=files.sessions_dir(owner), cdp=cdp).start()
 
 
 UNATTENDED_APPROVAL = {"approved": False, "note": "This is a scheduled run and nobody is here to approve. "
@@ -65,6 +67,57 @@ def _answer_unattended(task_id: str, payload: dict) -> dict:
 
 
 PARKED = {"parked": True}  # the task gave its browser back and waits without a worker
+TAKEOVER_NOTE = ("The person took over the browser and used it themselves (for example to sign in), then gave it "
+                 "back. The page may have changed: look at it again before your next step.")
+
+
+class Takeover:
+    """The person drives the browser themselves (to sign in) while the agent waits or is paused: their clicks
+    and keys (webagent/control.py) are played in the page and the live view is refreshed often. When they give
+    it back, the sign-in is saved for their account and the agent is told to look at the page again."""
+
+    def __init__(self, task_id: str, browser: BrowserSession):
+        self.task_id, self.browser = task_id, browser
+        self.used = False
+        self.login_site = ""   # the site of the login question the person is answering, if any
+        self._shot = 0.0
+
+    def tick(self) -> bool:
+        """Play what the person did since the last tick. True while they are in control."""
+        state = db.takeover_state(self.task_id)
+        if not state:
+            self.finish()
+            return False
+        if not self.used:   # the person just took over: which login are they doing (if the agent asked)?
+            action = (db.pending_interaction(self.task_id) or {}).get("action") or {}
+            self.login_site = action.get("site", "") if action.get("tool") == "login" else ""
+        if state == "requested":
+            db.update_task(self.task_id, takeover="active")
+            log.info("Task %s: the person took over the browser", self.task_id)
+        self.used = True
+        events = control.pop(self.task_id)
+        if events:
+            self.browser.play(events)
+        now = time.time()
+        if events or now - self._shot > 0.4:
+            self._shot = now
+            self.browser.save_live()
+        return True
+
+    def finish(self) -> None:
+        if not self.used:
+            return
+        self.used = False
+        control.drop(self.task_id)
+        url = self.browser.url
+        saved = self.browser.save_login([safety.domain_of(url), self.login_site])
+        if saved:
+            log.info("Task %s: the person's sign-in was saved for %s", self.task_id, ", ".join(saved))
+        db.update_task(self.task_id, current_url=url or None)
+        if not self.login_site:   # (answering the login question, "done" already tells the agent)
+            db.add_instruction(self.task_id, TAKEOVER_NOTE)
+        self.login_site = ""
+        self.browser.save_live()
 
 
 def _wait_for_person(task_id: str, payload: dict, browser: BrowserSession, poll: float,
@@ -75,6 +128,7 @@ def _wait_for_person(task_id: str, payload: dict, browser: BrowserSession, poll:
     existing = db.pending_interaction(task_id)
     if existing and existing["kind"] == kind:
         iid = existing["id"]
+        db.unpark_interaction(iid)  # a worker holds the task again: an answer continues it here
         opened = _epoch(existing["created_at"])  # also counts the wait before a worker restart
     else:
         iid = db.open_interaction(task_id, kind, payload.get("message", ""), payload.get("action") or {})
@@ -101,18 +155,26 @@ def _wait(task_id: str, iid: int, kind: str, browser: BrowserSession, poll: floa
     browser.save_live()
     deadline = time.time() + settings.approval_timeout
     park_at = time.time() + settings.park_after if can_park and settings.park_after > 0 else None
+    take = Takeover(task_id, browser)
     while time.time() < deadline:
+        driving = take.tick()
+        if driving and park_at:
+            park_at = time.time() + settings.park_after  # never give the browser back while the person uses it
         if park_at and time.time() >= park_at and db.park_interaction(iid):
             log.info("Task %s waits for the person: browser released", task_id)
             return PARKED
         answer = db.interaction_answer(iid)
         if answer is not None:
-            db.update_task(task_id, status="running")
+            take.finish()   # their sign-in is saved before the agent goes on ("done")
+            db.update_task(task_id, status="running", takeover=None)
             return answer
         if db.cancel_requested(task_id):
+            take.finish()
             db.answer_interaction(task_id, {"cancelled": True})
             return None
-        time.sleep(poll)
+        time.sleep(0.05 if driving else poll)
+    take.finish()
+    db.update_task(task_id, takeover=None)
     db.answer_interaction(task_id, {"timeout": True})
     if kind == "approval":
         db.update_task(task_id, status="running")
@@ -129,11 +191,14 @@ def _wait_while_paused(task_id: str, browser: BrowserSession, poll: float) -> fl
     db.update_task(task_id, status="paused")
     browser.save_live()
     log.info("Task %s paused by the person", task_id)
+    take = Takeover(task_id, browser)
     while db.pause_requested(task_id) and not db.cancel_requested(task_id):
         if time.time() - start > settings.approval_timeout:
             db.update_task(task_id, cancel_requested=True, pause_requested=False)
             break
-        time.sleep(min(poll, 0.5))
+        time.sleep(0.05 if take.tick() else min(poll, 0.5))
+    take.finish()
+    db.update_task(task_id, takeover=None)
     if not db.cancel_requested(task_id):
         db.update_task(task_id, status="running")
     return time.time() - start
@@ -168,6 +233,8 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
         return db.get_task(task_id)
 
     browser = None
+    if task.get("user_id"):  # the agent sees only its owner's files
+        files.use_inbox(task_id, files.inbox(task["user_id"]))
     try:
         browser = (browser_factory or default_browser)(task_id)
 
@@ -262,4 +329,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 pass
             browser.close()
         CONTEXTS.pop(task_id, None)
+        files.use_inbox(task_id, None)
+        if db.takeover_state(task_id):
+            db.update_task(task_id, takeover=None)
     return db.get_task(task_id)

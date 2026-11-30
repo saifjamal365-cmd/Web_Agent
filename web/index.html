@@ -24,6 +24,33 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  /* Sign in (accounts on) */
+  .authbox { position: fixed; inset: 0; z-index: 50; background: var(--cream); display: grid; place-items: center; overflow: auto;
+             padding: 24px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left)); }
+  .authcard { width: min(420px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+              padding: 28px 26px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 16px 40px rgba(17,16,17,.08); }
+  .authcard .brand { color: var(--ink); } .authcard h2 { margin: 4px 0 0; font-size: 22px; text-wrap: balance; }
+  .authcard .lead { margin: 0; color: var(--muted); font-size: 14px; }
+  .authtabs { display: flex; gap: 4px; background: var(--cream2); border-radius: 999px; padding: 4px; }
+  .authtabs button { flex: 1; border: 0; background: transparent; border-radius: 999px; padding: 8px; font: inherit; font-size: 14px;
+                     font-weight: 600; cursor: pointer; color: var(--muted); }
+  .authtabs button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(17,16,17,.1); }
+  .authcard label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 600; }
+  .authcard input { border: 1px solid var(--line2); border-radius: 12px; padding: 10px 12px; font: inherit; font-weight: 400; }
+  .authcard input:focus { outline: 2px solid var(--green-soft); border-color: var(--green); }
+  .authcard .err { color: var(--bad); font-size: 13px; font-weight: 600; min-height: 1.2em; }
+  .authcard .fine { font-size: 12px; color: var(--muted); }
+  header .who { font-size: 12px; color: #CFCBC0; max-width: 20vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Take over: the person drives the live browser */
+  .tobar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: var(--radius-s);
+           background: var(--card); border: 1px solid var(--line); font-size: 13px; }
+  .tobar .tx { flex: 1 1 220px; min-width: 0; }
+  .tobar.active { background: var(--sky-soft); border-color: #8CC0EA; color: var(--sky-ink); font-weight: 500; }
+  .tobar.wait { background: var(--sun); border-color: var(--sun-line); color: var(--sun-ink); }
+  .tobar input { flex: 1 1 180px; min-width: 0; border: 1px solid #8CC0EA; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; }
+  .screen.control { outline: 3px solid #2F8FE0; outline-offset: 2px; cursor: crosshair; }
+  .screen.control .now { display: none; }
+  .screen:focus { outline: none; } .screen.control:focus { outline: 3px solid #2F8FE0; }
   body { margin: 0; font: 15px/1.5 var(--font); color: var(--ink); background: var(--cream); }
   :lang(ar), [dir=rtl] { font-family: var(--font-ar); }
 
@@ -169,7 +196,8 @@
 
   @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); height: auto; } .toprow .info { max-width: 100%; } #chat { min-height: 50vh; } header .sub { display: none; } }
   @media (max-width: 520px) { header { gap: 8px; padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(14px, env(safe-area-inset-right)); }
-    header .health { display: none; } header button { padding: 7px 12px; white-space: nowrap; } header h1 { font-size: 16px; white-space: nowrap; } }
+    header .health { display: none; } header button { padding: 7px 12px; white-space: nowrap; } header h1 { font-size: 16px; white-space: nowrap; }
+    header .who { display: none; } header:has(#logout:not([hidden])) h1 { display: none; } }
   /* Arabic (and any right-to-left text): each paragraph takes the direction of its own first letter. */
   .msg, .plan li, .step .why, .step .res, .ask-card, .watch .wq, textarea, input[type=text], .say input {
     unicode-bidi: plaintext; text-align: start; }
@@ -183,6 +211,8 @@
   <span id="health" class="health">checking…</span>
   <button id="mic" class="mic" title="Talk to the agent hands-free (Groq Whisper + Orpheus voice)"><span class="lvl" id="micdot"></span><span id="micl">Voice</span></button>
   <button id="newchat" title="Start a new conversation">New chat</button>
+  <span id="who" class="who" hidden></span>
+  <button id="logout" hidden title="Sign out of Web Agent on this browser">Sign out</button>
 </header>
 <div id="needslist" class="needslist" hidden></div>
 <main>
@@ -212,8 +242,13 @@
   </section>
   <section class="col">
     <div id="askcard" class="ask-card"></div>
-    <div class="screen" id="screen"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div>
+    <div class="screen" id="screen" tabindex="-1"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div>
       <div class="now" id="now" hidden><span class="pulse"></span><span class="tx" id="nowtx"></span><span class="tl" id="nowtool"></span></div></div>
+    <div class="tobar" id="tobar" hidden>
+      <span class="tx" id="totx"></span>
+      <input id="totype" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type here (goes to the page)" hidden>
+      <button type="button" class="btn small" id="tobtn">Take over</button>
+    </div>
     <div class="card" style="flex:1; display:flex; flex-direction:column; min-height:0">
       <div class="toprow"><span id="tstatus"></span><span class="info" id="tinfo"></span><span class="sp"></span>
         <button class="btn ghost small" id="pause" hidden title="Stop before the next step; the browser stays as it is">Pause</button>
@@ -233,18 +268,38 @@
     </div>
   </section>
 </main>
+<div class="authbox" id="authbox" hidden>
+  <form class="authcard" id="authform">
+    <div class="brand"><span class="dot">WA</span><h1 style="font-size:18px;margin:0">Web Agent</h1></div>
+    <h2 id="authtitle">Sign in</h2>
+    <p class="lead">Your chats, files and saved logins are private to your account.</p>
+    <div class="authtabs"><button type="button" id="tab-in" class="on">Sign in</button><button type="button" id="tab-up">Create account</button></div>
+    <label id="f-name" hidden>Your name<input id="a-name" autocomplete="name" maxlength="120"></label>
+    <label>Email<input id="a-email" type="email" autocomplete="username" required maxlength="320"></label>
+    <label>Password<input id="a-pass" type="password" autocomplete="current-password" required minlength="1" maxlength="200"></label>
+    <label id="f-code" hidden>Invite code<input id="a-code" autocomplete="off" maxlength="200"></label>
+    <div class="err" id="a-err"></div>
+    <button class="btn" id="a-go">Sign in</button>
+    <div class="fine" id="a-fine">This is your Web Agent account, not your Google account. The agent never sees this password.</div>
+  </form>
+</div>
 <script>
 const $ = s => document.querySelector(s);
 const EXAMPLES = ["What is the latest Python version on python.org and when was it released?",
   "Find the price of 'A Light in the Attic' on books.toscrape.com",
   "Search Wikipedia for 'Petra' and give me 3 key facts with the source",
   "Compare the top 3 results for 'best budget mechanical keyboard' and summarise them"];
-let conv = (() => { try { return localStorage.getItem("wa_conv") || ""; } catch { return ""; } })();
+let me = null, serverInfo = {};   // the signed-in account (accounts on), and what the server can do
+const convKey = () => "wa_conv" + (me ? ":" + me.id : "");   // each account remembers its own last chat
+const loadConv = () => { try { return localStorage.getItem(convKey()) || ""; } catch { return ""; } };
+const saveConv = () => { try { conv ? localStorage.setItem(convKey(), conv) : localStorage.removeItem(convKey()); } catch {} };
+let conv = loadConv();
 let selected = null, tasks = [], lastShot = 0, detail = null;
 
 async function api(path, opts = {}) {
   opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
   const r = await fetch(path, opts);
+  if (r.status === 401 && !path.startsWith("/api/auth")) { showAuth(); throw new Error("Please sign in."); }
   if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = j.detail ? (typeof j.detail === "string" ? j.detail : j.detail.map(d => d.msg).join("; ")) : m; } catch {} throw new Error(m); }
   return r.status === 204 ? null : r.json();
 }
@@ -254,7 +309,7 @@ const LABEL = {queued: "Queued", running: "Working", paused: "Paused", waiting_a
 const badge = st => `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
 
 async function health() {
-  try { const h = await api("/api/health"); const el = $("#health"); agentEdge = !!h.agent_edge;
+  try { const h = await api("/api/health"); const el = $("#health"); agentEdge = !!h.agent_edge; serverInfo = h;
     el.textContent = h.ok ? `ready · ${h.model}` : `problem: db ${h.database}, queue ${h.queue}, key ${h.groq_key}`;
     el.className = "health " + (h.ok ? "ok" : "bad"); } catch (e) { $("#health").textContent = "server not reachable"; $("#health").className = "health bad"; }
 }
@@ -313,8 +368,10 @@ function renderDetail(d) {
   } else if (p && p.kind === "question") {
     card.style.display = "block";
     const site = (p.action || {}).tool === "login" ? ((p.action || {}).site || "") : "";
-    card.innerHTML = `<h3>The agent asks you</h3><div>${linkify(p.message)}</div>${site ? `<div class="row"><button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button></div><div id="loginstate" class="loginstate"></div>` : ""}<div class="row"><input id="replytext" placeholder="Your answer"><button class="btn" id="replybtn">Reply</button></div>`;
-    if (site) $("#loginbtn").onclick = async () => {
+    const window_ = site && (agentEdge || serverInfo.login_window !== false);   // a server has no screen for a window
+    card.innerHTML = `<h3>The agent asks you</h3><div>${linkify(p.message)}</div>${site ? `<div class="row">${agentEdge ? "" : `<button class="btn" id="tologin">Take over to sign in to ${esc(site)}</button>`}${window_ ? `<button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button>` : ""}</div><div id="loginstate" class="loginstate"></div>` : ""}<div class="row"><input id="replytext" placeholder="Your answer"><button class="btn" id="replybtn">Reply</button></div>`;
+    if (site && !agentEdge) $("#tologin").onclick = () => takeOver(d.id);
+    if (window_) $("#loginbtn").onclick = async () => {
       try { await api("/api/logins", {method: "POST", body: JSON.stringify({url: (p.action || {}).url || site})});
         const el = $("#loginstate"); el.className = "loginstate wait";
         el.textContent = "Opening a separate browser window (the same browser the agent uses, with an empty profile, so your own passwords are not used)…";
@@ -336,7 +393,7 @@ async function updateLoginState(p) {
   try {
     const [st, logins] = await Promise.all([api(`/api/logins/${encodeURIComponent(site)}/status`), api("/api/logins")]);
     const saved = logins.find(l => siteMatch(site, l.site));
-    let cls = "loginstate", text = `No login saved for ${site} yet. If the site refuses to sign in in that window, reply "skip".`;
+    let cls = "loginstate", text = `No login saved for ${site} yet. Press "Take over", sign in yourself in the live browser, then press "Done". If the site refuses, reply "skip".`;
     if (st.state === "agent_edge") { cls = "loginstate wait"; text = st.message; }
     else if (st.state === "open") { cls = "loginstate wait"; text = `The login window for ${site} is open: a separate browser window with a yellow bar at the bottom (it may be behind this one). Sign in there, then close it. This line turns green when your login is saved.`; }
     else if (saved) { cls = "loginstate ok"; text = `Your login for ${saved.site} is saved. Reply "done" so the agent uses it.`; }
@@ -371,7 +428,7 @@ document.addEventListener("click", e => { const l = $("#needslist");
 
 // Open a task (in any chat) and show its card again.
 function openTask(c, id) {
-  if (c && c !== conv) { conv = c; try { localStorage.setItem("wa_conv", conv); } catch {} }
+  if (c && c !== conv) { conv = c; saveConv(); }
   selected = id; lastShot = 0; chatSig = ""; $("#askcard").dataset.key = ""; refresh();
 }
 
@@ -478,6 +535,7 @@ async function refresh() {
     if (!selected && tasks.length) selected = tasks[0].id;
     renderChat();
     if (selected) { detail = await api(`/api/tasks/${selected}`); renderDetail(detail); updateShot(detail); voiceWatch(detail); }
+    renderTakeover(selected ? detail : null);
   } catch (e) { console.warn(e); }
 }
 
@@ -495,7 +553,7 @@ $("#ask").onsubmit = async e => {
       const t = await api("/api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
       conv = t.conversation_id; selected = t.id;
     }
-    try { localStorage.setItem("wa_conv", conv); } catch {}
+    saveConv();
     lastShot = 0; $("#q").value = "";
   } catch (err) { alert("Could not start the task: " + err.message); }
   $("#send").disabled = false; refresh(); refreshWatches();
@@ -520,7 +578,7 @@ async function refreshWatches() {
 }
 $("#q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#ask").requestSubmit(); } };
 $("#cancel").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/cancel`, {method: "POST"}); refresh(); } };
-$("#newchat").onclick = () => { conv = ""; selected = null; chatSig = ""; $("#askcard").dataset.key = ""; try { localStorage.removeItem("wa_conv"); } catch {}
+$("#newchat").onclick = () => { conv = ""; selected = null; chatSig = ""; $("#askcard").dataset.key = ""; saveConv();
   $("#shot").hidden = true; $("#ph").hidden = false; $("#now").hidden = true; $("#say").hidden = true; $("#pause").hidden = true; $("#resume").hidden = true; $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none"; refresh(); };
 
 // ---------------------------------------------------------------- voice
@@ -761,7 +819,7 @@ async function sendTurn(wav) {
     V.confirming = d.done === "confirm" ? {t: d.confirm, at: Date.now()} : null;   // "do you mean...?": your next words answer it
     showLine("#vyou", "You", d.heard); showLine("#vagent", "Agent", d.reply);
     if (d.task_id && d.task_id !== selected) { selected = d.task_id; lastShot = 0; chatSig = ""; }
-    if (d.conversation_id && d.conversation_id !== conv) { conv = d.conversation_id; try { localStorage.setItem("wa_conv", conv); } catch {} }
+    if (d.conversation_id && d.conversation_id !== conv) { conv = d.conversation_id; saveConv(); }
     if (d.audio && V.on && !V.hearing) play(b64blob(d.audio), d.reply, true);
     refresh();
   } catch (e) { showLine("#vagent", "Agent", "Voice error: " + e.message); }
@@ -780,9 +838,183 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keyup", e => { if (V.on && e.code === "Space" && !typing(e.target)) e.preventDefault(); });
 $("#vmute").onclick = () => { V.narrate = !V.narrate; $("#vmute").textContent = V.narrate ? "Narration on" : "Narration off"; if (!V.narrate) { V.next = null; } };
 
+// ---------------------------------------------------------------- accounts (only when the server has them on)
+let authMode = "in", authInfo = {};
+async function checkAuth() {
+  try {
+    authInfo = await (await fetch("/api/auth/me")).json();
+    me = authInfo.user || null;
+    if (authInfo.accounts && !me) { showAuth(); return false; }
+  } catch { return true; }   // server not reachable: the health pill says so
+  $("#authbox").hidden = true;
+  $("#who").hidden = $("#logout").hidden = !me;
+  if (me) { $("#who").textContent = me.name || me.email; $("#who").title = me.email; }
+  return true;
+}
+function showAuth(mode) {
+  if (mode) authMode = mode;
+  const up = authMode === "up";
+  $("#authbox").hidden = false;
+  $("#authtitle").textContent = up ? "Create your account" : "Sign in";
+  $("#tab-in").classList.toggle("on", !up); $("#tab-up").classList.toggle("on", up);
+  $("#f-name").hidden = !up; $("#f-code").hidden = !(up && authInfo.signup_code);
+  $("#a-pass").autocomplete = up ? "new-password" : "current-password"; $("#a-pass").minLength = up ? 8 : 1;
+  $("#a-pass").placeholder = up ? "At least 8 characters" : "";
+  $("#a-go").textContent = up ? "Create account" : "Sign in";
+  $("#a-err").textContent = "";
+  setTimeout(() => $("#a-email").focus(), 0);
+}
+$("#tab-in").onclick = () => showAuth("in");
+$("#tab-up").onclick = () => showAuth("up");
+$("#authform").onsubmit = async e => {
+  e.preventDefault();
+  const up = authMode === "up", body = {email: $("#a-email").value.trim(), password: $("#a-pass").value};
+  if (up) { body.name = $("#a-name").value.trim(); body.code = $("#a-code").value.trim(); }
+  $("#a-go").disabled = true; $("#a-err").textContent = "";
+  try {
+    const r = await fetch(up ? "/api/auth/signup" : "/api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail || []).map(d => d.msg.replace(/^Value error, /, "")).join(" ") || r.statusText);
+    $("#a-pass").value = ""; $("#a-code").value = "";
+    await checkAuth();
+    conv = loadConv(); selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = "";
+    refresh(); refreshWatches(); refreshFiles();
+  } catch (err) { $("#a-err").textContent = err.message; }
+  $("#a-go").disabled = false;
+};
+$("#logout").onclick = async () => {
+  if (V.on) voiceOff();
+  try { await fetch("/api/auth/logout", {method: "POST"}); } catch {}
+  me = null; conv = ""; selected = null; detail = null; tasks = []; chatSig = "";
+  $("#chat").innerHTML = ""; $("#who").hidden = $("#logout").hidden = true; renderTakeover(null);
+  showAuth("in");
+};
+
+// ---------------------------------------------------------------- take over: you drive the live browser
+// Your clicks, scrolls and keys on the picture go to the task's browser (the agent is stopped meanwhile). Used to
+// sign in: the agent never sees what you type, and your sign-in is saved to your account for next time.
+const TO = {task: null, state: null, q: [], text: "", dy: 0, at: null, timer: null, loop: null};
+const SPECIAL = new Set(["Enter", "Backspace", "Tab", "Escape", "Delete", "Home", "End", "PageUp", "PageDown",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+
+function renderTakeover(d) {
+  const bar = $("#tobar"), active = ["running", "paused", "waiting_approval", "waiting_user"];
+  const st = d ? (d.takeover || null) : null, can = !!d && active.includes(d.status);
+  if (!d || TO.task !== d.id) { TO.q = []; TO.text = ""; TO.dy = 0; }
+  TO.task = d ? d.id : null;
+  if (st !== TO.state) {
+    TO.state = st;
+    clearInterval(TO.loop); TO.loop = null;
+    if (st) TO.loop = setInterval(() => { if (TO.task) shotNow(TO.task); }, 300);   // a live picture while you drive
+    if (st === "active") setTimeout(() => $("#screen").focus({preventScroll: true}), 0);
+  }
+  $("#screen").classList.toggle("control", st === "active");
+  bar.hidden = !(can || st);
+  if (bar.hidden) return;
+  const login = d.pending && (d.pending.action || {}).tool === "login" ? (d.pending.action.site || "") : "";
+  let cls = "tobar", text, btn;
+  if (st === "active") {
+    cls = "tobar active"; btn = "Done, give back control";
+    text = "You are in control. Click and type in the picture" + (login ? ` and sign in to ${login}` : "") +
+           ". The agent is stopped and does not see what you type.";
+  } else if (st === "requested") {
+    cls = "tobar wait"; btn = "Cancel";
+    text = "Taking over: the agent stops after its current step…";
+  } else {
+    btn = "Take over";
+    text = login ? `Sign in to ${login} yourself: take over the browser.` : "Need to do something yourself, like signing in? Take over the browser.";
+  }
+  bar.className = cls;
+  if ($("#totx").textContent !== text) $("#totx").textContent = text;
+  $("#tobtn").textContent = btn;
+  $("#totype").hidden = st !== "active";
+}
+async function takeOver(id) {
+  try { await api(`/api/tasks/${id}/takeover`, {method: "POST"}); } catch (e) { alert(e.message); }
+  refresh();
+}
+async function giveBack(id) {
+  await sendInput();
+  try { await api(`/api/tasks/${id}/takeover`, {method: "DELETE"}); } catch (e) { alert(e.message); }
+  refresh();
+}
+$("#tobtn").onclick = () => { if (TO.task) (TO.state ? giveBack : takeOver)(TO.task); };
+
+function shotNow(id) {
+  const probe = new Image();
+  probe.onload = () => { if (TO.task === id) { $("#shot").src = probe.src; $("#shot").hidden = false; $("#ph").hidden = true; } };
+  probe.src = `/api/tasks/${id}/screen?t=${Date.now()}`;
+}
+// Where on the page you clicked: the picture is the page at 1 pixel = 1 CSS pixel, drawn to fit (object-fit: contain).
+function pagePoint(e) {
+  const img = $("#shot");
+  if (img.hidden || !img.naturalWidth) return null;
+  const r = img.getBoundingClientRect(), nw = img.naturalWidth, nh = img.naturalHeight;
+  const k = Math.min(r.width / nw, r.height / nh), ox = (r.width - nw * k) / 2, oy = (r.height - nh * k) / 2;
+  const x = (e.clientX - r.left - ox) / k, y = (e.clientY - r.top - oy) / k;
+  return x < 0 || y < 0 || x > nw || y > nh ? null : {x: Math.round(x), y: Math.round(y)};
+}
+function flushText() {
+  if (TO.text) { TO.q.push({type: "text", text: TO.text}); TO.text = ""; }
+  if (TO.dy && TO.at) { TO.q.push({type: "scroll", x: TO.at.x, y: TO.at.y, dy: Math.round(TO.dy)}); TO.dy = 0; }
+}
+function kick() { if (!TO.timer) TO.timer = setTimeout(sendInput, 60); }
+async function sendInput() {
+  clearTimeout(TO.timer); TO.timer = null;
+  flushText();
+  const events = TO.q.splice(0, 200), id = TO.task;
+  if (!events.length || !id || TO.state !== "active") return;
+  try { await api(`/api/tasks/${id}/input`, {method: "POST", body: JSON.stringify({events})}); } catch {}
+  setTimeout(() => shotNow(id), 120);
+  if (TO.q.length) kick();
+}
+function keyName(e) {
+  const mods = (e.ctrlKey ? "Control+" : "") + (e.altKey ? "Alt+" : "") + (e.metaKey ? "Meta+" : "");
+  if (SPECIAL.has(e.key)) return mods + (e.shiftKey ? "Shift+" : "") + e.key;
+  if (mods && /^[a-z0-9]$/i.test(e.key)) return mods + e.key.toLowerCase();
+  return null;
+}
+const scr = $("#screen");
+scr.addEventListener("click", e => {
+  if (TO.state !== "active") return;
+  const pt = pagePoint(e);
+  if (pt) { flushText(); TO.q.push({type: "click", ...pt}); kick(); }
+  scr.focus({preventScroll: true});
+});
+scr.addEventListener("wheel", e => {
+  if (TO.state !== "active") return;
+  e.preventDefault();
+  const pt = pagePoint(e); if (!pt) return;
+  if (TO.text) flushText();
+  TO.at = pt; TO.dy += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY; kick();
+}, {passive: false});
+scr.addEventListener("keydown", e => {
+  if (TO.state !== "active") return;
+  e.stopPropagation();   // Space types a space here (it does not pause the mic)
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;   // the paste event sends the text
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) { e.preventDefault(); TO.text += e.key; kick(); return; }
+  const k = keyName(e);
+  if (k) { e.preventDefault(); flushText(); TO.q.push({type: "key", key: k}); kick(); }
+});
+scr.addEventListener("keyup", e => { if (TO.state === "active") e.stopPropagation(); });
+scr.addEventListener("paste", e => {
+  if (TO.state !== "active") return;
+  e.preventDefault(); TO.text += (e.clipboardData || window.clipboardData).getData("text"); kick();
+});
+// The box under the picture: for phones (a picture does not open the keyboard) and password managers.
+const tt = $("#totype");
+tt.addEventListener("keydown", e => {
+  const k = keyName(e);
+  if (k && (e.key !== "Backspace" || !tt.value)) { e.preventDefault(); flushText(); TO.q.push({type: "key", key: k}); kick(); }
+});
+tt.addEventListener("input", () => { if (tt.value) { TO.text += tt.value; tt.value = ""; kick(); } });
+
 var waitingAll = [], chatSig = "", agentEdge = false;
-health(); refresh(); refreshWatches(); refreshFiles();
-setInterval(refresh, 1200); setInterval(health, 15000); setInterval(refreshWatches, 10000);
+const signedIn = () => $("#authbox").hidden;
+health();
+checkAuth().then(ok => { if (ok) { refresh(); refreshWatches(); refreshFiles(); } });
+setInterval(() => { if (signedIn()) refresh(); }, 1200); setInterval(health, 15000);
+setInterval(() => { if (signedIn()) refreshWatches(); }, 10000);
 </script>
 </body>
 </html>

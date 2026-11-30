@@ -24,7 +24,7 @@ def tick() -> list[str]:
 
     started = []
     for w in db.claim_due_watches():
-        t = db.create_task(watch_request(w), w["conversation_id"], None, watch_id=w["id"])
+        t = db.create_task(watch_request(w), w["conversation_id"], None, watch_id=w["id"], user_id=w.get("user_id"))
         db.set_watch_task(w["id"], t["id"])
         dispatch.submit(t["id"])
         started.append(t["id"])

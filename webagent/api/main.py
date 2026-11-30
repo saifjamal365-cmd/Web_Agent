@@ -5,6 +5,7 @@ Run: uvicorn webagent.api.main:app --port 8020
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import logging
 import os
@@ -16,12 +17,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response as FastResponse
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import files, scheduler, voice
+from webagent import auth, control, files, scheduler, voice
 from webagent.agent import safety
 from webagent.config import ROOT, settings
 from webagent.store import db
@@ -31,6 +32,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("webagent.api")
 
 app = FastAPI(title="Web Agent", version="1.0.0")
+app.add_middleware(auth.AuthMiddleware)   # accounts on: every /api route needs a signed-in person
 WEB = ROOT / "web"
 
 
@@ -103,7 +105,9 @@ def health() -> dict:
 
 @app.post("/api/tasks", status_code=201)
 def create_task(body: NewTask) -> dict:
-    task = db.create_task(body.request, body.conversation_id, body.start_url, source=body.source)
+    _own_chat(body.conversation_id)
+    task = db.create_task(body.request, body.conversation_id, body.start_url, source=body.source,
+                          user_id=auth.user_id())
     try:
         dispatch.submit(task["id"])
     except Exception as exc:
@@ -114,14 +118,22 @@ def create_task(body: NewTask) -> dict:
 
 @app.get("/api/tasks")
 def list_tasks(conversation_id: str | None = None, limit: int = 50) -> list[dict]:
-    return db.list_tasks(conversation_id, min(max(limit, 1), 200))
+    return db.list_tasks(conversation_id, min(max(limit, 1), 200), user_id=auth.owner_filter())
 
 
 def _task_or_404(task_id: str) -> dict:
     t = db.get_task(task_id)
-    if not t:
+    if not t or not auth.can_see(t.get("user_id")):   # another account's task does not exist for you
         raise HTTPException(404, "No such task.")
     return t
+
+
+def _own_chat(conversation_id: str | None) -> None:
+    """A chat belongs to one account: you cannot add to (or read through) someone else's chat."""
+    if auth.enabled() and conversation_id:
+        owners = db.conversation_owners(conversation_id)
+        if owners and owners != {auth.user_id()}:
+            raise HTTPException(404, "No such chat.")
 
 
 @app.get("/api/tasks/{task_id}")
@@ -343,9 +355,7 @@ class NarrateIn(BaseModel):
 @app.post("/api/voice/narrate")
 async def voice_narrate(body: NarrateIn) -> dict:
     """The agent's work since `after_step`, told as a short spoken story (not the raw steps, not a list)."""
-    t = db.get_task(body.task_id)
-    if not t:
-        raise HTTPException(404, "No such task.")
+    t = _task_or_404(body.task_id)
     task = {**t, "steps": db.get_steps(body.task_id), "pending": db.pending_interaction(body.task_id)}
     text, last = await run_in_threadpool(voice.narrate, task, body.after_step, body.event,
                                          [x[:400] for x in body.told])
@@ -371,8 +381,11 @@ async def voice_turn(request: Request, task_id: str | None = None, conversation_
     task = None
     if task_id:
         t = db.get_task(task_id)
+        if t and not auth.can_see(t.get("user_id")):
+            raise HTTPException(404, "No such task.")
         if t:
             task = {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id)}
+    _own_chat(conversation_id)
     t_start = time.time()
     try:
         heard = await run_in_threadpool(voice.transcribe, audio, name, voice.whisper_prompt(task))
@@ -390,7 +403,8 @@ async def voice_turn(request: Request, task_id: str | None = None, conversation_
     heard = f"{before} {heard}" if before else str(heard)
     confirming = _header_text(request, "x-confirming")[:600]   # a job the voice asked "do you mean...?" about
     conv = conversation_id or (task or {}).get("conversation_id")
-    chat = [c for c in db.list_tasks(conversation_id=conv, limit=4) if c["id"] != task_id][:3] if conv else []
+    chat = [c for c in db.list_tasks(conversation_id=conv, limit=4, user_id=auth.owner_filter())
+            if c["id"] != task_id][:3] if conv else []
     if confirming and voice.YES.search(heard) and not voice.NO.search(heard) and len(heard.split()) <= 5:
         # "yes" to "do you mean...?": start exactly that job, no guessing
         ar = voice.is_arabic(heard) or voice.is_arabic(confirming)
@@ -442,7 +456,8 @@ def _voice_log(task_id: str | None, turn: voice.Turn, confidence: float, result:
 
 @app.get("/api/tasks/{task_id}/screen")
 def screen(task_id: str) -> Response:
-    path = Path(settings.live_dir) / task_id / "latest.jpg"
+    _task_or_404(task_id)
+    path = Path(settings.live_dir) / files.safe_name(task_id) / "latest.jpg"
     headers = {"Cache-Control": "no-store"}
     if path.exists():
         try:
@@ -465,7 +480,8 @@ class NewWatch(BaseModel):
 
 @app.post("/api/watches", status_code=201)
 def create_watch(body: NewWatch) -> dict:
-    w = db.create_watch(body.request.strip(), body.every_minutes, body.conversation_id)
+    _own_chat(body.conversation_id)
+    w = db.create_watch(body.request.strip(), body.every_minutes, body.conversation_id, user_id=auth.user_id())
     if settings.inline:
         scheduler.start_inline()
     started = scheduler.tick()  # first run now
@@ -474,12 +490,13 @@ def create_watch(body: NewWatch) -> dict:
 
 @app.get("/api/watches")
 def list_watches() -> list[dict]:
-    return db.list_watches()
+    return db.list_watches(user_id=auth.owner_filter())
 
 
 @app.delete("/api/watches/{watch_id}")
 def stop_watch(watch_id: str) -> dict:
-    if not db.stop_watch(watch_id):
+    w = db.get_watch(watch_id)
+    if not w or not auth.can_see(w.get("user_id")) or not db.stop_watch(watch_id):
         raise HTTPException(404, "No such watch.")
     return {"ok": True}
 
@@ -500,19 +517,23 @@ async def upload_file(request: Request, name: str) -> dict:
         raise HTTPException(400, "The file is empty.")
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "Files up to 25 MB.")
-    path = files.unique_path(files.INBOX, clean)
+    path = files.unique_path(files.inbox(auth.user_id()), clean)
     path.write_bytes(data)
     return {"name": path.name, "where": "inbox", "size": len(data)}
 
 
 @app.get("/api/files")
 def list_files(task_id: str = "none") -> list[dict]:
-    return files.list_files(task_id)
+    if task_id != "none":
+        _task_or_404(task_id)
+    return files.list_files(task_id, files.inbox(auth.user_id()))
 
 
 @app.get("/api/files/{where}/{name}")
 def get_file(where: str, name: str, task_id: str = "none") -> FileResponse:
-    folder = files.INBOX if where == "inbox" else files.downloads_dir(task_id) if where == "downloads" else None
+    if where == "downloads":
+        _task_or_404(task_id)
+    folder = files.inbox(auth.user_id()) if where == "inbox" else files.downloads_dir(task_id) if where == "downloads" else None
     if folder is None:
         raise HTTPException(404, "No such folder.")
     path = (folder / files.safe_name(name)).resolve()
@@ -523,8 +544,9 @@ def get_file(where: str, name: str, task_id: str = "none") -> FileResponse:
 
 @app.delete("/api/files/inbox/{name}")
 def delete_file(name: str) -> dict:
-    path = (files.INBOX / files.safe_name(name)).resolve()
-    if path.parent != files.INBOX.resolve() or not path.is_file():
+    box = files.inbox(auth.user_id())
+    path = (box / files.safe_name(name)).resolve()
+    if path.parent != box.resolve() or not path.is_file():
         raise HTTPException(404, "No such file.")
     path.unlink()
     return {"ok": True}
@@ -559,7 +581,8 @@ def open_login_window(body: LoginIn) -> dict:
     if st.get("state") == "open" and st.get("age", 1e9) < 15 * 60:
         return {"ok": True, "site": site, "already_open": True,
                 "message": "The login window is already open on the computer that runs the agent."}
-    subprocess.Popen([sys.executable, str(ROOT / "scripts" / "login.py"), url], cwd=str(ROOT))
+    env = {**os.environ, "WA_SESSIONS_DIR": str(files.sessions_dir(auth.user_id()))}  # saved to your account
+    subprocess.Popen([sys.executable, str(ROOT / "scripts" / "login.py"), url], cwd=str(ROOT), env=env)
     return {"ok": True, "site": site,
             "message": "A login window opened on the computer that runs the agent. Log in, then close it."}
 
@@ -591,15 +614,157 @@ def login_status(site: str) -> dict:
 
 @app.get("/api/logins")
 def list_logins() -> list[dict]:
-    files.SESSIONS.mkdir(parents=True, exist_ok=True)
+    folder = files.sessions_dir(auth.user_id())
+    folder.mkdir(parents=True, exist_ok=True)
     return [{"site": f.stem, "saved": datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()}
-            for f in sorted(files.SESSIONS.glob("*.json"))]
+            for f in sorted(folder.glob("*.json"))]
 
 
 @app.delete("/api/logins/{site}")
 def forget_login(site: str) -> dict:
-    path = (files.SESSIONS / (files.safe_name(site) + ".json")).resolve()
-    if path.parent != files.SESSIONS.resolve() or not path.is_file():
+    folder = files.sessions_dir(auth.user_id())
+    path = (folder / (files.safe_name(site) + ".json")).resolve()
+    if path.parent != folder.resolve() or not path.is_file():
         raise HTTPException(404, "No saved login for that site.")
     path.unlink()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- take over (the person drives the browser)
+
+class InputIn(BaseModel):
+    events: list[dict] = Field(default_factory=list, max_length=control.MAX_BATCH)
+
+
+TAKEOVER_STATES = ("running", "paused", "waiting_approval", "waiting_user")
+
+
+@app.post("/api/tasks/{task_id}/takeover")
+def take_over(task_id: str) -> dict:
+    """The person controls the task's browser (to sign in, for example): the agent stops before its next step
+    (or keeps waiting for their answer) and the live view takes their clicks and keys."""
+    t = _task_or_404(task_id)
+    if t["status"] not in TAKEOVER_STATES:
+        raise HTTPException(409, "The browser is not open yet." if t["status"] == "queued" else "This task has ended.")
+    if t.get("takeover"):
+        return {"ok": True, "takeover": t["takeover"]}
+    db.update_task(task_id, takeover="requested")
+    pending, last = db.pending_interaction(task_id), db.last_interaction(task_id)
+    if pending and last and last["parked"] and last["id"] == pending["id"]:
+        # The task gave its browser back while it waited: start it again so the browser opens for you.
+        db.update_task(task_id, status="queued")
+        dispatch.submit(task_id, resume=True)
+    elif not pending:
+        db.update_task(task_id, pause_requested=True)   # stop before the next step; the browser stays
+    return {"ok": True, "takeover": "requested"}
+
+
+@app.delete("/api/tasks/{task_id}/takeover")
+def give_back(task_id: str) -> dict:
+    """The person is done: their sign-in is saved for their account and the agent goes on."""
+    t = _task_or_404(task_id)
+    db.update_task(task_id, takeover=None, pause_requested=False)
+    control.drop(task_id)
+    p = db.pending_interaction(task_id)
+    was_driving = t.get("takeover") == "active"   # "Cancel" before control came is not "I signed in"
+    if (was_driving and p and p["kind"] == "question" and (p.get("action") or {}).get("tool") == "login"
+            and t["status"] not in db.FINAL):
+        db.answer_interaction(task_id, {"text": "done"}, kind="question")   # "I signed in": the agent uses it
+        _continue_if_parked(task_id)
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/input", status_code=204)
+def take_over_input(task_id: str, body: InputIn) -> FastResponse:
+    """Clicks and keys on the live view while the person is in control. Never stored or logged (may be a password)."""
+    t = _task_or_404(task_id)
+    if not t.get("takeover"):
+        raise HTTPException(409, "Press Take over first.")
+    control.push(task_id, control.clean(body.events))
+    return FastResponse(status_code=204)
+
+
+# ---------------------------------------------------------------- accounts (WA_ACCOUNTS=1)
+
+EMAIL = __import__("re").compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+class SignUpIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=200)
+    name: str = Field(default="", max_length=120)
+    code: str = Field(default="", max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not EMAIL.fullmatch(v):
+            raise ValueError("Write a valid email address.")
+        return v
+
+
+class SignInIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=200)
+
+
+def _set_cookie(request: Request, response: FastResponse, token: str, max_age: int) -> None:
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").startswith("https")
+    response.set_cookie(auth.COOKIE, token, max_age=max_age, httponly=True, samesite="lax", secure=https, path="/")
+
+
+def _client(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
+
+
+@app.get("/api/auth/me")
+def auth_me() -> dict:
+    return {"accounts": auth.enabled(), "user": auth.current(), "signup_code": bool(settings.signup_code)}
+
+
+@app.post("/api/auth/signup", status_code=201)
+def sign_up(body: SignUpIn, request: Request, response: FastResponse) -> dict:
+    if not auth.enabled():
+        raise HTTPException(404, "Accounts are off on this server.")
+    key = "signup:" + _client(request)
+    if auth.too_many_fails(key):
+        raise HTTPException(429, "Too many tries. Wait 15 minutes.")
+    if settings.signup_code and not hmac.compare_digest(body.code.strip().encode(), settings.signup_code.encode()):
+        auth.note_fail(key)
+        raise HTTPException(403, "The invite code is wrong. Ask the team for it.")
+    user = db.create_user(body.email, body.name, auth.hash_password(body.password))
+    if not user:
+        raise HTTPException(409, "An account with this email already exists. Sign in instead.")
+    token, age = auth.start_session(user["id"])
+    _set_cookie(request, response, token, age)
+    return {"user": user}
+
+
+@app.post("/api/auth/login")
+def sign_in(body: SignInIn, request: Request, response: FastResponse) -> dict:
+    if not auth.enabled():
+        raise HTTPException(404, "Accounts are off on this server.")
+    email = body.email.strip().lower()
+    key = "login:" + email + ":" + _client(request)
+    if auth.too_many_fails(key):
+        raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes.")
+    found = db.user_login(email)
+    ok = auth.check_password(body.password, found[1] if found else auth._DUMMY)
+    if not (found and ok):
+        auth.note_fail(key)
+        raise HTTPException(401, "Wrong email or password.")
+    auth.clear_fails(key)
+    token, age = auth.start_session(found[0]["id"])
+    _set_cookie(request, response, token, age)
+    return {"user": found[0]}
+
+
+@app.post("/api/auth/logout")
+def sign_out(request: Request, response: FastResponse) -> dict:
+    token = request.cookies.get(auth.COOKIE)
+    if token:
+        db.delete_auth_session(auth.token_hash(token))
+    response.delete_cookie(auth.COOKIE, path="/")
     return {"ok": True}

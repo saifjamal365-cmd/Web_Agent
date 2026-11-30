@@ -1152,6 +1152,66 @@ class BrowserSession:
                     {"origin": origin["origin"], "items": items}))
         return True
 
+    # -------------------------------------------------------------- take over (the person drives)
+    def play(self, events: list[dict]) -> int:
+        """The person's own clicks, scrolls and keys from the live view (see webagent/control.py), in this page.
+        Coordinates are in screenshot pixels, which are the page's CSS pixels. Returns how many were played."""
+        p = self.page
+        w, h = self.viewport
+        done = 0
+        for e in events:
+            try:
+                kind = e.get("type")
+                if kind in ("click", "dblclick", "move", "scroll"):
+                    x = max(0.0, min(float(e.get("x", 0)), w - 1))
+                    y = max(0.0, min(float(e.get("y", 0)), h - 1))
+                    if kind == "click":
+                        p.mouse.click(x, y)
+                    elif kind == "dblclick":
+                        p.mouse.dblclick(x, y)
+                    elif kind == "move":
+                        p.mouse.move(x, y)
+                    else:
+                        p.mouse.move(x, y)
+                        p.mouse.wheel(0, float(e.get("dy", 0)))
+                elif kind == "key":
+                    p.keyboard.press(e["key"])
+                elif kind == "text":
+                    p.keyboard.type(e["text"])
+                else:
+                    continue
+                done += 1
+            except Exception as exc:  # a page that navigates away mid-click: carry on with the next event
+                log.debug("take-over event skipped: %s", type(exc).__name__)
+            p = self.page   # a click may open a new tab (a sign-in pop-up): follow it
+        return done
+
+    def save_login(self, sites: list[str]) -> list[str]:
+        """After the person signed in themselves: keep this browser's cookies for these sites in the sessions
+        folder (one file per site, only that site's cookies), so later tasks are signed in too."""
+        from webagent import files
+
+        if self.cdp or not self.sessions_dir or not self._context:
+            return []
+        try:
+            state = self._context.storage_state()
+        except Exception:
+            return []
+        saved = []
+        for site in dict.fromkeys(s for s in sites if s):
+            cookies = [c for c in state.get("cookies", []) if _domain_match(c.get("domain", ""), site)]
+            origins = [o for o in state.get("origins", [])
+                       if _domain_match(urlparse(o.get("origin", "")).hostname or "", site)]
+            if not cookies:
+                continue
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            target = self.sessions_dir / (files.safe_name(site) + ".json")
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"cookies": cookies, "origins": origins}), encoding="utf-8")
+            tmp.replace(target)
+            saved.append(site)
+        return saved
+
     def screenshot(self, full_page: bool = False, quality: int = 60) -> bytes:
         if self.live_source is not None:  # the desktop app the agent is using
             try:

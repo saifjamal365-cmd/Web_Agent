@@ -15,6 +15,9 @@ x-app: &app
     WA_BROWSER_CHANNEL: chromium
     WA_INLINE: "0"
     WA_LIVE_DIR: /app/data/live
+    # Each person signs in and sees only their own chats, files and saved logins. WA_SIGNUP_CODE in .env
+    # (optional) makes new accounts need an invite code.
+    WA_ACCOUNTS: ${WA_ACCOUNTS:-1}
   volumes:
     - live:/app/data/live
   depends_on:

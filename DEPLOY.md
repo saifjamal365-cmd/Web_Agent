@@ -20,8 +20,10 @@ server, add the secrets, and put HTTPS in front.
   are off (`WA_DESKTOP=0` is the default there).
 - **No "agent's Edge" window.** The server has no screen. Keep `WA_AGENT_EDGE=0`. The agent uses its own
   headless Chromium.
-- **Logins are made on your PC and copied over** (step 8). The server cannot open a login window: the
-  `/api/logins` button answers "No screen on this server".
+- **Accounts are on.** Everyone signs up and signs in; each person sees only their own chats, files and
+  saved logins (`WA_ACCOUNTS=1`, set in `docker-compose.yml`).
+- **People sign in to websites by taking over the live browser** (step 8). The server has no screen, so the
+  "Open login window" button is not shown there.
 - **Search sites block server IPs more often** than home IPs. Set a Brave Search API key (free tier)
   so `web_search` stays reliable.
 - **Ship committed code only.** The server gets the code from GitHub. Review, commit and push the local
@@ -97,6 +99,9 @@ WA_DESKTOP=0
 WA_AGENT_EDGE=0
 WA_INLINE=0
 WA_BRAVE_SEARCH_KEY=<optional, recommended>
+# optional: new accounts need this invite code (so only your team can sign up). Make one with:
+#   openssl rand -hex 8
+WA_SIGNUP_CODE=<optional invite code>
 # optional limits
 WA_MAX_STEPS=40
 WA_MAX_SECONDS=600
@@ -158,7 +163,21 @@ MLflow in step 9.
 
 ## 8. Logins (sites that need you signed in)
 
-The agent never types passwords. You sign in yourself, on your PC, and copy the saved cookies to the server:
+The agent never types passwords. When a task needs a login, the person signs in themselves:
+
+1. The agent stops and asks for the login. The person presses **Take over** under the live browser.
+2. The agent is stopped. The person clicks and types in the live picture (email, password, 2-step code).
+   What they type goes straight to the browser: it is never stored, logged or traced, and the model never
+   sees it.
+3. They press **Done, give back control**. The sign-in is saved **for their account only**
+   (`data/sessions/users/<account id>/`), and the agent goes on signed in. Later tasks are signed in too.
+
+Take over also works at any other moment (a cookie banner, a choice only the person can make). Google may
+still refuse to sign in in a browser that a program started ("This browser may not be secure"); that is
+Google's choice and the agent does not try to get around it.
+
+The old way still works for an admin: sign in on a PC and copy the saved cookies to the server
+(with accounts on, put the file in `data/sessions/users/<account id>/`):
 
 ```powershell
 .venv\Scripts\python scripts\login.py https://example.com/login
@@ -217,7 +236,8 @@ over on purpose.
 ## 12. Security checklist
 
 - [ ] `.env` exists only on the server, with `chmod 600`. It is not in git (`.gitignore` and `.dockerignore` already exclude it).
-- [ ] The dashboard and API are open to anyone: set a spending limit on the Groq key (console.groq.com) and do not copy saved logins to a public server.
+- [ ] Accounts are on (`WA_ACCOUNTS=1`, the default in `docker-compose.yml`). Set `WA_SIGNUP_CODE` so only your team can sign up, and a spending limit on the Groq key (console.groq.com).
+- [ ] HTTPS is on (step 7): sign-in cookies are sent only over HTTPS there, and the microphone needs it.
 - [ ] Only ports 22, 80 and 443 are open (`sudo ufw status`). Ports 8020, 5000, 5432 and 6379 are not.
 - [ ] MLflow only through the SSH tunnel.
 - [ ] Optional: limit the sites the agent may visit with `WA_ALLOWED_DOMAINS` / `WA_BLOCKED_DOMAINS`.
@@ -231,4 +251,6 @@ over on purpose.
 | Tasks stay "queued" | worker not running: `docker compose logs worker` |
 | Browser crashes / "Target closed" | not enough RAM or shared memory; keep `shm_size: 1gb`, add RAM, fewer workers |
 | `web_search` falls back to Wikipedia | search sites block the server IP: set `WA_BRAVE_SEARCH_KEY` |
-| Login button: "No screen on this server" | expected: make the login on your PC (step 8) |
+| Login button: "No screen on this server" | expected on a server: press **Take over** and sign in in the live browser (step 8) |
+| Everyone gets "Please sign in" after the update | expected: accounts are on. Create an account on the sign-in page |
+| Eval scripts get 401 | accounts are on: run the eval scripts locally, or set `WA_ACCOUNTS=0` for that test server |

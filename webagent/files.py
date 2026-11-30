@@ -61,10 +61,34 @@ def blocked(name: str) -> bool:
     return Path(name).suffix.lower() in BLOCKED_EXT
 
 
-def list_files(task_id: str) -> list[dict]:
-    INBOX.mkdir(parents=True, exist_ok=True)
+# With accounts on, each account has its own inbox and saved logins (never another person's).
+def inbox(user_id: str | None = None) -> Path:
+    return FILES / "users" / safe_name(user_id) / "inbox" if user_id else INBOX
+
+
+def sessions_dir(user_id: str | None = None) -> Path:
+    return SESSIONS / "users" / safe_name(user_id) if user_id else SESSIONS
+
+
+_TASK_INBOX: dict[str, Path] = {}   # task id -> its owner's inbox, set by the runner while the task runs
+
+
+def use_inbox(task_id: str, folder: Path | None) -> None:
+    if folder is None:
+        _TASK_INBOX.pop(task_id, None)
+    else:
+        _TASK_INBOX[task_id] = folder
+
+
+def task_inbox(task_id: str) -> Path:
+    return _TASK_INBOX.get(task_id, INBOX)
+
+
+def list_files(task_id: str, inbox_dir: Path | None = None) -> list[dict]:
+    box = inbox_dir or task_inbox(task_id)
+    box.mkdir(parents=True, exist_ok=True)
     out = []
-    for where, folder in (("inbox", INBOX), ("downloads", downloads_dir(task_id))):
+    for where, folder in (("inbox", box), ("downloads", downloads_dir(task_id))):
         for p in sorted(folder.iterdir()):
             if p.is_file():
                 out.append({"name": p.name, "where": where, "size": p.stat().st_size})
@@ -74,7 +98,7 @@ def list_files(task_id: str) -> list[dict]:
 def resolve(name: str, task_id: str) -> Path:
     """Find a file by name in this task's downloads, then the inbox. Never a path outside them."""
     clean = safe_name(name)
-    for folder in (downloads_dir(task_id), INBOX):
+    for folder in (downloads_dir(task_id), task_inbox(task_id)):
         p = (folder / clean).resolve()
         if p.parent == folder.resolve() and p.is_file():
             return p

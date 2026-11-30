@@ -22,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import auth, control, files, scheduler, voice, voice_call
+from webagent import auth, control, files, scheduler, tracing, voice, voice_call
 from webagent.agent import safety
 from webagent.config import ROOT, settings
 from webagent.store import db
@@ -101,6 +101,9 @@ async def lifespan(_app: FastAPI):
             if t["status"] in ("queued", "running", "waiting_approval", "waiting_user"):
                 dispatch.submit(t["id"], resume=t["status"] != "queued")
         scheduler.start_inline()
+        # The API runs the tasks itself here: make tracing ready now, not during the first task (about 20 s).
+        import threading
+        threading.Thread(target=tracing.warm, daemon=True, name="tracing-warm").start()
     global _voice_started
     async with AsyncExitStack() as voice_stack:
         if VOICE_CALL is not None:

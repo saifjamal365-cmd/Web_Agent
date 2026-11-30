@@ -347,11 +347,13 @@ With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) pa
   reads back the step that really waits (from our database, not the model's words) and needs your clear yes;
   payments are never approved by voice. The tools run as the caller of the call (a signed, one-use join token
   from `/api/voice/call/token`), with the same owner checks as the dashboard. A job the voice starts opens on
-  the screen.
+  the screen. A new job starts only when the caller's words of that turn ask for it (one of its main words);
+  else the voice asks, and "continue" with nothing running offers to start the chat's last job again.
 - **The story** of the agent's steps plays between turns. The call's mic stays open, so the call always hears your
   whole sentence; a small talk detector in the page stops a story line the moment you start talking (about 0.2 s)
   and holds the next one while you talk, and the story also stops when the call starts to think or speak: one voice
-  at a time. It uses the call's own parts, built by the package from the same settings: the call's
+  at a time. The wait is never dead air: the agent tells its plan in one sentence as soon as it is made, a soft
+  two-note sound plays after 3 s of quiet, and a short "still on it" line after 12 s. It uses the call's own parts, built by the package from the same settings: the call's
   chat model tells it, the call's voice says it (in Saudi Arabic or English), and the package's clause cache keeps
   each line, so one said before plays again with no request. The v1 voice (when a call cannot connect) hears and
   speaks with the call's parts too. So you hear one voice, not two. If one of them fails, Groq takes that line.

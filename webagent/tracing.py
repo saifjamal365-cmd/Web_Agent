@@ -85,6 +85,16 @@ def setup(uri: str | None = None, force: bool = False) -> bool:
     return _enabled
 
 
+def warm() -> None:
+    """Make tracing ready before the first task: import MLflow, open its store and this agent version (about 20 s,
+    once). Run at start in a thread: without it the first task after a start waited that long before its first step."""
+    try:
+        if setup():
+            _use_experiment("user")
+    except Exception as exc:   # only a speed-up
+        log.debug("Tracing warm-up failed: %s", exc)
+
+
 def enabled() -> bool:
     return _enabled
 

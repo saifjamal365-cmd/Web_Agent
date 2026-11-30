@@ -876,12 +876,12 @@ def gate(state: AgentState, config) -> dict:
     group = next((g for g, names in T.GROUPS.items() if p["name"] in names), "")
     if p["name"] not in offered and group in T.FREE_GROUPS:
         offered.add(p["name"])   # harmless tools from a group: no extra step for more_tools
+    if _final_stretch(state, ctx.max_steps) and p["name"] not in FINAL_TOOLS:   # first: the real reason
+        return {"decision": {"refused": "You are out of browsing steps. Call note for facts you saw, then finish "
+                                        "with the best answer from what you found (say what is missing)."}}
     if p["name"] not in offered and p["name"] not in FINAL_TOOLS:
         hint = f" Call more_tools with the group {group} first." if group and "more_tools" in offered else ""
         return {"decision": {"refused": f"The tool {p['name']} is not available now.{hint}"}}
-    if _final_stretch(state, ctx.max_steps) and p["name"] not in FINAL_TOOLS:
-        return {"decision": {"refused": "You are out of browsing steps. Call note for facts you saw, then finish "
-                                        "with the best answer from what you found (say what is missing)."}}
     if p["name"] == "login" and safety.domain_of(args.site) in (state.get("login_failed") or []):
         return {"decision": {"refused": f"The person's login for {safety.domain_of(args.site)} could not be saved "
                                         "(some sites refuse to sign in in that window). Do not ask again: continue "

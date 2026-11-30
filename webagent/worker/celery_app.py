@@ -41,7 +41,12 @@ def run_task_job(task_id: str, resume: bool = False) -> str:
 @worker_ready.connect
 def _resume_unfinished(**_):
     """Tasks that were running when a worker stopped continue from their LangGraph checkpoint."""
+    import threading
+
+    from webagent import tracing
     from webagent.store import db
+
+    threading.Thread(target=tracing.warm, daemon=True, name="tracing-warm").start()
 
     for t in db.list_tasks(limit=200):
         if t["status"] in ("running", "waiting_approval", "waiting_user"):

@@ -717,8 +717,12 @@ function voiceWatch(d) {
   const ar = AR(d.request);
   const lastN = (d.steps || []).length ? d.steps[d.steps.length - 1].n : 0;
   if (V.baseTask !== d.id) {   // a task you just opened: start from where it is now, do not tell its past
-    V.baseTask = d.id; V.told = []; V.seen = {status: d.status, told: lastN}; return;
+    V.baseTask = d.id; V.told = []; V.seen = {status: d.status, told: lastN, plan: lastN > 0}; return;
   }
+  // The first seconds of a job: its plan in one sentence, as soon as it is made (a job under way: old news).
+  const planned = Array.isArray(d.plan) ? d.plan.length > 0 : !!d.plan;
+  if (d.status === "running" && planned && !V.seen.plan && !V.playing && !V.hearing && !V.busy
+      && !(V.live && (V.callState !== "listening" || liveBusy()))) { V.seen.plan = true; return story(d, "plan"); }
   if (d.status !== V.seen.status) {
     V.seen.status = d.status;
     if (["waiting_user", "waiting_approval", "done", "failed"].includes(d.status)) return story(d, d.status);
@@ -787,6 +791,44 @@ function earTick() {
   if (V.next && !V.playing && !liveBusy() && V.callState === "listening") { const n = V.next; V.next = null; play(n.blob, n.text, true); }
 }
 function liveBusy() { return EAR.talking || Date.now() - EAR.at < 1200; }   // talking, or just stopped
+
+// While the agent works and nobody speaks, the wait is never dead air: after 3 s of quiet a soft "working" sound
+// (two quiet notes, every 3 s), and after 12 s a short "still on it" line in the call's voice. Both stop the moment
+// anyone talks, and never play over the call, a story line or you.
+const FILL = {ar: ["لحظة، لسا أدور لك.", "شغال عليها، باقي شوي.", "أتأكد من المعلومة، ثواني.", "قاعد أقرأ الصفحة، لحظات."],
+              en: ["Still on it, one moment.", "Working on it, almost there.", "Checking the details, a few seconds.",
+                   "Reading the page now, just a moment."]};
+function quietFor() { return Date.now() - Math.max(V.spokeAt || 0, EAR.at || 0, V.lastStory || 0, V.callSpokeAt || 0); }
+function workTick() {
+  if (!V.live || !detail || detail.status !== "running" || V.paused) return;
+  if (V.callState !== "listening" || V.playing || V.storyBusy || V.next || liveBusy()) return;
+  const quiet = quietFor();
+  if (quiet > 12000 && Date.now() - (V.fillAt || 0) > 12000) {
+    const list = AR(detail.request) ? FILL.ar : FILL.en;
+    V.fillAt = V.lastStory = Date.now(); V.fillN = ((V.fillN || 0) + 1) % list.length;
+    return sayFill(list[V.fillN]);
+  }
+  if (quiet > 3000 && Date.now() - (V.tickAt || 0) > 3000) { V.tickAt = Date.now(); workSound(); }
+}
+async function sayFill(text) {
+  try {
+    const r = await fetch("/api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    if (r.status === 200 && V.live && detail && detail.status === "running") play(await r.blob(), text, false);
+  } catch {}
+}
+async function workSound() {
+  try { await setupOutput(); } catch { return; }
+  const c = OUT.ctx; if (!c) return;
+  if (c.state === "suspended") c.resume().catch(() => {});
+  const t = c.currentTime;
+  [[392, 0], [523, 0.17]].forEach(([freq, at]) => {
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = "sine"; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t + at); g.gain.exponentialRampToValueAtTime(0.03, t + at + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.26);
+    o.connect(g); g.connect(OUT.dest); o.start(t + at); o.stop(t + at + 0.3);
+  });
+}
 function earOff() {
   clearInterval(EAR.timer);
   try { if (EAR.stream) EAR.stream.getTracks().forEach(t => t.stop()); } catch {}
@@ -810,7 +852,8 @@ async function liveOn() {
       getToken: async () => (await api("/api/voice/call/token", {method: "POST",
         body: JSON.stringify({conversation_id: conv || null, language: lang})})).token,
       on: {
-        state: s => { V.callState = s.state; V.stateText = LIVE_STATE[s.state] || s.state;
+        state: s => { if (s.state === "speaking" || V.callState === "speaking") V.callSpokeAt = Date.now();
+          V.callState = s.state; V.stateText = LIVE_STATE[s.state] || s.state;
           setVState(V.paused && s.state === "listening" ? "Listening…" : V.stateText);
           if (s.state !== "listening" && V.playing) stopPlayback();   // the call thinks or speaks: the story gives way
           if (s.state === "listening" && V.next && !V.playing && !liveBusy()) { const n = V.next; V.next = null; play(n.blob, n.text, true); } },
@@ -828,7 +871,7 @@ async function liveOn() {
     starting.then(c => { if (late) try { c.hangup(); } catch {} }, () => {});
     try { V.live = await Promise.race([starting, timer]); }
     catch (e) { late = e.late; throw e; }
-    liveMic(); earOn();
+    liveMic(); earOn(); V.work = setInterval(workTick, 500);
     $("#micl").textContent = "On call";
     V.poll = setInterval(livePoll, 1500);
     if (detail) voiceWatch(detail);
@@ -853,7 +896,7 @@ async function livePoll() {
   } catch {}
 }
 function liveOff() {
-  clearInterval(V.poll); V.poll = null; earOff();
+  clearInterval(V.poll); V.poll = null; clearInterval(V.work); V.work = null; earOff();
   const c = V.live; V.live = null; V.callState = null;
   if (c && !c.closed) { try { c.hangup(); } catch {} }
   $("#vstop").hidden = true; $("#vlang").hidden = true;

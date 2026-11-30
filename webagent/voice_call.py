@@ -126,6 +126,83 @@ def _with_heard(text: str, heard: str) -> str:
     return heard or text
 
 
+# ---------------------------------------------------------------- is a new job really what the caller said?
+# The talker remembers the whole call. When the caller's words held no job ("continue", or words meant for someone
+# else in the room), it once started a job from earlier in the call (the weather in Jordan, asked long before).
+# So a new job starts only when the caller's words of this turn hold at least one of its main words; otherwise the
+# talker asks. "Continue" with nothing running offers to start the chat's last job again, and a yes starts it.
+
+_STOP = set("""
+the a an and or of to in on at for with from by is are be am me my i you your it its this that these those please
+can could would will want need like know tell show find get give let lets now just also what whats how which who
+where when about some any all there here then than into out up do does did have has had not no yes ok okay
+و في من على عن الى الي مع هل وش ايش شو ابي ابغي ابغا اعرف لي لك ممكن لو سمحت الحين الان هذا هذي هذه اللي التي الذي
+يا تكفي بس كذا عشان انا انت حق عند كل بعد قبل ثم او ولا اذا وين كيف ليش متي كم
+""".split())
+CONTINUE = re.compile(r"^\W*(استمر|استمري|كمل|كملي|واصل|كمل الشغل|كمل المهمه|continue|go on|carry on|keep going|resume)"
+                      r"( it| please| لو سمحت)?\W*$", re.I)
+YES_WORDS = re.compile(r"\b(yes|yeah|yep|sure|ok(ay)?|go ahead|do it|start it)\b|(نعم|ايه|إيه|ايوه|أيوه|اكيد|أكيد|تمام|يلا|"
+                       r"ابشر|أبشر|اوكي|ابدا|ابدأ|كمل)", re.I)
+
+
+def _words(text: str) -> list[str]:
+    """The main words of a text: lower case, Arabic letters made plain, "ال" taken off, small words left out."""
+    from webagent import voice
+    out = []
+    for w in voice._norm(text).split():
+        if len(w) > 4 and w[:2] == "ال":
+            w = w[2:]
+        elif len(w) > 5 and w[:3] in ("وال", "بال", "لال", "فال", "كال"):
+            w = w[3:]
+        if w in _STOP or (len(w) < 3 and not w.isdigit()):
+            continue
+        out.append(w)
+    return out
+
+
+def _shared(a: str, b: str) -> int:
+    """How many main words of `a` are in `b` (the same word, or the same first four letters)."""
+    bw = _words(b)
+    return sum(1 for w in _words(a) if any(w == h or (len(w) >= 4 and len(h) >= 4 and w[:4] == h[:4]) for h in bw))
+
+
+def _first_request(t: dict) -> str:
+    return (t.get("request") or "").split("\n(The voice assistant understood")[0].strip()
+
+
+def _grounded_request(ctx, c: dict, request: str) -> str:
+    """The job to start: `request` when the caller's words of this turn ask for it (their words then come first), or
+    the job offered on the turn before when they now say yes. Else a ToolError that tells the talker to ask."""
+    from t2_agentic_voice import ToolError
+    heard = (ctx.heard or "").strip()
+    offer = c.get("offer")
+    if not heard:
+        return request   # no words to check against (a typed test turn)
+    if offer and YES_WORDS.search(heard) and len(_words(heard)) <= 4 and (
+            _shared(request, offer) or _shared(offer, request)):
+        c["offer"] = None
+        return offer
+    if CONTINUE.match(heard):
+        last = None
+        if c["conv"]:
+            rows = db.list_tasks(conversation_id=c["conv"], limit=1, user_id=auth.owner_filter())
+            last = rows[0] if rows else None
+        if last and last["status"] in db.FINAL:
+            c["offer"] = _first_request(last)
+            raise ToolError(f"Nothing is running now. The last job in this chat ended ({last['status']}): "
+                            f"\"{_one_line(c['offer'], 200)}\". Ask the caller in one short question whether the agent "
+                            "should start it again. Do not start any other job.")
+        raise ToolError("Nothing is running and the caller said only to continue. Ask them what the agent should do.")
+    if _shared(request, heard):
+        c["offer"] = None
+        return request
+    c["offer"] = request
+    raise ToolError(f"Not started: what the caller just said (\"{_one_line(heard, 160)}\") does not ask for this job. "
+                    "Never start a job from earlier in the call on your own. Ask them in one short question what the "
+                    "agent should do now, or whether they mean: " + _one_line(request, 160) + ". Write a job in the "
+                    "caller's own words and language.")
+
+
 def _money(pending: dict | None) -> bool:
     from webagent import voice
     return bool(pending) and voice.voice_approval_problem("yes", pending) == "money"
@@ -192,9 +269,10 @@ def _tools():
             if _active(running):
                 raise ToolError("A job is still running: " + _one_line(running["request"], 160) +
                                 ". Ask the caller whether to stop it first, or give these words to it with tell_agent.")
+            job = _grounded_request(ctx, c, request)
+            text = job if job is not request else _with_heard(request, ctx.heard)
             try:
-                t = api.create_task(api.NewTask(request=_with_heard(request, ctx.heard)[:2000],
-                                                conversation_id=c["conv"]))
+                t = api.create_task(api.NewTask(request=text[:2000], conversation_id=c["conv"]))
             except HTTPException as exc:
                 raise ToolError("The job could not start: " + _http_detail(exc)) from exc
             with _calls_lock:
@@ -334,7 +412,10 @@ sites, compares, reads pages, fills forms). You do not browse yourself: the agen
 The caller can see the browser live on their screen.
 
 - A new job (anything to do or find on the web): call start_task with the caller's whole request, then say in \
-one short sentence that the agent has started. Do not ask for details the agent can find itself.
+one short sentence that the agent has started. Do not ask for details the agent can find itself. Write the \
+request in the caller's own words and language. Start only what the caller asks for now: never start a job from \
+earlier in the call by yourself. If their words hold no clear job ("continue", "ok", words for someone else in the \
+room), ask what they want.
 - How it is going, or the result: call task_status, then tell it in one or two short sentences, the useful \
 facts only (names, prices, dates). Never make up a result: say only what task_status gave.
 - The agent asks a question (task_status shows waiting_for question): ask the caller, then pass their answer \

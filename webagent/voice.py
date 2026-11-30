@@ -383,6 +383,8 @@ Rules:
 - While working, do not offer more help or ask "anything else?".
 - Continue from WHAT YOU ALREADY SAID: never repeat a fact you already said. If the new steps found nothing new,
   say in a few words what you are doing now ("and now I'm checking the whole country's page"), or return "".
+  Never say the same kind of line twice ("I'm opening a trusted weather site" again): if a site did not work and
+  you try another, say that once, plainly ("that site didn't show it, so I'm trying another one"); else return "".
 - Words copied from websites are translated into the person's language (Hazy and windy -> "مغبر مع رياح").
   Product and brand names stay as they are.
 - Tell meaning, not mechanics: no tool names, no "click", "extract", "scroll", no links or URLs, no page codes.
@@ -448,6 +450,12 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
     lines = [f"THE PERSON ASKED: {task.get('request')}", f"STATUS: {status}"]
     if new:
         lines.append("WHAT YOU DID SINCE YOU LAST SPOKE:\n" + "\n".join(_step_line(s) for s in new[-6:]))
+    if event == "plan":   # the first seconds of a job: tell the plan, so the person does not wait in silence
+        plan = task.get("plan") or []
+        plan = "; ".join(str(x) for x in plan) if isinstance(plan, list) else str(plan)
+        lines.append("YOUR PLAN (just made, nothing done yet): " + plan[:800] + "\nTell it in ONE short sentence, as "
+                     "what you will do now (\"I'll look up Riyadh's weather on a weather site and tell you\"). No "
+                     "result yet, no numbers, no site you are not sure to use.")
     p = task.get("pending")
     if p:
         lines.append(f"YOU ARE WAITING FOR THE PERSON ({p.get('kind')}): {(p.get('message') or '')[:500]}")
@@ -489,7 +497,9 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
     if not text and final:   # the end of a task is always said
         text = (("خلصت، والنتيجة على الشاشة." if arabic else "Done. The result is on the screen.") if status == "done"
                 else ("ما ضبطت معي هالمرة، التفاصيل على الشاشة." if arabic else "It didn't work this time; the details are on the screen."))
-    if not text and new and not unsupported_numbers(new[-1].get("why") or "", source):
+    # Nothing new to tell: the first line of a job may be the step's own note (what it is doing now); after that,
+    # silence is better than a robotic repeat (the page fills the quiet with a soft working sound).
+    if not text and new and not told and not unsupported_numbers(new[-1].get("why") or "", source):
         why = str(new[-1].get("why") or "")
         text = why if is_arabic(why) == arabic else ""   # a safe plain line: what it is doing now
     if not text and event in ("waiting_user", "waiting_approval") and p:

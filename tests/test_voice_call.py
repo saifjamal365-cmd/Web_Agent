@@ -245,3 +245,34 @@ def test_talker_has_room_to_finish_a_longer_answer(monkeypatch):
     assert voice_call.make_settings().llm.max_output_tokens == 2048   # 1024 cut "what can you do?" in the middle
     monkeypatch.setenv("T2V_LLM__MAX_OUTPUT_TOKENS", "3000")
     assert voice_call.make_settings().llm.max_output_tokens == 3000   # .env still wins
+
+
+# ---------------------------------------------------------------- a new job only from what the caller said now
+
+def test_a_job_from_earlier_in_the_call_is_not_started_on_words_that_hold_no_job(tools):
+    c = ctx(heard="استمر.")
+    with pytest.raises(ToolError, match="the caller said only to continue|Ask them"):
+        run(tools["start_task"], c, request="أبي أعرف حالة الطقس في الأردن")
+    c2 = ctx(heard="Fix the problem and tell me what the problem was and go ahead.")   # words for someone else
+    with pytest.raises(ToolError, match="does not ask for this job"):
+        run(tools["start_task"], c2, request="Find the current weather in Jordan now")
+    assert voice_call.call_state(c2.call_id)["task"] is None
+
+
+def test_continue_offers_the_chats_last_job_and_a_yes_starts_it(tools):
+    first = ctx(heard="أبي أعرف وش حالة الطقس في الرياض وجدة")
+    run(tools["start_task"], first, request="أبي أعرف حالة الطقس في الرياض وجدة")
+    run(tools["stop_task"], first)
+    conv = voice_call.call_state(first.call_id)["conv"]
+    c = ctx(conv=conv, heard="استمر")
+    with pytest.raises(ToolError, match="start it again"):
+        run(tools["start_task"], c, request="أبي أعرف حالة الطقس في الأردن")
+    c.heard = "ايه"
+    out = run(tools["start_task"], c, request="أبي أعرف وش حالة الطقس في الرياض وجدة")
+    assert out["started"] and db.get_task(voice_call.call_state(c.call_id)["task"])["request"] == \
+        "أبي أعرف وش حالة الطقس في الرياض وجدة"   # the chat's last job, not a guess
+
+
+def test_a_job_said_over_two_turns_still_starts(tools):
+    c = ctx(heard="under 800 dollars please")
+    assert run(tools["start_task"], c, request="Search Amazon for Lenovo laptops under 800 dollars")["started"]

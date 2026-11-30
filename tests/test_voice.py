@@ -139,7 +139,9 @@ def test_the_story_does_not_repeat_itself_and_the_end_is_always_said():
         {"n": 2, "tool": "back", "why": "العودة لصفحة الرياض", "result": "Went back"}]}
     again = TalkLLM({"say": "الحرارة 28 نهارًا و17 بالليل."})
     text, _ = V.narrate(task, 1, told=["بكرا بالرياض 28 بالنهار و17 بالليل."], llm=again)
-    assert text == "العودة لصفحة الرياض" and len(again.seen) == 1       # said before: not again
+    assert text == "" and len(again.seen) == 1       # said before: not again, and no robotic step note instead
+    first, _ = V.narrate(task, 1, told=[], llm=TalkLLM({"say": ""}))
+    assert first == "العودة لصفحة الرياض"            # the first line of a job may be the step's own note
     done = {**task, "status": "done", "answer": " ".join(f"Model {i}: {i}00 JOD, {i}6 GB." for i in range(1, 8))}
     long = "، ".join(f"Model {i} بـ {i}00 دينار و{i}6 جيجا" for i in range(1, 8))
     text, _ = V.narrate(done, 2, event="done", llm=TalkLLM({"say": long}))

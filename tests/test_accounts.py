@@ -1,5 +1,4 @@
 """User accounts (WA_ACCOUNTS=1) and take over (the person drives the live browser to sign in)."""
-import dataclasses
 import json
 import threading
 import time
@@ -99,15 +98,6 @@ def test_wrong_passwords_are_refused_then_slowed_down(accounts):
     assert c.post("/api/auth/login", json={"email": _email("nobody"), "password": "x"}).status_code == 401
 
 
-def test_invite_code(accounts, monkeypatch):
-    monkeypatch.setattr(main, "settings", dataclasses.replace(main.settings, signup_code="team-2026"))
-    c = accounts()
-    assert c.get("/api/auth/me").json()["signup_code"] is True
-    body = {"email": _email("code"), "password": "long enough"}
-    assert c.post("/api/auth/signup", json={**body, "code": "guess"}).status_code == 403
-    assert c.post("/api/auth/signup", json={**body, "code": "team-2026"}).status_code == 201
-
-
 def test_each_account_sees_only_its_own_tasks_chats_files_and_logins(accounts):
     a, b = accounts(_email("a")), accounts(_email("b"))
     t = a.post("/api/tasks", json={"request": "Find the price of a laptop"}).json()
@@ -147,7 +137,7 @@ def test_each_account_sees_only_its_own_tasks_chats_files_and_logins(accounts):
 def test_accounts_off_changes_nothing(monkeypatch):
     monkeypatch.setattr(main.dispatch, "submit", lambda task_id, resume=False: None)
     with TestClient(main.app) as c:
-        assert c.get("/api/auth/me").json() == {"accounts": False, "user": None, "signup_code": False}
+        assert c.get("/api/auth/me").json() == {"accounts": False, "user": None}
         assert c.get("/api/tasks").status_code == 200
         assert c.post("/api/auth/signup", json={"email": "x@example.com", "password": "long enough"}).status_code == 404
 

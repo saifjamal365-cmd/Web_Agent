@@ -98,8 +98,6 @@ class Settings:
     # User accounts: each person signs in and sees only their own chats, tasks, files and saved logins.
     # Off by default on a PC (one person); docker-compose.yml turns it on for the server.
     accounts: bool = field(default_factory=lambda: _env("WA_ACCOUNTS", "0") == "1")
-    # Optional: new accounts need this code (so only your team can sign up). Empty = anyone can sign up.
-    signup_code: str = field(default_factory=lambda: _env("WA_SIGNUP_CODE"))
     session_days: int = field(default_factory=lambda: int(_env("WA_SESSION_DAYS", "30")))
     agent_edge_port: int = field(default_factory=lambda: int(_env("WA_AGENT_EDGE_PORT", "9333")))
     agent_edge_profile: Path = field(default_factory=lambda: Path(_env(

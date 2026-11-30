@@ -99,9 +99,6 @@ WA_DESKTOP=0
 WA_AGENT_EDGE=0
 WA_INLINE=0
 WA_BRAVE_SEARCH_KEY=<optional, recommended>
-# optional: new accounts need this invite code (so only your team can sign up). Make one with:
-#   openssl rand -hex 8
-WA_SIGNUP_CODE=<optional invite code>
 # optional limits
 WA_MAX_STEPS=40
 WA_MAX_SECONDS=600
@@ -236,7 +233,7 @@ over on purpose.
 ## 12. Security checklist
 
 - [ ] `.env` exists only on the server, with `chmod 600`. It is not in git (`.gitignore` and `.dockerignore` already exclude it).
-- [ ] Accounts are on (`WA_ACCOUNTS=1`, the default in `docker-compose.yml`). Set `WA_SIGNUP_CODE` so only your team can sign up, and a spending limit on the Groq key (console.groq.com).
+- [ ] Accounts are on (`WA_ACCOUNTS=1`, the default in `docker-compose.yml`). Anyone can create an account, so set a spending limit on the Groq key (console.groq.com).
 - [ ] HTTPS is on (step 7): sign-in cookies are sent only over HTTPS there, and the microphone needs it.
 - [ ] Only ports 22, 80 and 443 are open (`sudo ufw status`). Ports 8020, 5000, 5432 and 6379 are not.
 - [ ] MLflow only through the SSH tunnel.

@@ -277,7 +277,6 @@
     <label id="f-name" hidden>Your name<input id="a-name" autocomplete="name" maxlength="120"></label>
     <label>Email<input id="a-email" type="email" autocomplete="username" required maxlength="320"></label>
     <label>Password<input id="a-pass" type="password" autocomplete="current-password" required minlength="1" maxlength="200"></label>
-    <label id="f-code" hidden>Invite code<input id="a-code" autocomplete="off" maxlength="200"></label>
     <div class="err" id="a-err"></div>
     <button class="btn" id="a-go">Sign in</button>
     <div class="fine" id="a-fine">This is your Web Agent account, not your Google account. The agent never sees this password.</div>
@@ -857,7 +856,7 @@ function showAuth(mode) {
   $("#authbox").hidden = false;
   $("#authtitle").textContent = up ? "Create your account" : "Sign in";
   $("#tab-in").classList.toggle("on", !up); $("#tab-up").classList.toggle("on", up);
-  $("#f-name").hidden = !up; $("#f-code").hidden = !(up && authInfo.signup_code);
+  $("#f-name").hidden = !up;
   $("#a-pass").autocomplete = up ? "new-password" : "current-password"; $("#a-pass").minLength = up ? 8 : 1;
   $("#a-pass").placeholder = up ? "At least 8 characters" : "";
   $("#a-go").textContent = up ? "Create account" : "Sign in";
@@ -869,13 +868,13 @@ $("#tab-up").onclick = () => showAuth("up");
 $("#authform").onsubmit = async e => {
   e.preventDefault();
   const up = authMode === "up", body = {email: $("#a-email").value.trim(), password: $("#a-pass").value};
-  if (up) { body.name = $("#a-name").value.trim(); body.code = $("#a-code").value.trim(); }
+  if (up) body.name = $("#a-name").value.trim();
   $("#a-go").disabled = true; $("#a-err").textContent = "";
   try {
     const r = await fetch(up ? "/api/auth/signup" : "/api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail || []).map(d => d.msg.replace(/^Value error, /, "")).join(" ") || r.statusText);
-    $("#a-pass").value = ""; $("#a-code").value = "";
+    $("#a-pass").value = "";
     await checkAuth();
     conv = loadConv(); selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = "";
     refresh(); refreshWatches(); refreshFiles();

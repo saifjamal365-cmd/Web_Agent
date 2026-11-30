@@ -5,7 +5,6 @@ Run: uvicorn webagent.api.main:app --port 8020
 from __future__ import annotations
 
 import base64
-import hmac
 import json
 import logging
 import os
@@ -693,7 +692,6 @@ class SignUpIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=8, max_length=200)
     name: str = Field(default="", max_length=120)
-    code: str = Field(default="", max_length=200)
 
     @field_validator("email")
     @classmethod
@@ -721,7 +719,7 @@ def _client(request: Request) -> str:
 
 @app.get("/api/auth/me")
 def auth_me() -> dict:
-    return {"accounts": auth.enabled(), "user": auth.current(), "signup_code": bool(settings.signup_code)}
+    return {"accounts": auth.enabled(), "user": auth.current()}
 
 
 @app.post("/api/auth/signup", status_code=201)
@@ -731,9 +729,6 @@ def sign_up(body: SignUpIn, request: Request, response: FastResponse) -> dict:
     key = "signup:" + _client(request)
     if auth.too_many_fails(key):
         raise HTTPException(429, "Too many tries. Wait 15 minutes.")
-    if settings.signup_code and not hmac.compare_digest(body.code.strip().encode(), settings.signup_code.encode()):
-        auth.note_fail(key)
-        raise HTTPException(403, "The invite code is wrong. Ask the team for it.")
     user = db.create_user(body.email, body.name, auth.hash_password(body.password))
     if not user:
         raise HTTPException(409, "An account with this email already exists. Sign in instead.")

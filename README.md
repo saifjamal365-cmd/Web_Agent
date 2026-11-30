@@ -279,8 +279,8 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 | GET | `/api/tasks/{id}/screen` | Latest screenshot |
 | POST / DELETE | `/api/tasks/{id}/takeover` | Take over the task's browser (the agent stops) / give it back (your sign-in is saved; a waiting login gets "done") |
 | POST | `/api/tasks/{id}/input` | `{events: [{type: click\|scroll\|key\|text, ...}]}` while you are in control. Never stored or logged |
-| GET | `/api/auth/me` | `{accounts, user, signup_code}` |
-| POST | `/api/auth/signup`, `/api/auth/login`, `/api/auth/logout` | Accounts (when `WA_ACCOUNTS=1`): `{email, password, name?, code?}`; sets an http-only cookie |
+| GET | `/api/auth/me` | `{accounts, user}` |
+| POST | `/api/auth/signup`, `/api/auth/login`, `/api/auth/logout` | Accounts (when `WA_ACCOUNTS=1`): `{email, password, name?}`; sets an http-only cookie |
 | GET | `/api/skills` | What the agent has learned per website |
 | POST | `/api/watches` | `{request, every_minutes (5..10080), conversation_id?}`: repeat a task |
 | GET | `/api/watches` | Active watches, with `changed` and the last answer |
@@ -302,8 +302,7 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 With `WA_ACCOUNTS=1` (on in `docker-compose.yml`, off on a PC) everyone signs up and signs in. Each account sees
 only its own chats, tasks, watches, files and saved logins; another account's task answers 404. Passwords are
 kept as salted PBKDF2 hashes and the sign-in cookie (http-only, 30 days, `WA_SESSION_DAYS`) is stored only as
-a SHA-256. Eight wrong passwords in 15 minutes lock that email for 15 minutes. `WA_SIGNUP_CODE` makes sign-up
-need an invite code.
+a SHA-256. Eight wrong passwords in 15 minutes lock that email for 15 minutes. Anyone can create an account.
 
 **Take over** lets a person use the task's browser themselves, mostly to sign in to a website on a server that
 has no screen. The agent stops (before its next step, or while it waits for them); the live view takes their
@@ -339,7 +338,7 @@ See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`
 `WA_INLINE`, `WA_BROWSER_CHANNEL`, `WA_HEADLESS`, `WA_MAX_STEPS`, `WA_MAX_SECONDS`, `WA_APPROVAL_TIMEOUT`,
 `WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
 `WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30),
-accounts: `WA_ACCOUNTS`, `WA_SIGNUP_CODE`, `WA_SESSION_DAYS`,
+accounts: `WA_ACCOUNTS`, `WA_SESSION_DAYS`,
 voice: `WA_STT_MODEL`, `WA_TALK_MODEL`, `WA_VOICE_LOG`, `WA_TTS_MODEL_AR`, `WA_TTS_VOICE_AR`, `WA_TTS_MODEL_EN`, `WA_TTS_VOICE_EN`.
 
 Save a login from the command line: `.venv\Scripts\python scripts\login.py https://example.com/login`.

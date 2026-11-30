@@ -21,6 +21,7 @@ os.environ.setdefault("GROQ_API_KEY", "test-key-not-real")
 os.environ["WA_HEADLESS"] = "1"
 os.environ["WA_FILES_DIR"] = str(_TMP / "files")
 os.environ["WA_SESSIONS_DIR"] = str(_TMP / "sessions")
+os.environ["WA_VOICE_LOG"] = str(_TMP / "voice.jsonl")
 os.environ["WA_DESKTOP"] = "0"  # tests never open apps on the screen (tests/test_desktop.py opts in)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

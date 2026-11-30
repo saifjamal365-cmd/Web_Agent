@@ -120,6 +120,25 @@ def _wait(task_id: str, iid: int, kind: str, browser: BrowserSession, poll: floa
     return None
 
 
+def _wait_while_paused(task_id: str, browser: BrowserSession, poll: float) -> float:
+    """The person said "stop": hold the browser (nothing is lost) until they resume, say what to do, or cancel.
+    Returns the seconds paused. After approval_timeout without a word the task is cancelled."""
+    if not db.pause_requested(task_id):
+        return 0.0
+    start = time.time()
+    db.update_task(task_id, status="paused")
+    browser.save_live()
+    log.info("Task %s paused by the person", task_id)
+    while db.pause_requested(task_id) and not db.cancel_requested(task_id):
+        if time.time() - start > settings.approval_timeout:
+            db.update_task(task_id, cancel_requested=True, pause_requested=False)
+            break
+        time.sleep(min(poll, 0.5))
+    if not db.cancel_requested(task_id):
+        db.update_task(task_id, status="running")
+    return time.time() - start
+
+
 def _restore_page(ctx: Ctx, values: dict) -> None:
     """A task that continues in a new browser goes back to its page first (and reads it, for the refs)."""
     url = values.get("current_url") or ""
@@ -153,7 +172,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
         browser = (browser_factory or default_browser)(task_id)
 
         def on_step(step: dict) -> None:
-            db.add_step(task_id, node="act" if step.get("tool") not in ("recall", "check", "reflect", "learn") else step["tool"],
+            db.add_step(task_id, node="act" if step.get("tool") not in ("recall", "check", "reflect", "learn", "person") else step["tool"],
                         tool=step.get("tool"), args=step.get("args"), why=step.get("why"), result=step.get("result"),
                         ok=step.get("ok", True), url=step.get("url") or None)
             browser.save_live()
@@ -161,7 +180,10 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
         ctx = Ctx(task_id=task_id, browser=browser, llm=llm, on_step=on_step,
                   on_tokens=lambda n: db.add_tokens(task_id, n),
                   on_plan=lambda plan: db.update_task(task_id, plan=plan),
-                  is_cancelled=lambda: db.cancel_requested(task_id))
+                  is_cancelled=lambda: db.cancel_requested(task_id),
+                  take_instructions=lambda: db.take_instructions(task_id),
+                  has_news=lambda: db.pause_requested(task_id) or db.has_instructions(task_id),
+                  wait_if_paused=lambda: _wait_while_paused(task_id, browser, poll))
         if search_url:
             ctx.search_url = search_url
         CONTEXTS[task_id] = ctx

@@ -88,3 +88,34 @@ def test_answer_to_a_parked_task_queues_it_again_and_stop_ends_it(client):
     iid3 = db.open_interaction(t3["id"], "approval", "Buy?", {})
     assert client.post(f"/api/tasks/{t3['id']}/approve", json={"approved": True}).status_code == 200
     assert not db.park_interaction(iid3) and client.sent == []
+
+
+def test_say_while_running_is_an_instruction_and_ends_a_pause(client):
+    t = client.post("/api/tasks", json={"request": "Find laptops"}).json()
+    assert client.post(f"/api/tasks/{t['id']}/pause").json()["ok"]
+    assert client.get(f"/api/tasks/{t['id']}").json()["paused"] is True
+    r = client.post(f"/api/tasks/{t['id']}/say", json={"text": "  only Lenovo  "}).json()
+    assert r == {"ok": True, "as": "instruction"}
+    assert client.get(f"/api/tasks/{t['id']}").json()["paused"] is False
+    assert db.take_instructions(t["id"]) == ["only Lenovo"]
+    assert client.post(f"/api/tasks/{t['id']}/pause").json()["ok"]
+    assert client.post(f"/api/tasks/{t['id']}/resume").json()["ok"]
+    assert client.get(f"/api/tasks/{t['id']}").json()["paused"] is False
+
+
+def test_say_answers_a_waiting_question_or_says_no_to_an_approval(client):
+    t = client.post("/api/tasks", json={"request": "Buy something"}).json()
+    db.open_interaction(t["id"], "question", "Which colour?")
+    assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "blue"}).json()["as"] == "reply"
+    assert db.last_interaction(t["id"])["answer"] == {"text": "blue"}
+    db.open_interaction(t["id"], "approval", "Buy it?")
+    assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "wait, not this one"}).json()["as"] == "rejection"
+    assert db.last_interaction(t["id"])["answer"] == {"approved": False, "note": "wait, not this one"}
+    assert not db.has_instructions(t["id"])
+
+
+def test_say_and_pause_refuse_a_finished_task(client):
+    t = client.post("/api/tasks", json={"request": "Anything"}).json()
+    db.update_task(t["id"], status="done")
+    assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "more"}).status_code == 409
+    assert client.post(f"/api/tasks/{t['id']}/pause").status_code == 409

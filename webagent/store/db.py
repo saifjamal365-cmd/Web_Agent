@@ -19,7 +19,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 from webagent.config import settings
 
 EMBED_DIM = 256
-ACTIVE = ("queued", "running", "waiting_approval", "waiting_user")
+ACTIVE = ("queued", "running", "paused", "waiting_approval", "waiting_user")
 FINAL = ("done", "failed", "cancelled")
 
 
@@ -56,6 +56,8 @@ class Task(Base):
     steps_count: Mapped[int] = mapped_column(Integer, default=0)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The person said "stop" while it ran: the agent waits before its next step (browser kept) until resume.
+    pause_requested: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     current_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     watch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # Who asked: "user" (dashboard, API), "eval" (scripts/eval*.py), "watch" (a scheduled repeat). Decides the MLflow
@@ -94,6 +96,17 @@ class Interaction(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # True: no worker holds the task while it waits; the answer must start it again (see runner.PARKED).
     parked: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+
+
+class Instruction(Base):
+    """Something the person said while the task ran ("go back to the previous tab"). The agent reads it before
+    its next step and it comes before the plan."""
+    __tablename__ = "instructions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Skill(Base):
@@ -197,7 +210,7 @@ def task_dict(t: Task) -> dict:
     return {
         "id": t.id, "conversation_id": t.conversation_id, "request": t.request, "start_url": t.start_url,
         "status": t.status, "answer": t.answer, "sources": t.sources or [], "plan": t.plan or [],
-        "error": t.error, "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
+        "error": t.error, "paused": bool(t.pause_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
         "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
@@ -249,6 +262,38 @@ def cancel_requested(task_id: str) -> bool:
         return bool(t and t.cancel_requested)
 
 
+def pause_requested(task_id: str) -> bool:
+    with session() as s:
+        t = s.get(Task, task_id)
+        return bool(t and t.pause_requested)
+
+
+def add_instruction(task_id: str, text_: str) -> int:
+    """The person spoke during the task. A new instruction also ends a pause: it says what to do next."""
+    with session() as s:
+        i = Instruction(task_id=task_id, text=text_)
+        s.add(i)
+        s.execute(update(Task).where(Task.id == task_id).values(pause_requested=False, updated_at=now()))
+        s.flush()
+        return i.id
+
+
+def has_instructions(task_id: str) -> bool:
+    with session() as s:
+        return s.scalar(select(Instruction.id).where(Instruction.task_id == task_id,
+                                                     Instruction.taken_at.is_(None)).limit(1)) is not None
+
+
+def take_instructions(task_id: str) -> list[str]:
+    """New instructions, oldest first; they are marked as read."""
+    with session() as s:
+        rows = list(s.scalars(select(Instruction).where(Instruction.task_id == task_id, Instruction.taken_at.is_(None))
+                              .order_by(Instruction.id)))
+        for r in rows:
+            r.taken_at = now()
+        return [r.text for r in rows]
+
+
 def conversation_history(conversation_id: str, before_task: str, limit: int = 5) -> list[dict]:
     """Earlier finished tasks in the same chat, oldest first (for follow-up questions)."""
     with session() as s:
@@ -261,7 +306,7 @@ def conversation_history(conversation_id: str, before_task: str, limit: int = 5)
 def recover_stale_tasks() -> int:
     """Tasks left 'running' by a crashed worker are marked failed at start-up (one worker per browser)."""
     with session() as s:
-        res = s.execute(update(Task).where(Task.status.in_(("running", "waiting_approval", "waiting_user")))
+        res = s.execute(update(Task).where(Task.status.in_(("running", "paused", "waiting_approval", "waiting_user")))
                         .values(status="failed", error="The worker stopped while this task was running.",
                                 finished_at=now(), updated_at=now()))
         return res.rowcount or 0

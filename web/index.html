@@ -4,113 +4,184 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Web Agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap">
 <style>
+  /* T2 look: cream pages, near-black bands, green pill for the main action, soft round cards. */
   :root {
-    --ink: #14213D; --ink2: #1F2E4F; --paper: #F6F4EF; --paper2: #EAE5DA; --card: #FFFFFF; --muted: #5A6475;
-    --line: #DAD4C6; --accent: #B84A16; --accent-soft: #FBEBDD; --blue: #2F5F9E; --blue-soft: #E3ECF7;
-    --ok: #2E7D4F; --ok-soft: #E3F2E8; --bad: #B3261E; --bad-soft: #FBE9E7; --warn: #8A5A00; --warn-soft: #FFF3D6;
+    --night: #111011; --night2: #1E1D1E; --night-line: #2E2C2E;
+    --cream: #F8F6EF; --cream2: #EFEBDF; --card: #FFFFFF; --line: #E4DFD2; --line2: #CFD4DC;
+    --ink: #111011; --ink2: #2B2A2B; --muted: #6B6A66; --muted2: #9A988F;
+    --green: #269B55; --green-dark: #1E7D45; --green-soft: #E3F3E9;
+    --sky-soft: #E6F3FF; --sky-ink: #1D5F93;
+    --sun: #F7F6DA; --sun-ink: #6E5A00; --sun-line: #E4DD8C;
+    --bad: #B3261E; --bad-soft: #FBE9E7;
+    --radius: 24px; --radius-s: 14px;
+    --font: Inter, "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif;
+    --font-ar: "IBM Plex Sans Arabic", Inter, "Segoe UI", Tahoma, sans-serif;
+    --mono: "Roboto Mono", Consolas, monospace;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; font: 15px/1.45 "Segoe UI", Inter, Arial, sans-serif; color: var(--ink); background: var(--paper); }
-  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--ink); color: var(--paper); }
-  header h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: .2px; }
-  header .sub { color: #C9D3E3; font-size: 13px; }
+  body { margin: 0; font: 15px/1.5 var(--font); color: var(--ink); background: var(--cream); }
+  :lang(ar), [dir=rtl] { font-family: var(--font-ar); }
+
+  header { display: flex; align-items: center; gap: 12px; padding: 12px max(20px, env(safe-area-inset-right)) 12px max(20px, env(safe-area-inset-left));
+           background: var(--night); color: var(--cream); }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand .dot { width: 30px; height: 30px; border-radius: 10px; background: var(--green); display: grid; place-items: center;
+                color: #fff; font-weight: 700; font-size: 12px; letter-spacing: .3px; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: .1px; }
+  header .sub { color: #B9B6AC; font-size: 13px; }
   header .sp { flex: 1; }
-  header button { background: transparent; color: var(--paper); border: 1px solid #3A4A6B; border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; }
-  .health { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #2B3A5C; color: #C9D3E3; }
-  .health.ok { background: #1E4D35; color: #CDEBD8; } .health.bad { background: #5C1F1A; color: #F6D3CF; }
-  .needs { margin-right: 10px; font: inherit; font-size: 13px; font-weight: 700; padding: 6px 12px; border-radius: 999px;
-           border: 0; background: #F2B84B; color: #3A2604; cursor: pointer; max-width: 46vw; white-space: nowrap;
+  header button { background: transparent; color: var(--cream); border: 1px solid var(--night-line); border-radius: 999px;
+                  padding: 7px 16px; cursor: pointer; font: inherit; font-size: 13px; }
+  header button:hover { border-color: var(--green); }
+  .health { font-size: 12px; padding: 5px 12px; border-radius: 999px; background: var(--night2); color: #CFCBC0; }
+  .health.ok { background: rgba(38,155,85,.18); color: #8FE0AF; } .health.bad { background: rgba(179,38,30,.25); color: #F6C3BE; }
+  .needs { font: inherit; font-size: 13px; font-weight: 600; padding: 7px 16px; border-radius: 999px; border: 0;
+           background: var(--sun); color: var(--sun-ink); cursor: pointer; max-width: 46vw; white-space: nowrap;
            overflow: hidden; text-overflow: ellipsis; }
-  .needslist { position: absolute; right: 20px; top: 58px; z-index: 20; width: min(560px, calc(100vw - 40px));
-               background: #FFF8E8; color: #2A1D04; border: 1px solid #E3B24F; border-radius: 12px; padding: 10px 12px;
-               box-shadow: 0 10px 30px rgba(0,0,0,.18); }
-  .needslist h4 { margin: 2px 0 8px; font-size: 13px; letter-spacing: .4px; }
-  .needitem { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid #F0DDB0; }
+  .needslist { position: absolute; right: 20px; top: 62px; z-index: 20; width: min(560px, calc(100vw - 40px));
+               background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-s);
+               padding: 12px 14px; box-shadow: 0 16px 40px rgba(17,16,17,.18); }
+  .needslist h4 { margin: 2px 0 8px; font-size: 12px; letter-spacing: 1px; color: var(--muted); }
+  .needitem { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
   .needitem .q { flex: 1; min-width: 0; } .needitem .q b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .needitem .q span { font-size: 12px; color: #7A5A1A; }
-  .needitem button { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid #C99A3A; background: #fff; cursor: pointer; }
-  .needitem button.open { background: #F2B84B; border-color: #F2B84B; font-weight: 700; }
-  .loginstate { font-size: 13px; margin-top: 6px; } .loginstate.ok { color: #1E6B43; font-weight: 700; }
-  .loginstate.wait { color: #7A5A1A; font-weight: 600; } .loginstate.bad { color: #9A2B1F; font-weight: 600; }
-  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.25fr); gap: 16px; padding: 16px; height: calc(100vh - 54px); }
-  .col { display: flex; flex-direction: column; min-height: 0; gap: 12px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
-  #chat { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-  .msg { max-width: 92%; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; }
-  .msg.user { align-self: flex-end; background: var(--ink); color: var(--paper); border-bottom-right-radius: 4px; }
-  .msg.agent { align-self: flex-start; background: var(--paper2); border-bottom-left-radius: 4px; cursor: pointer; }
-  .msg.agent.sel { outline: 2px solid var(--accent); }
+  .needitem .q span { font-size: 12px; color: var(--muted); }
+  .needitem button { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line2); background: #fff; cursor: pointer; }
+  .needitem button.open { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+  .loginstate { font-size: 13px; margin-top: 6px; } .loginstate.ok { color: var(--green-dark); font-weight: 600; }
+  .loginstate.wait { color: var(--sun-ink); font-weight: 600; } .loginstate.bad { color: var(--bad); font-weight: 600; }
+
+  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.25fr); gap: 18px;
+         padding: 18px max(18px, env(safe-area-inset-right)) 18px max(18px, env(safe-area-inset-left)); height: calc(100vh - 56px); }
+  .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+
+  #chat { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 92%; padding: 11px 15px; border-radius: 18px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: var(--night); color: var(--cream); border-end-end-radius: 6px; }
+  .msg.agent { align-self: flex-start; background: var(--cream); border: 1px solid var(--line); border-end-start-radius: 6px; cursor: pointer; }
+  .msg.agent.sel { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-soft); }
   .msg .meta { font-size: 12px; color: var(--muted); margin-top: 6px; white-space: normal; }
-  .msg a { color: var(--blue); }
-  .badge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .5px; padding: 2px 8px; border-radius: 999px; margin-bottom: 4px; text-transform: uppercase; }
-  .b-running, .b-queued { background: var(--blue-soft); color: var(--blue); }
-  .b-waiting_approval, .b-waiting_user { background: var(--warn-soft); color: var(--warn); }
-  .b-done { background: var(--ok-soft); color: var(--ok); } .b-failed { background: var(--bad-soft); color: var(--bad); }
-  .b-cancelled { background: var(--paper); color: var(--muted); }
-  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 380px; }
-  .empty .ex { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
-  .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; color: var(--ink); }
-  .chip:hover { border-color: var(--accent); }
-  form#ask { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
-  form#ask textarea { flex: 1; resize: none; height: 52px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font: inherit; }
-  form#ask textarea:focus { outline: 2px solid var(--blue-soft); border-color: var(--blue); }
-  .btn { border: 0; border-radius: 10px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff; }
-  .btn.sec { background: var(--paper2); color: var(--ink); } .btn.ok { background: var(--ok); } .btn.bad { background: var(--bad); }
+  .msg a { color: var(--green-dark); }
+  .badge { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .6px; padding: 3px 10px; border-radius: 999px; margin-bottom: 4px; text-transform: uppercase; }
+  .b-running, .b-queued { background: var(--sky-soft); color: var(--sky-ink); }
+  .b-paused, .b-waiting_approval, .b-waiting_user { background: var(--sun); color: var(--sun-ink); }
+  .b-done { background: var(--green-soft); color: var(--green-dark); } .b-failed { background: var(--bad-soft); color: var(--bad); }
+  .b-cancelled { background: var(--cream2); color: var(--muted); }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 420px; }
+  .empty b { display: block; color: var(--ink); font-size: 22px; font-weight: 600; margin-bottom: 6px; text-wrap: balance; }
+  .empty .ex { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
+  .chip { border: 1px solid var(--line2); background: var(--card); border-radius: 999px; padding: 7px 14px; cursor: pointer; font: inherit; font-size: 13px; color: var(--ink); }
+  .chip:hover { border-color: var(--green); color: var(--green-dark); }
+
+  form#ask { display: flex; gap: 10px; padding: 12px; border-top: 1px solid var(--line); }
+  textarea, input[type=text], input:not([type]) { font: inherit; color: var(--ink); background: var(--card); }
+  form#ask textarea { flex: 1; resize: none; height: 56px; border: 1px solid var(--line2); border-radius: 16px; padding: 10px 14px; }
+  form#ask textarea:focus, .say input:focus, .ask-card input:focus { outline: 2px solid var(--green-soft); border-color: var(--green); }
+  .btn { border: 0; border-radius: 999px; padding: 9px 20px; font: inherit; font-weight: 600; cursor: pointer; background: var(--green); color: #fff; }
+  .btn:hover { background: var(--green-dark); }
+  .btn.sec { background: var(--night); color: var(--cream); } .btn.sec:hover { background: var(--ink2); }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line2); } .btn.ghost:hover { border-color: var(--ink); background: transparent; }
+  .btn.ok { background: var(--green); } .btn.bad { background: var(--bad); }
+  .btn.small { padding: 6px 14px; font-size: 13px; }
   .btn:disabled { opacity: .5; cursor: default; }
-  .chatwrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-  .screen { position: relative; aspect-ratio: 1280 / 860; max-height: 44vh; flex-shrink: 0; background: #F0EEE8; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
+  .chatwrap { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+
+  .screen { position: relative; aspect-ratio: 1280 / 860; max-height: 44vh; flex-shrink: 0; background: var(--night); border-radius: var(--radius); overflow: hidden; }
   .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .screen .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
-  .screen .url { position: absolute; left: 8px; right: 8px; top: 8px; background: rgba(20,33,61,.82); color: #fff; font-size: 12px; padding: 4px 10px; border-radius: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ask-card { padding: 14px; border: 2px solid var(--warn); background: var(--warn-soft); border-radius: 14px; display: none; }
-  .ask-card h3 { margin: 0 0 6px; font-size: 15px; }
-  .ask-card .what { font-family: Consolas, monospace; font-size: 13px; background: #fff; padding: 6px 8px; border-radius: 8px; margin: 6px 0; }
-  .ask-card .row { display: flex; gap: 8px; margin-top: 8px; }
-  .ask-card input { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
-  .trace { flex: 1; overflow-y: auto; padding: 4px 14px 14px; min-height: 120px; }
-  .trace h3, .plan h3 { font-size: 12px; letter-spacing: 1.5px; color: var(--accent); margin: 12px 0 6px; }
-  .step { display: grid; grid-template-columns: 30px 1fr; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--paper2); font-size: 13px; }
-  .step .n { color: var(--muted); font-variant-numeric: tabular-nums; }
-  .step .tool { font-family: Consolas, monospace; font-weight: 700; }
-  .step .why { color: var(--muted); }
-  .step .res { white-space: pre-wrap; max-height: 4.5em; overflow: hidden; color: var(--ink2); }
+  .screen .ph { position: absolute; inset: 0; display: grid; place-items: center; color: #B9B6AC; font-size: 14px; padding: 20px; text-align: center; }
+  .screen .url { position: absolute; left: 12px; right: 12px; top: 12px; background: rgba(17,16,17,.78); color: var(--cream); font-size: 12px; padding: 5px 12px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* What the agent is doing right now, in its own words (later also spoken by the voice). */
+  .now { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; gap: 10px; align-items: center;
+         background: rgba(17,16,17,.88); color: var(--cream); padding: 10px 14px; border-radius: 16px; font-size: 14px; }
+  .now .pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--green); flex-shrink: 0; animation: pulse 1.4s ease-in-out infinite; }
+  .now.paused .pulse { background: #E4C440; animation: none; }
+  .now .tx { flex: 1; min-width: 0; unicode-bidi: plaintext; text-align: start; }
+  .now .tl { font-family: var(--mono); font-size: 11px; color: #9DE0B6; background: rgba(38,155,85,.2); padding: 2px 8px; border-radius: 999px; }
+  @keyframes pulse { 0%, 100% { opacity: .35; transform: scale(.85); } 50% { opacity: 1; transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .now .pulse { animation: none; } }
+
+  .ask-card { padding: 16px 18px; border: 1px solid var(--sun-line); background: var(--sun); border-radius: var(--radius); display: none; }
+  .ask-card h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+  .ask-card .what { font-family: var(--mono); font-size: 13px; background: #fff; padding: 8px 10px; border-radius: 12px; margin: 8px 0; }
+  .ask-card .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .ask-card input { flex: 1; min-width: 160px; border: 1px solid var(--line2); border-radius: 999px; padding: 8px 14px; }
+
+  .trace { flex: 1; overflow-y: auto; padding: 4px 18px 16px; min-height: 120px; }
+  .trace h3, .plan h3 { font-size: 11px; font-weight: 600; letter-spacing: 1.6px; color: var(--green-dark); margin: 14px 0 6px; }
+  .step { display: grid; grid-template-columns: 30px 1fr; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--cream2); font-size: 13px; }
+  .step .n { color: var(--muted2); font-variant-numeric: tabular-nums; }
+  .step .tool { font-family: var(--mono); font-weight: 600; font-size: 12px; background: var(--cream); border: 1px solid var(--line); padding: 1px 8px; border-radius: 999px; }
+  .step .args { color: var(--muted); font-family: var(--mono); font-size: 12px; word-break: break-word; }
+  .step .why { color: var(--ink2); margin-top: 3px; }
+  .step .res { white-space: pre-wrap; max-height: 4.5em; overflow: hidden; color: var(--muted); margin-top: 2px; }
   .step.err .res { color: var(--bad); }
-  .step.meta .tool { color: var(--blue); }
-  .plan ol { margin: 0; padding-left: 20px; font-size: 13px; }
-  .toprow { display: flex; gap: 8px; align-items: center; padding: 10px 14px 0; }
-  .toprow .sp { flex: 1; } .toprow .info { font-size: 12px; color: var(--muted); }
+  .step.meta .tool { color: var(--sky-ink); background: var(--sky-soft); border-color: transparent; }
+  .step.person { background: var(--green-soft); border-radius: 14px; padding: 8px 10px; margin: 4px 0; border: 0; }
+  .step.person .tool { background: var(--green); color: #fff; border-color: transparent; }
+  .step.person .res { color: var(--ink); font-weight: 500; max-height: none; }
+  .plan ol { margin: 0; padding-inline-start: 20px; font-size: 13px; }
+  .toprow { display: flex; gap: 8px; align-items: center; padding: 12px 18px 0; flex-wrap: wrap; }
+  .toprow .sp { flex: 1; } .toprow .info { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; }
+
+  /* Talk to the agent while it works */
+  .say { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); background: var(--cream); border-radius: 0 0 var(--radius) var(--radius); flex-wrap: wrap; }
+  .say input { flex: 1; min-width: 180px; border: 1px solid var(--line2); border-radius: 999px; padding: 9px 16px; }
+  .say .hint { width: 100%; font-size: 12px; color: var(--muted); }
+  .say .quick { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; }
+  .say .quick .chip { padding: 4px 12px; font-size: 12px; }
+
   .sendcol { display: flex; flex-direction: column; gap: 6px; }
-  .sendcol select { border: 1px solid var(--line); border-radius: 8px; padding: 4px; font: inherit; font-size: 12px; background: var(--card); color: var(--ink); }
-  #watches { border-top: 1px solid var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; max-height: 30%; overflow-y: auto; }
-  #watches h4 { margin: 0; font-size: 11px; letter-spacing: 1.5px; color: var(--accent); }
-  .watch { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 6px 8px; border-radius: 10px; background: var(--paper); }
-  .watch.changed { background: var(--accent-soft); outline: 1px solid var(--accent); }
+  .sendcol select { border: 1px solid var(--line2); border-radius: 999px; padding: 5px 8px; font: inherit; font-size: 12px; background: var(--card); color: var(--ink); }
+  #watches { border-top: 1px solid var(--line); padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; max-height: 30%; overflow-y: auto; }
+  #watches h4 { margin: 0; font-size: 11px; letter-spacing: 1.6px; color: var(--green-dark); }
+  .watch { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 7px 10px; border-radius: 14px; background: var(--cream); }
+  .watch.changed { background: var(--sun); outline: 1px solid var(--sun-line); }
   .watch .wq { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .watch .wm { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .watch button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; }
   .watch button:hover { color: var(--bad); }
-  .attach { border: 1px dashed var(--line); background: transparent; color: var(--muted); border-radius: 8px; padding: 4px; font: inherit; font-size: 12px; cursor: pointer; }
+  .attach { border: 1px dashed var(--line2); background: transparent; color: var(--muted); border-radius: 999px; padding: 5px; font: inherit; font-size: 12px; cursor: pointer; }
   .attach:hover { color: var(--ink); border-color: var(--ink2); }
-  #files { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 6px; font-size: 12px; }
-  #files .f { background: var(--paper); border-radius: 999px; padding: 2px 8px; color: var(--ink2); }
+  #files { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 6px; font-size: 12px; }
+  #files .f { background: var(--cream); border-radius: 999px; padding: 3px 10px; color: var(--ink2); }
   #files .f button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 0 0 4px; }
-  .dl { font-size: 13px; padding: 6px 0; } .dl a { margin-right: 10px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #chat { min-height: 50vh; } }
-  /* Arabic (and any right-to-left text): each paragraph takes the direction of its own first letter, so an Arabic
-     question, answer or plan step reads right to left while English stays left to right. */
-  .msg, .plan li, .step .why, .step .res, .ask-card, .watch .wq, textarea, input[type=text] {
+  .dl { font-size: 13px; padding: 6px 0; } .dl a { margin-right: 10px; color: var(--green-dark); }
+  /* Voice: talk to the agent hands-free */
+  .mic { display: inline-flex; align-items: center; gap: 8px; }
+  header button.mic.on { background: var(--green); border-color: var(--green); color: #fff; }
+  .mic .lvl { width: 8px; height: 8px; border-radius: 50%; background: #6B6A66; transition: transform .08s linear; }
+  .mic.on .lvl { background: #fff; }
+  .mic.hearing .lvl { background: #FFE27A; }
+  .voicebar { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-top: 1px solid var(--line); background: var(--night); color: var(--cream); }
+  .voicebar .vstate { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #9DE0B6; display: flex; gap: 8px; align-items: center; }
+  .voicebar .vstate .sp { flex: 1; }
+  .voicebar .vstate button { background: transparent; border: 1px solid var(--night-line); color: var(--cream); border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 11px; letter-spacing: 0; text-transform: none; cursor: pointer; }
+  .voicebar .vstate button.paused { background: #FFE27A; border-color: #FFE27A; color: var(--night); font-weight: 600; }
+  header button.mic.on.paused { background: #6B6A66; border-color: #6B6A66; }
+  .voicebar .line { font-size: 14px; unicode-bidi: plaintext; text-align: start; }
+  .voicebar .line b { color: #9A988F; font-weight: 500; margin-inline-end: 6px; }
+  .voicebar .line.agent { color: #CFF3DC; }
+
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); height: auto; } .toprow .info { max-width: 100%; } #chat { min-height: 50vh; } header .sub { display: none; } }
+  @media (max-width: 520px) { header { gap: 8px; padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(14px, env(safe-area-inset-right)); }
+    header .health { display: none; } header button { padding: 7px 12px; white-space: nowrap; } header h1 { font-size: 16px; white-space: nowrap; } }
+  /* Arabic (and any right-to-left text): each paragraph takes the direction of its own first letter. */
+  .msg, .plan li, .step .why, .step .res, .ask-card, .watch .wq, textarea, input[type=text], .say input {
     unicode-bidi: plaintext; text-align: start; }
-  .plan ol { padding-left: 0; padding-inline-start: 20px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Web Agent</h1><span class="sub">one agent for any website</span>
+  <div class="brand"><span class="dot">WA</span><h1>Web Agent</h1></div><span class="sub">one agent for any website</span>
   <span class="sp"></span>
   <button id="needs" class="needs" hidden></button>
   <span id="health" class="health">checking…</span>
+  <button id="mic" class="mic" title="Talk to the agent hands-free (Groq Whisper + Orpheus voice)"><span class="lvl" id="micdot"></span><span id="micl">Voice</span></button>
   <button id="newchat" title="Start a new conversation">New chat</button>
 </header>
 <div id="needslist" class="needslist" hidden></div>
@@ -118,6 +189,11 @@
   <section class="col">
     <div class="card chatwrap">
       <div id="chat"></div>
+      <div class="voicebar" id="voicebar" hidden>
+        <div class="vstate"><span id="vstate">Listening…</span><span class="sp"></span><button type="button" id="vpause" title="Stop the agent hearing you; it keeps working and talking (shortcut: Space)">Pause mic</button><button type="button" id="vmute" title="Stop reading the steps aloud">Narration on</button></div>
+        <div class="line" id="vyou" hidden></div>
+        <div class="line agent" id="vagent" hidden></div>
+      </div>
       <div id="watches" hidden></div>
       <div id="files" title="Files the agent can attach to forms (upload_file)"></div>
       <form id="ask">
@@ -136,14 +212,24 @@
   </section>
   <section class="col">
     <div id="askcard" class="ask-card"></div>
-    <div class="screen" id="screen"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div></div>
+    <div class="screen" id="screen"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div>
+      <div class="now" id="now" hidden><span class="pulse"></span><span class="tx" id="nowtx"></span><span class="tl" id="nowtool"></span></div></div>
     <div class="card" style="flex:1; display:flex; flex-direction:column; min-height:0">
-      <div class="toprow"><span id="tstatus"></span><span class="info" id="tinfo"></span><span class="sp"></span><button class="btn sec" id="cancel" hidden>Stop</button></div>
+      <div class="toprow"><span id="tstatus"></span><span class="info" id="tinfo"></span><span class="sp"></span>
+        <button class="btn ghost small" id="pause" hidden title="Stop before the next step; the browser stays as it is">Pause</button>
+        <button class="btn small" id="resume" hidden>Continue</button>
+        <button class="btn sec small" id="cancel" hidden title="End this task">End task</button></div>
       <div class="trace" id="trace">
         <div class="plan" id="plan"></div>
         <div id="downloads"></div>
         <h3>STEPS</h3><div id="steps"><div class="info" style="color:var(--muted);font-size:13px">No task selected.</div></div>
       </div>
+      <form class="say" id="say" hidden>
+        <input id="saytext" dir="auto" autocomplete="off" placeholder="Talk to the agent while it works… e.g. go back to the previous tab">
+        <button class="btn small" id="saybtn">Send</button>
+        <div class="quick" id="sayquick"></div>
+        <div class="hint">It reads this before its next step and does it first. Pause stops it in place; Continue goes on.</div>
+      </form>
     </div>
   </section>
 </main>
@@ -164,7 +250,7 @@ async function api(path, opts = {}) {
 }
 const esc = s => (s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<)\]]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
-const LABEL = {queued: "Queued", running: "Working", waiting_approval: "Needs your OK", waiting_user: "Needs your reply", done: "Done", failed: "Failed", cancelled: "Stopped"};
+const LABEL = {queued: "Queued", running: "Working", paused: "Paused", waiting_approval: "Needs your OK", waiting_user: "Needs your reply", done: "Done", failed: "Failed", cancelled: "Stopped"};
 const badge = st => `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
 
 async function health() {
@@ -186,6 +272,7 @@ function renderChat() {
       : t.status === "queued" ? "Waiting for a free browser…"
       : t.status === "waiting_user" ? "<b>Needs your reply.</b> Click here and answer on the right."
       : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Click here and decide on the right."
+      : t.status === "paused" ? "<b>Paused.</b> Tell it what to do, or press Continue."
       : "Working on it… (watch the steps on the right)";
     const src = (t.sources || []).length ? `<div class="meta">Sources: ${(t.sources).map(s => linkify(s)).join(" · ")}</div>` : "";
     const meta = `<div class="meta">${t.steps_count} steps${t.tokens ? " · " + t.tokens.toLocaleString() + " tokens" : ""}</div>`;
@@ -200,13 +287,19 @@ function renderDetail(d) {
   if (!d) return;
   $("#tstatus").innerHTML = badge(d.status);
   $("#tinfo").textContent = ` ${d.steps_count} steps${d.current_url ? " · " + d.current_url : ""}`;
-  $("#cancel").hidden = !["queued", "running", "waiting_approval", "waiting_user"].includes(d.status);
+  const active = ["queued", "running", "paused", "waiting_approval", "waiting_user"].includes(d.status);
+  $("#cancel").hidden = !active;
+  $("#pause").hidden = !active || d.paused || d.status === "paused";
+  $("#resume").hidden = !active || !(d.paused || d.status === "paused");
+  $("#say").hidden = !active || !!d.pending;
+  renderNow(d, active);
   $("#plan").innerHTML = (d.plan || []).length ? `<h3>PLAN</h3><ol dir="auto">${d.plan.map(p => `<li>${esc(p)}</li>`).join("")}</ol>` : "";
   const steps = d.steps || [];
   $("#steps").innerHTML = steps.length ? steps.slice().reverse().map(s => {
     const args = Object.entries(s.args || {}).map(([k, v]) => `${k}=${typeof v === "string" ? JSON.stringify(v.length > 80 ? v.slice(0, 80) + "…" : v) : JSON.stringify(v)}`).join(" ");
     const metaNode = ["recall", "check", "reflect", "learn"].includes(s.tool);
-    return `<div class="step ${s.ok ? "" : "err"} ${metaNode ? "meta" : ""}"><div class="n">${s.n}</div><div><span class="tool">${esc(s.tool || s.node)}</span> ${esc(args)}${s.why ? `<div class="why">${esc(s.why)}</div>` : ""}<div class="res">${esc(s.result || "")}</div></div></div>`;
+    if (s.tool === "person") return `<div class="step person"><div class="n">${s.n}</div><div><span class="tool">you said</span><div class="res">${esc(s.result || "")}</div></div></div>`;
+    return `<div class="step ${s.ok ? "" : "err"} ${metaNode ? "meta" : ""}"><div class="n">${s.n}</div><div><span class="tool">${esc(s.tool || s.node)}</span> <span class="args">${esc(args)}</span>${s.why ? `<div class="why">${esc(s.why)}</div>` : ""}<div class="res">${esc(s.result || "")}</div></div></div>`;
   }).join("") : `<div style="color:var(--muted);font-size:13px">No steps yet.</div>`;
   const card = $("#askcard"), p = d.pending;
   // The page refreshes every second: keep the open question/approval card (and what you are typing) as it is.
@@ -328,9 +421,39 @@ async function sendReply(id) {
   refresh();
 }
 
+// The line over the live browser: what the agent is doing now, in its own words.
+function renderNow(d, active) {
+  const box = $("#now");
+  if (!active) { box.hidden = true; return; }
+  const paused = d.paused || d.status === "paused";
+  const last = (d.steps || []).slice().reverse().find(s => s.why || s.tool === "person");
+  let text = "Starting…", tool = "";
+  if (paused) { text = "Paused. Tell it what to do next, or press Continue."; }
+  else if (d.status === "queued") { text = "Waiting for a free browser…"; }
+  else if (d.pending) { text = d.pending.kind === "approval" ? "Waiting for your OK." : "Waiting for your answer."; }
+  else if (last && last.tool === "person") { text = "Got it: " + last.result; }
+  else if (last) { text = last.why; tool = last.tool || ""; }
+  box.hidden = false; box.classList.toggle("paused", !!paused);
+  box.dir = /[؀-ۿ]/.test(text) ? "rtl" : "ltr";   // Arabic: the dot sits on the right, next to the words
+  $("#nowtx").textContent = text; $("#nowtool").textContent = tool; $("#nowtool").hidden = !tool;
+}
+
+async function say(text) {
+  text = (text || "").trim(); if (!text || !selected) return;
+  try { await api(`/api/tasks/${selected}/say`, {method: "POST", body: JSON.stringify({text})}); $("#saytext").value = ""; }
+  catch (e) { alert(e.message); }
+  refresh();
+}
+const QUICK = ["Go back to the previous tab", "Show me the cheapest one", "ارجع للصفحة اللي قبل", "خلص، اعطيني النتيجة"];
+$("#sayquick").innerHTML = QUICK.map(q => `<button type="button" class="chip" dir="auto">${esc(q)}</button>`).join("");
+$("#sayquick").querySelectorAll(".chip").forEach(b => b.onclick = () => say(b.textContent));
+$("#say").onsubmit = e => { e.preventDefault(); say($("#saytext").value); };
+$("#pause").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/pause`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
+$("#resume").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/resume`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
+
 function updateShot(d) {
   if (!d) return;
-  const active = ["running", "waiting_approval", "waiting_user", "queued"].includes(d.status);
+  const active = ["running", "paused", "waiting_approval", "waiting_user", "queued"].includes(d.status);
   if (!active && lastShot && Date.now() - lastShot < 600000) return;
   lastShot = Date.now();
   const img = $("#shot");
@@ -354,7 +477,7 @@ async function refresh() {
     tasks = conv ? await api(`/api/tasks?conversation_id=${encodeURIComponent(conv)}&limit=50`) : [];
     if (!selected && tasks.length) selected = tasks[0].id;
     renderChat();
-    if (selected) { detail = await api(`/api/tasks/${selected}`); renderDetail(detail); updateShot(detail); }
+    if (selected) { detail = await api(`/api/tasks/${selected}`); renderDetail(detail); updateShot(detail); voiceWatch(detail); }
   } catch (e) { console.warn(e); }
 }
 
@@ -398,7 +521,264 @@ async function refreshWatches() {
 $("#q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#ask").requestSubmit(); } };
 $("#cancel").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/cancel`, {method: "POST"}); refresh(); } };
 $("#newchat").onclick = () => { conv = ""; selected = null; chatSig = ""; $("#askcard").dataset.key = ""; try { localStorage.removeItem("wa_conv"); } catch {}
-  $("#shot").hidden = true; $("#ph").hidden = false; $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none"; refresh(); };
+  $("#shot").hidden = true; $("#ph").hidden = false; $("#now").hidden = true; $("#say").hidden = true; $("#pause").hidden = true; $("#resume").hidden = true; $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none"; refresh(); };
+
+// ---------------------------------------------------------------- voice
+// Hands-free: the mic listens all the time, cuts out each thing you say (a simple level detector), sends it to the
+// server (Groq Whisper -> a talk model -> Groq Orpheus voice) and plays the reply. While the agent works, it tells
+// what it is doing as a short story. Speaking while it talks stops it at once.
+const V = { on: false, ctx: null, stream: null, node: null, src: null, frameMs: 0, rate: 16000,
+  pre: [], buf: [], hearing: false, voiced: 0, quiet: 0, floor: 0.004, audio: null, playing: false,
+  next: null, out: null, tok: 0, confirming: null, narrate: true, paused: false, busy: 0, seen: {}, baseTask: null, told: [], storyBusy: false, storyEvent: null,
+  lastStory: 0, spokeAt: 0, hold: null, said: [], tail: 0, chain: Promise.resolve() };
+
+// What the agent just said aloud: sent with each turn so the server can drop the agent's own voice
+// coming back through the mic (speakers without headphones).
+function remember(text) {
+  if (!text) return;
+  const now = Date.now();
+  V.said = V.said.filter(x => now - x.at < 60000).concat([{t: String(text).slice(0, 500), at: now}]).slice(-8);
+}
+
+function setVState(text) { $("#vstate").textContent = V.paused && text === "Listening…" ? "Mic paused · Space to resume" : text; }
+
+// Pause mic: the agent stops hearing you (whatever it was catching is thrown away), but it keeps working,
+// narrating and answering turns already sent. Space or the button toggles it.
+function setPaused(on) {
+  if (!V.on) return;
+  V.paused = !!on;
+  if (V.paused) { V.hearing = false; V.buf = []; V.pre = []; V.voiced = 0; $("#mic").classList.remove("hearing"); $("#micdot").style.transform = ""; }
+  $("#mic").classList.toggle("paused", V.paused); $("#micl").textContent = V.paused ? "Mic paused" : "Voice on";
+  const b = $("#vpause"); b.classList.toggle("paused", V.paused); b.textContent = V.paused ? "Resume mic" : "Pause mic";
+  if (!V.busy) setVState("Listening…");
+}
+function showLine(id, who, text) { const el = $(id); el.hidden = !text; el.innerHTML = text ? `<b>${who}</b>${esc(text)}` : ""; }
+
+// Chrome removes echo only from sound that comes through WebRTC. So the agent's voice goes through a local
+// WebRTC loopback: the browser then takes it out of the mic, and you can interrupt it without it hearing itself.
+const OUT = {ctx: null, dest: null, el: null, ready: null, loop: false};
+function setupOutput() {
+  if (OUT.ready) return OUT.ready;
+  OUT.ready = (async () => {
+    OUT.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    OUT.dest = OUT.ctx.createMediaStreamDestination();
+    OUT.el = new Audio(); OUT.el.autoplay = true;
+    try {
+      const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+      a.onicecandidate = e => { if (e.candidate) b.addIceCandidate(e.candidate).catch(() => {}); };
+      b.onicecandidate = e => { if (e.candidate) a.addIceCandidate(e.candidate).catch(() => {}); };
+      const got = new Promise(res => { b.ontrack = e => res(e.streams[0] || new MediaStream([e.track])); });
+      OUT.dest.stream.getTracks().forEach(t => a.addTrack(t, OUT.dest.stream));
+      const offer = await a.createOffer(); await a.setLocalDescription(offer); await b.setRemoteDescription(offer);
+      const answer = await b.createAnswer(); await b.setLocalDescription(answer); await a.setRemoteDescription(answer);
+      OUT.el.srcObject = await Promise.race([got, new Promise((_, no) => setTimeout(() => no(new Error("no track")), 3000))]);
+      OUT.loop = true; OUT.pcs = [a, b];
+    } catch (e) {
+      console.warn("Voice: echo-cancelling loopback not available, playing directly", e);
+      OUT.el.srcObject = OUT.dest.stream; OUT.loop = false;
+    }
+    OUT.el.play().catch(() => {});
+  })();
+  return OUT.ready;
+}
+function stopPlayback() {
+  V.tok++;
+  if (V.out) { const src = V.out; V.out = null; try { src.stop(); } catch {} }
+  V.playing = false; V.next = null;
+}
+// One voice at a time. A reply to you cuts in at once; a story line waits until the current one ends
+// (only the newest waits, so the voice never falls behind the agent).
+async function play(blob, text, cutIn) {
+  if (!V.on || V.hearing) return;
+  if (V.playing && !cutIn) { V.next = {blob, text}; return; }
+  stopPlayback();
+  const tok = V.tok; V.playing = true;
+  remember(text);
+  let buf;
+  try { await setupOutput(); buf = await OUT.ctx.decodeAudioData(await blob.arrayBuffer()); }
+  catch { if (tok === V.tok) V.playing = false; return; }
+  if (tok !== V.tok || !V.on || V.hearing) return;
+  const src = OUT.ctx.createBufferSource(); src.buffer = buf; src.connect(OUT.dest);
+  V.out = src;
+  src.onended = () => {
+    if (V.out !== src) return;
+    V.out = null; V.playing = false; V.tail = Date.now() + (OUT.loop ? 300 : 700); V.spokeAt = Date.now();
+    const n = V.next; V.next = null;
+    if (n) play(n.blob, n.text, true); else if (detail) voiceWatch(detail);
+  };
+  src.start();
+}
+// A soft two-note "got it" the moment you stop talking, so the wait for the answer feels like progress.
+function heardCue() {
+  if (!OUT.ctx) return;
+  const t = OUT.ctx.currentTime, g = OUT.ctx.createGain(), o = OUT.ctx.createOscillator();
+  o.type = "sine"; o.frequency.setValueAtTime(660, t); o.frequency.setValueAtTime(880, t + 0.08);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.06, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+  o.connect(g); g.connect(OUT.dest); o.start(t); o.stop(t + 0.2);
+}
+const b64blob = b64 => new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], {type: "audio/wav"});
+
+async function sayLine(text) {   // a fixed short line (paused, cancelled)
+  if (!V.on || !V.narrate || !text) return;
+  try {
+    const r = await fetch("/api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    if (r.status === 200) play(await r.blob(), text, false);
+  } catch {}
+}
+
+// The story: when there is news, the server tells what the agent did since it last spoke, in a sentence or
+// two, in the person's language ("I opened Lenovo Jordan, and the cheapest one so far is..."), never as a list.
+async function story(d, event) {
+  if (!V.on || !V.narrate) return;
+  if (V.storyBusy) { if (event) V.storyEvent = event; return; }
+  V.storyBusy = true; V.lastStory = Date.now();
+  try {
+    const r = await fetch("/api/voice/narrate", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({task_id: d.id, after_step: V.seen.told || 0, event: event || "", told: V.told.slice(-3)})});
+    const j = await r.json();
+    if (r.ok) {
+      if (j.last_step != null) V.seen.told = Math.max(V.seen.told || 0, j.last_step);
+      if (j.text) { V.told = V.told.concat([j.text]).slice(-6); showLine("#vagent", "Agent", j.text); }
+      if (j.text && j.audio && V.on && !V.hearing && d.id === selected) play(b64blob(j.audio), j.text, false);
+    }
+  } catch {}
+  V.storyBusy = false;
+  const ev = V.storyEvent; V.storyEvent = null;
+  if (ev && detail) story(detail, ev);
+}
+
+const AR = t => /[؀-ۿ]/.test(t || "");
+function voiceWatch(d) {
+  if (!V.on || !d) return;
+  const ar = AR(d.request);
+  const lastN = (d.steps || []).length ? d.steps[d.steps.length - 1].n : 0;
+  if (V.baseTask !== d.id) {   // a task you just opened: start from where it is now, do not tell its past
+    V.baseTask = d.id; V.told = []; V.seen = {status: d.status, told: lastN}; return;
+  }
+  if (d.status !== V.seen.status) {
+    V.seen.status = d.status;
+    if (["waiting_user", "waiting_approval", "done", "failed"].includes(d.status)) return story(d, d.status);
+    if (d.status === "paused") return sayLine(ar ? "وقفت. احكيلي شو بدك أعمل." : "Paused. Tell me what to do next.");
+    if (d.status === "cancelled") return sayLine(ar ? "تمام، لغيت المهمة." : "Okay, the task is cancelled.");
+  }
+  // While it works: the next line of the story when there is news and nobody is talking (at most every ~6 s).
+  if (d.status === "running" && lastN > (V.seen.told || 0) && !V.playing && !V.hearing && !V.busy
+      && Date.now() - (V.lastStory || 0) > 6000 && Date.now() - (V.spokeAt || 0) > 1200) story(d);
+}
+
+// Microphone and the speech detector
+async function voiceOn() {
+  try {
+    V.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  } catch (e) { alert("The microphone is not available: " + e.message + (location.protocol !== "https:" && location.hostname !== "127.0.0.1" && location.hostname !== "localhost" ? " (the page must use https)" : "")); return; }
+  V.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  V.src = V.ctx.createMediaStreamSource(V.stream);
+  V.node = V.ctx.createScriptProcessor(2048, 1, 1);
+  V.frameMs = 2048 / V.ctx.sampleRate * 1000;
+  V.node.onaudioprocess = e => onFrame(e.inputBuffer.getChannelData(0));
+  V.src.connect(V.node); V.node.connect(V.ctx.destination);
+  V.on = true; V.baseTask = null; setupOutput(); setPaused(false);
+  fetch("/api/voice").catch(() => {});   // opens the server's connections to Groq before you speak
+  $("#mic").classList.add("on"); $("#micl").textContent = "Voice on"; $("#voicebar").hidden = false; setVState("Listening…");
+  if (detail) voiceWatch(detail);
+}
+function voiceOff() {
+  V.on = false; stopPlayback();
+  try { V.node.disconnect(); V.src.disconnect(); V.ctx.close(); } catch {}
+  (V.stream ? V.stream.getTracks() : []).forEach(t => t.stop());
+  V.hearing = false; V.buf = []; V.pre = []; V.paused = false;
+  $("#vpause").classList.remove("paused"); $("#vpause").textContent = "Pause mic";
+  $("#mic").classList.remove("on", "hearing", "paused"); $("#micl").textContent = "Voice"; $("#voicebar").hidden = true;
+}
+
+function down16k(x) {   // the browser's rate (often 48 kHz) to 16 kHz for Whisper
+  const r = V.ctx.sampleRate / V.rate, n = Math.floor(x.length / r), out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = x[Math.floor(i * r)];
+  return out;
+}
+function onFrame(x) {
+  if (!V.on || V.paused) return;
+  let sum = 0; for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+  const rms = Math.sqrt(sum / x.length);
+  const frame = down16k(x);
+  $("#micdot").style.transform = `scale(${1 + Math.min(rms * 25, 1.2)})`;
+  let thr = Math.max(0.012, V.floor * 3);
+  const loud = V.playing || Date.now() < V.tail;   // the agent is talking (or its voice still echoes in the room)
+  if (loud) thr *= OUT.loop ? 1.8 : 3;   // so its own voice from the speakers does not count as you
+  if (!V.hearing) {
+    V.floor = Math.max(0.002, Math.min(0.05, V.floor * 0.97 + rms * 0.03));
+    V.pre.push(frame); if (V.pre.length > 8) V.pre.shift();   // ~0.3 s before you start, so the first word is kept
+    if (rms > thr) { if (++V.voiced >= (loud ? (OUT.loop ? 4 : 7) : 3)) startHearing(); } else V.voiced = 0;
+    return;
+  }
+  V.buf.push(frame);
+  V.quiet = rms > thr * 0.7 ? 0 : V.quiet + 1;
+  const ms = V.buf.length * V.frameMs;
+  if (V.quiet * V.frameMs > 900 || ms > 20000) endHearing();   // 0.9 s of quiet; a half sentence is held and joined
+}
+function startHearing() {
+  V.hearing = true; V.quiet = 0; V.buf = V.pre.slice(); V.pre = [];
+  stopPlayback();   // you talk: the agent stops talking
+  $("#mic").classList.add("hearing"); setVState("Hearing you…");
+}
+function endHearing() {
+  V.hearing = false; V.voiced = 0;
+  const frames = V.buf; V.buf = [];
+  $("#mic").classList.remove("hearing");
+  const ms = frames.length * V.frameMs;
+  if (ms < 500) { setVState("Listening…"); return; }
+  const wav = wav16(frames);
+  heardCue();
+  V.chain = V.chain.then(() => sendTurn(wav));   // one turn at a time: the next one sees the task this one started
+}
+function wav16(frames) {
+  const n = frames.reduce((a, f) => a + f.length, 0), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, V.rate, true); v.setUint32(28, V.rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+  let o = 44; for (const f of frames) for (let i = 0; i < f.length; i++, o += 2) v.setInt16(o, Math.max(-1, Math.min(1, f[i])) * 0x7fff, true);
+  return new Blob([buf], {type: "audio/wav"});
+}
+
+async function sendTurn(wav) {
+  V.busy++; setVState("Thinking…");
+  const q = new URLSearchParams(); if (selected) q.set("task_id", selected); if (conv) q.set("conversation_id", conv);
+  try {
+    const said = encodeURIComponent(JSON.stringify(V.said.filter(x => Date.now() - x.at < 60000).map(x => x.t)));
+    const before = V.hold && Date.now() - V.hold.at < 12000 ? V.hold.t : "";   // the start of a sentence, held
+    const r = await fetch(`/api/voice/turn?${q}`, {method: "POST", body: wav,
+      headers: {"Content-Type": "audio/wav", "X-Agent-Said": said, "X-Said-Before": encodeURIComponent(before),
+                "X-Confirming": encodeURIComponent(V.confirming && Date.now() - V.confirming.at < 30000 ? V.confirming.t : "")}});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    if (d.ignored) { V.busy--; setVState("Listening…"); return; }
+    if (d.done === "wait") {   // half a sentence: keep it and join it to what you say next
+      V.hold = {t: d.hold, at: Date.now()}; showLine("#vyou", "You", d.hold + " …"); V.busy--; setVState("Listening…"); return;
+    }
+    V.hold = null; V.lastStory = Date.now();
+    V.confirming = d.done === "confirm" ? {t: d.confirm, at: Date.now()} : null;   // "do you mean...?": your next words answer it
+    showLine("#vyou", "You", d.heard); showLine("#vagent", "Agent", d.reply);
+    if (d.task_id && d.task_id !== selected) { selected = d.task_id; lastShot = 0; chatSig = ""; }
+    if (d.conversation_id && d.conversation_id !== conv) { conv = d.conversation_id; try { localStorage.setItem("wa_conv", conv); } catch {} }
+    if (d.audio && V.on && !V.hearing) play(b64blob(d.audio), d.reply, true);
+    refresh();
+  } catch (e) { showLine("#vagent", "Agent", "Voice error: " + e.message); }
+  V.busy--; setVState(V.on ? "Listening…" : "");
+}
+
+$("#mic").onclick = () => V.on ? voiceOff() : voiceOn();
+$("#vpause").onclick = e => { setPaused(!V.paused); e.currentTarget.blur(); };
+// Space pauses / resumes the mic while voice is on (not while typing in a box). Space is also kept from
+// "clicking" a focused button, so it never turns voice off by accident.
+const typing = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+document.addEventListener("keydown", e => {
+  if (!V.on || e.code !== "Space" || typing(e.target) || e.ctrlKey || e.altKey || e.metaKey) return;
+  e.preventDefault(); if (!e.repeat) setPaused(!V.paused);
+});
+document.addEventListener("keyup", e => { if (V.on && e.code === "Space" && !typing(e.target)) e.preventDefault(); });
+$("#vmute").onclick = () => { V.narrate = !V.narrate; $("#vmute").textContent = V.narrate ? "Narration on" : "Narration off"; if (!V.narrate) { V.next = null; } };
 
 var waitingAll = [], chatSig = "", agentEdge = false;
 health(); refresh(); refreshWatches(); refreshFiles();

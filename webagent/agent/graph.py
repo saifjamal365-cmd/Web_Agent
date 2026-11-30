@@ -75,6 +75,7 @@ class AgentState(TypedDict, total=False):
     tool_groups: list[str]    # extra tool groups switched on for this task (see tools.GROUPS)
     second_look: bool         # a "nothing new" answer was sent back once for a fresh read
     model_refused: bool       # the model already declined once and was told how the safety checks work
+    told: list[dict]          # what the person said while the task ran: {n (step it came after), text}
 
 
 @dataclass
@@ -86,6 +87,10 @@ class Ctx:
     on_tokens: Callable[[int], None] = lambda n: None
     on_plan: Callable[[list[str]], None] = lambda plan: None
     is_cancelled: Callable[[], bool] = lambda: False
+    # The person talking during the task: new instructions, and "stop" (pause) until they resume or say more.
+    take_instructions: Callable[[], list[str]] = lambda: []
+    has_news: Callable[[], bool] = lambda: False            # an instruction or a pause is waiting
+    wait_if_paused: Callable[[], float] = lambda: 0.0       # blocks while paused; returns the seconds paused
     snap: Snapshot | None = None
     max_steps: int = field(default_factory=lambda: settings.max_steps)
     max_seconds: int = field(default_factory=lambda: settings.max_seconds)
@@ -412,6 +417,16 @@ def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> 
         parts.append(f"LAST {last['tool']} RESULT (full):\n<page>\n" + (last.get("result") or "")[:whole] + "\n</page>")
     if state.get("feedback"):
         parts.append("IMPORTANT FEEDBACK: " + state["feedback"])
+    told = state.get("told") or []
+    if told:
+        now_n = state.get("step_count", 0)
+        lines = []
+        for t in told[-8:]:
+            when = "NOW" if t["n"] == now_n else f"after step {t['n']}"
+            lines.append(f"- {when}: \"{t['text'][:500]}\"")
+        parts.append("THE PERSON SAID DURING THE TASK (oldest first). Lines marked NOW were just said: do what they "
+                     "say with your next step, before the plan; then continue the task with it in mind:\n" +
+                     "\n".join(lines))
     used, limit = state.get("step_count", 0), max_steps or settings.max_steps
     parts.append(f"Steps used: {used} of {limit}." + (" Finish soon with what you have." if used > limit * 0.75 else ""))
     if _final_stretch(state, limit):
@@ -424,6 +439,24 @@ def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> 
 
 
 def decide(state: AgentState, config) -> dict:
+    """Before each step: wait while the person has paused the task, and take what they said since the last step."""
+    ctx = _ctx(config)
+    extra: dict = {}
+    paused = ctx.wait_if_paused()
+    if paused > 0:   # paused time does not use up the time limit
+        extra["started"] = state.get("started", time.time()) + paused
+    said = [t.strip() for t in ctx.take_instructions() if t and t.strip()]
+    if said:
+        n = state.get("step_count", 0)
+        for t in said:
+            ctx.on_step({"n": n, "tool": "person", "args": {}, "why": "", "result": t, "ok": True,
+                         "url": ctx.browser.url})
+        extra["told"] = ((state.get("told") or []) + [{"n": n, "text": t} for t in said])[-20:]
+    out = _decide({**state, **extra}, config)
+    return {**extra, **out}
+
+
+def _decide(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     if ctx.is_cancelled():
         return {"status": "cancelled", "answer": "Cancelled by the person.", "pending": None}
@@ -729,9 +762,19 @@ def _approved_in_chat(state: AgentState, name: str, args, snap: Snapshot | None 
     return None
 
 
+def _task_with_changes(state: AgentState) -> str:
+    """The task as the person wants it now: the request plus what they said while it ran (that can change it)."""
+    told = state.get("told") or []
+    if not told:
+        return state.get("task") or ""
+    said = " | ".join('"' + t["text"][:300] + '"' for t in told[-6:])
+    return (state.get("task") or "") + "\nTHE PERSON SAID DURING THE TASK (this changes the task; the newest wins): " + said
+
+
 def _person_text(state: AgentState) -> str:
-    """Everything the person wrote in this task: the request, their answers, and earlier questions in the chat."""
-    parts = [state.get("task") or ""]
+    """Everything the person wrote in this task: the request, what they said while it ran, their answers, and
+    earlier questions in the chat."""
+    parts = [state.get("task") or ""] + [t.get("text") or "" for t in state.get("told") or []]
     parts += [str(s.get("result") or "") for s in state.get("steps") or [] if s.get("tool") == "ask_user"]
     parts += [h.get("request") or "" for h in state.get("history") or []]
     return "\n".join(parts).lower()
@@ -799,6 +842,9 @@ def gate(state: AgentState, config) -> dict:
     p = state.get("pending")
     if not p:
         return {}
+    if ctx.has_news():
+        # The person spoke (or said stop) while this step was being chosen: it was chosen without their words.
+        return {"decision": {"skipped": True}}
     try:
         args = T.validate(p["name"], p["args"])
     except ValueError as exc:
@@ -1021,6 +1067,8 @@ def execute(state: AgentState, config) -> dict:
     base = {"tool": name, "args": {k: v for k, v in (raw_args or {}).items() if k != "why"}, "why": why}
     out: dict[str, Any] = {"pending": None, "decision": None, "feedback": ""}
 
+    if d.get("skipped"):   # dropped unseen: the next decide reads what the person said and chooses again
+        return {"pending": None, "decision": None}
     if "refused" in d:
         out.update(_record(ctx, state, {**base, "result": "Refused: " + d["refused"], "ok": False, "url": ctx.browser.url}))
         return out
@@ -1339,7 +1387,7 @@ def check(state: AgentState, config) -> dict:
         page = _page_for_check(ctx.browser.snapshot().text)
     except Exception:
         page = "(not available)"
-    user = (f"TASK: {state['task']}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
+    user = (f"TASK: {_task_with_changes(state)}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
             f"NOTES: {json.dumps(state.get('notes') or [], ensure_ascii=False)[:3000]}\n\n"
             f"DONE IN THIS TASK (from all steps, real results): {'; '.join(_done_so_far(state)) or 'nothing recorded'}\n\n"
             f"STEP RESULTS (the last ones):\n{results}\n\n"

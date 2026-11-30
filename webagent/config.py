@@ -58,6 +58,15 @@ class Settings:
     groq_api_key: str = field(default_factory=lambda: _env("GROQ_API_KEY"))
     model: str = field(default_factory=lambda: _env("WA_MODEL", "openai/gpt-oss-120b"))
     vision_model: str = field(default_factory=lambda: _env("WA_VISION_MODEL", "qwen/qwen3.8-27b"))
+    # Voice (all on Groq): hear with Whisper, talk with a fast model, speak with Orpheus (Saudi Arabic / English).
+    stt_model: str = field(default_factory=lambda: _env("WA_STT_MODEL", "whisper-large-v3-turbo"))
+    talk_model: str = field(default_factory=lambda: _env("WA_TALK_MODEL", "openai/gpt-oss-120b"))
+    tts_model_ar: str = field(default_factory=lambda: _env("WA_TTS_MODEL_AR", "canopylabs/orpheus-arabic-saudi"))
+    tts_voice_ar: str = field(default_factory=lambda: _env("WA_TTS_VOICE_AR", "fahad"))
+    tts_model_en: str = field(default_factory=lambda: _env("WA_TTS_MODEL_EN", "canopylabs/orpheus-v1-english"))
+    tts_voice_en: str = field(default_factory=lambda: _env("WA_TTS_VOICE_EN", "troy"))
+    # One line per spoken turn (heard, confidence, action, reply, time). Local file; "" turns it off.
+    voice_log: str = field(default_factory=lambda: _env("WA_VOICE_LOG", (DATA / "voice.jsonl").as_posix()))
     database_url: str = field(default_factory=lambda: _env("DATABASE_URL", f"sqlite:///{(DATA / 'webagent.db').as_posix()}"))
     redis_url: str = field(default_factory=lambda: _env("REDIS_URL", "redis://localhost:6379/0"))
     inline: bool = field(default_factory=lambda: _env("WA_INLINE", "0") == "1")
@@ -99,6 +108,7 @@ class Settings:
         return {
             "model": self.model,
             "vision_model": self.vision_model,
+            "voice": {"hear": self.stt_model, "talk": self.talk_model, "speak": [self.tts_model_ar, self.tts_model_en]},
             "groq_key": f"set ({len(self.groq_api_key)} chars)" if self.groq_api_key else "not set",
             "db_engine": "postgresql" if self.is_postgres else "sqlite",
             "queue_mode": "inline thread" if self.inline else "redis + celery",

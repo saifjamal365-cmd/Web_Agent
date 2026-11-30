@@ -272,6 +272,9 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 | GET | `/api/tasks/{id}` | Task + steps + open approval/question |
 | POST | `/api/tasks/{id}/approve` | `{approved, note?}` |
 | POST | `/api/tasks/{id}/reply` | `{text}` |
+| POST | `/api/tasks/{id}/say` | `{text}`: talk to the agent while it works ("go back to the previous tab"). It reads it before its next step and does it first; a waiting question gets it as the reply, a waiting approval as a no with these words |
+| POST | `/api/tasks/{id}/pause` | Stop before the next step and wait, browser kept as it is |
+| POST | `/api/tasks/{id}/resume` | Continue after a pause (a new `say` also continues) |
 | POST | `/api/tasks/{id}/cancel` | Stop |
 | GET | `/api/tasks/{id}/screen` | Latest screenshot |
 | GET | `/api/skills` | What the agent has learned per website |
@@ -285,13 +288,37 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 | POST | `/api/logins` | `{url}`: open a login window on this computer; you log in, close it |
 | GET / DELETE | `/api/logins`, `/api/logins/{site}` | Saved logins (site names only, never cookies) |
 | GET | `/api/health` | Database, queue, model key |
+| GET | `/api/voice` | The voice models in use |
+| POST | `/api/voice/turn?task_id=&conversation_id=` | One spoken turn: raw WAV/WebM body → `{heard, action, reply, task_id, conversation_id, done, audio (base64 WAV)}` |
+| POST | `/api/voice/narrate` | `{task_id, after_step, event?, told?}` → `{text, last_step, audio}`: what the agent did since `after_step`, told as a short story |
+| POST | `/api/voice/speak` | `{text}` → WAV |
+
+## Voice (talk to the agent)
+
+Press **Voice** in the dashboard and talk; Arabic and English both work. The mic stays on and each thing you say is cut out
+automatically (a pause mid-sentence is joined to the rest). While a task runs, the agent tells what it is doing and
+what it found as a short story in your language, never reading out lists. Speak and it stops talking at once; "stop", "go
+back to the previous tab", "only Lenovo" or "كمل" reach the running task before its next step. Everything is Groq:
+Whisper (`whisper-large-v3-turbo`) hears (pieces it is unsure of are dropped), `openai/gpt-oss-120b` picks the
+action, the reply and the story, and Orpheus speaks (Saudi Arabic voice `fahad`, English `troy`). One turn takes about 2–3 s.
+Checked in code: the story never says a number the agent did not see on a page, the mic does not take the agent's own
+voice for yours, a spoken "yes" approves only when your words clearly say yes, and buying or paying is never
+approved by voice; you tap Approve on the screen. The microphone needs `https` (or `localhost`).
+
+How it avoids confusion: the agent's voice is played through a local WebRTC loopback, so the browser's echo
+cancellation removes it from the mic; when Whisper is unsure, or a word makes no sense, it asks "do you mean...?"
+before starting a job (a yes starts exactly that job); follow-ups use the earlier jobs of the chat ("open the
+messages" after Instagram stays in Instagram); words said while it waits for a yes/no are never taken as a no.
+Each spoken turn is written to `data/voice.jsonl` (heard, confidence, action, reply, time) to see what went wrong;
+`WA_VOICE_LOG=` (empty) turns that off.
 
 ## Configuration
 
 See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`, `DATABASE_URL`, `REDIS_URL`,
 `WA_INLINE`, `WA_BROWSER_CHANNEL`, `WA_HEADLESS`, `WA_MAX_STEPS`, `WA_MAX_SECONDS`, `WA_APPROVAL_TIMEOUT`,
 `WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
-`WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30).
+`WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30),
+voice: `WA_STT_MODEL`, `WA_TALK_MODEL`, `WA_VOICE_LOG`, `WA_TTS_MODEL_AR`, `WA_TTS_VOICE_AR`, `WA_TTS_MODEL_EN`, `WA_TTS_VOICE_EN`.
 
 Save a login from the command line: `.venv\Scripts\python scripts\login.py https://example.com/login`.
 

@@ -4,21 +4,24 @@ Run: uvicorn webagent.api.main:app --port 8020
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import files, scheduler
+from webagent import files, scheduler, voice
 from webagent.agent import safety
 from webagent.config import ROOT, settings
 from webagent.store import db
@@ -60,6 +63,10 @@ class Approval(BaseModel):
 
 class ReplyIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+
+
+class SayIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
 
 
 @asynccontextmanager
@@ -149,6 +156,45 @@ def _continue_if_parked(task_id: str) -> None:
         dispatch.submit(task_id, resume=True)
 
 
+@app.post("/api/tasks/{task_id}/say")
+def say(task_id: str, body: SayIn) -> dict:
+    """The person talks to the agent while it works ("go back to the previous tab"). If the agent is waiting for an
+    answer, this is the answer; if it waits for an approval, it is a no with these words; otherwise the agent reads
+    it before its next step (it also ends a pause)."""
+    t = _task_or_404(task_id)
+    if t["status"] in db.FINAL:
+        raise HTTPException(409, "This task has already ended. Start a new one.")
+    text_ = body.text.strip()
+    pending = db.pending_interaction(task_id)
+    if pending and pending["kind"] == "question":
+        db.answer_interaction(task_id, {"text": text_}, kind="question")
+        _continue_if_parked(task_id)
+        return {"ok": True, "as": "reply"}
+    if pending and pending["kind"] == "approval":
+        db.answer_interaction(task_id, {"approved": False, "note": text_}, kind="approval")
+        _continue_if_parked(task_id)
+        return {"ok": True, "as": "rejection"}
+    db.add_instruction(task_id, text_)
+    return {"ok": True, "as": "instruction"}
+
+
+@app.post("/api/tasks/{task_id}/pause")
+def pause(task_id: str) -> dict:
+    """Stop before the next step and wait (the browser stays as it is) until resume, a new instruction, or cancel."""
+    t = _task_or_404(task_id)
+    if t["status"] in db.FINAL:
+        raise HTTPException(409, "This task has already ended.")
+    db.update_task(task_id, pause_requested=True)
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/resume")
+def resume(task_id: str) -> dict:
+    _task_or_404(task_id)
+    db.update_task(task_id, pause_requested=False)
+    return {"ok": True}
+
+
 @app.post("/api/tasks/{task_id}/cancel")
 def cancel(task_id: str) -> dict:
     t = _task_or_404(task_id)
@@ -163,6 +209,235 @@ def cancel(task_id: str) -> dict:
     else:
         db.update_task(task_id, cancel_requested=True)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- voice (Groq: Whisper, a fast talk model, Orpheus)
+
+MAX_AUDIO = 8 * 1024 * 1024
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1500)
+
+
+@app.get("/api/voice")
+def voice_info() -> dict:
+    """What the voice uses. The dashboard calls this when Voice is turned on, which also opens the connections to
+    Groq ahead of the first spoken turn."""
+    import threading
+    threading.Thread(target=voice.warm_up, daemon=True).start()
+    return {"enabled": bool(settings.groq_api_key), "hear": settings.stt_model, "talk": settings.talk_model,
+            "speak": {"ar": f"{settings.tts_model_ar} ({settings.tts_voice_ar})",
+                      "en": f"{settings.tts_model_en} ({settings.tts_voice_en})"}}
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(body: SpeakIn) -> Response:
+    """Read a line aloud (the dashboard narrates the agent's steps with this)."""
+    try:
+        audio = await run_in_threadpool(voice.speak, body.text)
+    except Exception as exc:
+        log.warning("Voice speak failed: %s", exc)
+        raise HTTPException(502, "The voice could not speak right now.") from exc
+    if not audio:
+        return Response(status_code=204)
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+def _voice_act(turn: voice.Turn, task: dict | None, conversation_id: str | None) -> dict:
+    """Do what the person asked by voice, through the same functions the dashboard buttons use."""
+    out = {"task_id": task["id"] if task else None, "conversation_id": conversation_id or (task or {}).get("conversation_id")}
+    active = bool(task) and task["status"] not in db.FINAL
+    action, args = turn.action, turn.args
+    if action == "wait":
+        return {**out, "done": "wait"}   # half a sentence: the dashboard joins it to what comes next
+    text = str(args.get("text") or args.get("request") or turn.heard).strip()
+    pending = (task or {}).get("pending")
+    if active and pending and pending.get("kind") == "approval" and action in ("say", "start_task", "none"):
+        # Words while it waits for a yes/no are never taken as a silent "no": a clear yes or no counts,
+        # anything else gets the question again.
+        if voice.voice_approval_problem(turn.heard, pending) in ("", "money"):
+            action = "approve"
+        elif voice.NO.search(turn.heard):
+            action = "reject"
+        else:
+            turn.reply = voice.unclear_yes_reply(turn.arabic)
+            return {**out, "done": "none", "refused": "not a clear yes"}
+    if action == "start_task" and active:
+        action = "say"   # one job at a time: new words go to the running task
+    if action in ("say", "later_task") and not active:
+        action = "start_task"   # nothing running: a follow-up starts a new task in the same chat
+    try:
+        if action == "later_task":   # a separate job while one runs: queued, it starts after the current one
+            request = str(args.get("request") or turn.heard).strip()
+            if len(request) < 3:
+                return {**out, "done": "none"}
+            t = create_task(NewTask(request=request, conversation_id=out["conversation_id"]))
+            return {**out, "queued_task_id": t["id"], "done": "later_task"}
+        if action == "start_task":
+            request = str(args.get("request") or turn.heard).strip()
+            if len(request) < 3:
+                return {**out, "done": "none"}
+            t = create_task(NewTask(request=request, conversation_id=out["conversation_id"]))
+            return {**out, "task_id": t["id"], "conversation_id": t["conversation_id"], "done": "start_task"}
+        if not active:
+            return {**out, "done": "none"}
+        tid = task["id"]
+        if action == "say":
+            # The person's own words come first: the talk model's short version can drop details ("the
+            # where-to-buy page" -> "that page") or even flip them, and the agent's model is the stronger one.
+            words = turn.heard.strip()
+            if words and voice._norm(text) and voice._norm(text) != voice._norm(words):
+                text = f"{words[:600]}\n(The voice assistant understood: {text[:300]})"
+            else:
+                text = words or text
+            r = say(tid, SayIn(text=text[:1000]))
+            return {**out, "done": "say", "as": r.get("as")}
+        if action in ("pause", "resume", "cancel"):
+            {"pause": pause, "resume": resume, "cancel": cancel}[action](tid)
+            return {**out, "done": action}
+        if action == "approve":
+            problem = voice.voice_approval_problem(turn.heard, pending)
+            if problem == "money":
+                turn.reply = voice.money_reply(turn.arabic)
+                return {**out, "done": "none", "refused": problem}
+            if problem:
+                turn.reply = voice.unclear_yes_reply(turn.arabic)
+                return {**out, "done": "none", "refused": problem}
+            approve(tid, Approval(approved=True, note="Approved by voice: " + turn.heard[:200]))
+            return {**out, "done": "approve"}
+        if action == "reject" and pending and pending.get("kind") == "approval":
+            approve(tid, Approval(approved=False, note=turn.heard[:500]))
+            return {**out, "done": "reject"}
+    except HTTPException as exc:
+        log.info("Voice action %s not done: %s", action, exc.detail)
+        return {**out, "done": "none", "error": exc.detail}
+    return {**out, "done": "none"}
+
+
+def _header_text(request: Request, name: str) -> str:
+    """A header the dashboard sends URL-encoded (headers cannot carry Arabic as it is)."""
+    raw = request.headers.get(name) or ""
+    if not raw or len(raw) > 20000:
+        return ""
+    from urllib.parse import unquote
+    return unquote(raw).strip()
+
+
+def _agent_said(request: Request) -> list[str]:
+    """What the dashboard just played aloud (header X-Agent-Said: URL-encoded JSON list), to catch echoes."""
+    try:
+        data = json.loads(_header_text(request, "x-agent-said") or "[]")
+        return [str(x)[:600] for x in data[:10]] if isinstance(data, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+class NarrateIn(BaseModel):
+    task_id: str = Field(min_length=1, max_length=64)
+    after_step: int = Field(default=0, ge=0)
+    event: str = Field(default="", max_length=32)
+    told: list[str] = Field(default_factory=list, max_length=10)
+
+
+@app.post("/api/voice/narrate")
+async def voice_narrate(body: NarrateIn) -> dict:
+    """The agent's work since `after_step`, told as a short spoken story (not the raw steps, not a list)."""
+    t = db.get_task(body.task_id)
+    if not t:
+        raise HTTPException(404, "No such task.")
+    task = {**t, "steps": db.get_steps(body.task_id), "pending": db.pending_interaction(body.task_id)}
+    text, last = await run_in_threadpool(voice.narrate, task, body.after_step, body.event,
+                                         [x[:400] for x in body.told])
+    spoken = ""
+    if text:
+        try:
+            wav = await run_in_threadpool(voice.speak, text)
+            spoken = base64.b64encode(wav).decode() if wav else ""
+        except Exception as exc:
+            log.warning("Voice speak failed: %s", exc)
+    return {"text": text, "last_step": last, "audio": spoken}
+
+
+@app.post("/api/voice/turn")
+async def voice_turn(request: Request, task_id: str | None = None, conversation_id: str | None = None) -> dict:
+    """One spoken turn: the audio of what the person said (WAV/WebM) -> words -> action -> spoken reply."""
+    audio = await request.body()
+    if not audio:
+        raise HTTPException(400, "No audio.")
+    if len(audio) > MAX_AUDIO:
+        raise HTTPException(413, "That recording is too long.")
+    name = "speech.webm" if "webm" in (request.headers.get("content-type") or "") else "speech.wav"
+    task = None
+    if task_id:
+        t = db.get_task(task_id)
+        if t:
+            task = {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id)}
+    t_start = time.time()
+    try:
+        heard = await run_in_threadpool(voice.transcribe, audio, name, voice.whisper_prompt(task))
+    except Exception as exc:
+        log.warning("Voice transcribe failed: %s", exc)
+        raise HTTPException(502, "Could not hear that (speech-to-text failed).") from exc
+    if voice.is_noise(heard):
+        return {"heard": heard, "ignored": True}
+    if voice.is_echo(heard, _agent_said(request)):
+        return {"heard": heard, "ignored": True, "echo": True}   # the mic heard the agent's own voice
+    t0 = time.time()
+    timing = {"hear": int((t0 - t_start) * 1000)}
+    confidence = float(getattr(heard, "confidence", 0.0) or 0.0)
+    before = _header_text(request, "x-said-before")[:400]   # the start of the sentence, said before a pause
+    heard = f"{before} {heard}" if before else str(heard)
+    confirming = _header_text(request, "x-confirming")[:600]   # a job the voice asked "do you mean...?" about
+    conv = conversation_id or (task or {}).get("conversation_id")
+    chat = [c for c in db.list_tasks(conversation_id=conv, limit=4) if c["id"] != task_id][:3] if conv else []
+    if confirming and voice.YES.search(heard) and not voice.NO.search(heard) and len(heard.split()) <= 5:
+        # "yes" to "do you mean...?": start exactly that job, no guessing
+        ar = voice.is_arabic(heard) or voice.is_arabic(confirming)
+        turn = voice.Turn(heard=heard, action="start_task", args={"request": confirming}, arabic=ar,
+                          reply="تمام، أبشر." if ar else "Okay, on it.")
+    else:
+        turn = await run_in_threadpool(lambda: voice.think(heard, task, chat=chat, confidence=confidence,
+                                                           confirming=confirming))
+    timing["think"] = int((time.time() - t0) * 1000)
+    if turn.action == "wait" and len(heard) > 300:
+        turn.action, turn.reply = "none", voice.unclear_reply(turn.arabic)   # never hold on forever
+    if turn.action == "wait":
+        _voice_log(task_id, turn, confidence, {"done": "wait"}, t_start, timing)
+        return {**voice.describe(turn), "done": "wait", "hold": heard, "audio": "",
+                "task_id": task_id, "conversation_id": conversation_id}
+    if turn.action == "confirm":
+        guess = str(turn.args.get("request") or heard).strip()
+        result = {"done": "confirm", "confirm": guess, "task_id": task_id, "conversation_id": conv}
+    else:
+        result = await run_in_threadpool(_voice_act, turn, task, conversation_id)
+    spoken = ""
+    t_speak = time.time()
+    try:
+        wav = await run_in_threadpool(voice.speak, turn.reply)
+        spoken = base64.b64encode(wav).decode() if wav else ""
+    except Exception as exc:
+        log.warning("Voice speak failed: %s", exc)
+    timing["speak"] = int((time.time() - t_speak) * 1000)
+    _voice_log(task_id, turn, confidence, result, t_start, timing)
+    return {**voice.describe(turn), **result, "confidence": round(confidence, 2), "ms": timing, "audio": spoken}
+
+
+def _voice_log(task_id: str | None, turn: voice.Turn, confidence: float, result: dict, t0: float,
+               timing: dict | None = None) -> None:
+    """One line per spoken turn in data/voice.jsonl (local only): what was heard, how sure, what was done."""
+    if not settings.voice_log:
+        return
+    try:
+        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "task": task_id, "heard": turn.heard,
+               "confidence": round(confidence, 2), "action": turn.action, "args": turn.args, "reply": turn.reply,
+               "done": result.get("done"), "ms": int((time.time() - t0) * 1000), "stages": timing or {}}
+        path = Path(settings.voice_log)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        log.debug("Voice log not written: %s", exc)
 
 
 @app.get("/api/tasks/{task_id}/screen")

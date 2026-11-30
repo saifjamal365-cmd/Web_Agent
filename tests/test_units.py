@@ -1377,3 +1377,12 @@ def test_full_review_judge_covers_every_criterion():
     assert "{{ inputs }}" in j.instructions and "{{ outputs }}" in j.instructions
     assert len(judges.CRITERIA) == 11
     assert "never FAIL a fact only because it differs from your own memory" in j.instructions
+
+
+def test_what_the_person_said_mid_task_changes_the_task_for_the_checker():
+    from webagent.agent import graph as G
+    st = {"task": "Tell me 3 facts about Petra", "told": [{"n": 3, "text": "instead of Petra, search Wadi Rum"}]}
+    text = G._task_with_changes(st)
+    assert text.startswith("Tell me 3 facts about Petra") and "instead of Petra, search Wadi Rum" in text
+    assert G._task_with_changes({"task": "Only this"}) == "Only this"
+    assert "wadi rum" in G._person_text(st)

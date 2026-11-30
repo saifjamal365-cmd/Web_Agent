@@ -430,3 +430,92 @@ def test_task_type_labels():
     assert tracing.task_type("Summarise the PDF I uploaded") == "files"
     assert tracing.task_type("Fill the contact form on the shop site") == "form"
     assert tracing.task_type("In which year did Jordan join the UN?") == "lookup"
+
+
+def test_the_person_can_steer_the_task_while_it_runs(site_url):
+    """Said mid-step ("go back to the previous tab"): the step chosen without those words is dropped, and the
+    next decision sees them first, marked NOW."""
+    seen = {}
+
+    def speak_while_thinking(page):
+        t_id = seen["task"]
+        db.add_instruction(t_id, "go back to the previous tab")
+        return {"direction": "down"}
+
+    def after_said(page):
+        seen["prompt"] = llm.calls[-1]["user"]
+        return {"answer": "Done: back on the previous tab.", "sources": []}
+
+    llm = FakeLLM([
+        ("go_to", {"url": site_url + "/index.html"}),
+        ("scroll", speak_while_thinking),
+        ("finish", after_said),
+    ])
+    t = db.create_task("Look around the test shop", None, None)
+    seen["task"] = t["id"]
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert out["status"] == "done", out
+    steps = db.get_steps(t["id"])
+    tools = [s["tool"] for s in steps]
+    assert "scroll" not in tools                       # chosen before the person spoke: never run
+    said = next(s for s in steps if s["tool"] == "person")
+    assert said["result"] == "go back to the previous tab" and said["node"] == "person"
+    assert 'NOW: "go back to the previous tab"' in seen["prompt"]
+    assert not db.has_instructions(t["id"])
+
+
+def test_pause_holds_the_task_until_the_person_resumes(site_url):
+    seen = {"statuses": []}
+
+    def say_stop(page):
+        db.update_task(seen["task"], pause_requested=True)
+        return {"direction": "down"}
+
+    llm = FakeLLM([
+        ("go_to", {"url": site_url + "/index.html"}),
+        ("scroll", say_stop),
+        ("finish", {"answer": "Finished after the pause.", "sources": []}),
+    ])
+    t = db.create_task("Browse the test shop", None, None)
+    seen["task"] = t["id"]
+
+    def person():
+        end = time.time() + 30
+        while time.time() < end:
+            if db.get_task(t["id"])["status"] == "paused":
+                seen["statuses"].append("paused")
+                time.sleep(1.0)
+                seen["still"] = db.get_task(t["id"])["status"]
+                db.update_task(t["id"], pause_requested=False)
+                return
+            time.sleep(0.05)
+    threading.Thread(target=person, daemon=True).start()
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert seen["statuses"] == ["paused"] and seen["still"] == "paused"
+    assert out["status"] == "done" and not out["paused"]
+    assert "scroll" not in [s["tool"] for s in db.get_steps(t["id"])]
+
+
+def test_a_new_instruction_ends_a_pause(site_url):
+    def say_stop(page):
+        db.update_task(seen["task"], pause_requested=True)
+        return {"direction": "down"}
+
+    seen = {}
+    llm = FakeLLM([
+        ("go_to", {"url": site_url + "/index.html"}),
+        ("scroll", say_stop),
+        ("finish", lambda page: {"answer": "ok" if "NOW: \"only the laptops\"" in llm.calls[-1]["user"] else "missed",
+                                 "sources": []}),
+    ])
+    t = db.create_task("Browse the test shop", None, None)
+    seen["task"] = t["id"]
+
+    def person():
+        end = time.time() + 30
+        while time.time() < end and db.get_task(t["id"])["status"] != "paused":
+            time.sleep(0.05)
+        db.add_instruction(t["id"], "only the laptops")
+    threading.Thread(target=person, daemon=True).start()
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert out["status"] == "done" and out["answer"].startswith("ok"), out

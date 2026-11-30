@@ -238,3 +238,10 @@ def test_story_voice_keeps_lines_in_the_clause_cache(monkeypatch, tmp_path):
     first, second = asyncio.run(twice())
     assert first.startswith(b"RIFF") and first == second
     assert fake.asked == ["Okay, the task is cancelled."]   # the second time came from the cache
+
+
+def test_talker_has_room_to_finish_a_longer_answer(monkeypatch):
+    monkeypatch.delenv("T2V_LLM__MAX_OUTPUT_TOKENS", raising=False)
+    assert voice_call.make_settings().llm.max_output_tokens == 2048   # 1024 cut "what can you do?" in the middle
+    monkeypatch.setenv("T2V_LLM__MAX_OUTPUT_TOKENS", "3000")
+    assert voice_call.make_settings().llm.max_output_tokens == 3000   # .env still wins

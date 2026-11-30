@@ -407,6 +407,11 @@ def make_settings():
         # Open the speech services' connections before the first turn: without it the first turn of a call after
         # the server started could pass the 6 s limit on ElevenLabs Scribe ("a small glitch, say it again").
         values["warmup"] = {"at_start": True, "at_join": True, "after_cancel": True}
+    if not os.environ.get("T2V_LLM__MAX_OUTPUT_TOKENS"):
+        # The talker's tokens per answer count its thinking too (gpt-oss-120b, medium). At the package's 1024 a longer
+        # answer ("what can you do?") ran out in the middle and the voice said "sorry, the answer was cut". 2048
+        # gives it room; a short answer is as fast as before (it stops when it is done, not at the limit).
+        values["llm"] = {"max_output_tokens": 2048}
     if not os.environ.get("T2V_STORAGE__VAR_DIR"):
         values["storage"] = {"var_dir": str(VAR_DIR)}
     return VoiceSettings.from_env(**values)

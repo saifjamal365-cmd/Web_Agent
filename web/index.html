@@ -652,8 +652,8 @@ function stopPlayback() {
 async function play(blob, text, cutIn) {
   if (!V.on || V.hearing) return;
   if (V.playing && !cutIn) { V.next = {blob, text}; return; }
-  // Live call: a story line waits until the call is quiet (not while the voice talks, thinks or waits for a yes)
-  if (V.live && V.callState !== "listening") { V.next = {blob, text}; return; }
+  // Live call: a story line waits until the call is quiet (not while the voice talks, thinks or waits for a yes, nor while you talk)
+  if (V.live && (V.callState !== "listening" || liveBusy())) { V.next = {blob, text}; return; }
   stopPlayback();
   const tok = V.tok; V.playing = true; liveMic();
   remember(text);
@@ -727,7 +727,7 @@ function voiceWatch(d) {
   }
   // While it works: the next line of the story when there is news and nobody is talking (at most every ~6 s).
   if (d.status === "running" && lastN > (V.seen.told || 0) && !V.playing && !V.hearing && !V.busy
-      && !(V.live && V.callState !== "listening")
+      && !(V.live && (V.callState !== "listening" || liveBusy()))
       && Date.now() - (V.lastStory || 0) > 6000 && Date.now() - (V.spokeAt || 0) > 1200) story(d);
 }
 
@@ -735,7 +735,9 @@ function voiceWatch(d) {
 // When the server runs it (/api/health voice_call), the Voice button opens a live call over WebRTC: the package
 // hears when you finish a turn, answers in short spoken sentences, and you can talk over it, press Stop or Esc.
 // Its answers come from the web agent through its tools (start a job, status, answer, approve on a clear yes).
-// The story of the agent's steps still plays here, between turns, with the call's mic muted while it plays.
+// The story of the agent's steps plays here, between turns. The call's mic stays open all the time (so the call always
+// hears your whole sentence); a small talk detector (EAR) cuts a story line the moment you start talking, and holds the
+// next line while you talk. When the call starts to think or speak, the story gives way too: one voice at a time.
 const LIVE_STATE = {listening: "Listening…", thinking: "Thinking…", speaking: "Speaking…",
                     confirming: "Waiting for your yes or no…"};
 let liveModule = null;
@@ -748,8 +750,49 @@ function liveLang() {
   const last = (tasks || [])[0];
   return last ? (AR(last.request) ? "ar" : "en") : ((navigator.language || "").startsWith("ar") ? "ar" : "en");
 }
-// The call hears nothing while you paused the mic, or while a story line plays (so it never takes it for you).
-function liveMic() { if (V.live && !V.live.closed) V.live.pushToTalk = V.paused || V.playing; }
+// The call hears nothing only while you paused the mic.
+function liveMic() { if (V.live && !V.live.closed) V.live.pushToTalk = V.paused; }
+
+// EAR: is the person talking right now? The call itself only says so after a whole turn, too late to stop a story
+// line, so the page listens too (the same mic, with the browser's echo cancelling, which removes the story's own
+// sound: it plays through the WebRTC loopback). A level over the room's noise for 200 ms is talking (300 ms and
+// louder while a story line plays, so a trace of its own voice never cuts it).
+const EAR = {stream: null, ctx: null, an: null, buf: null, timer: null, floor: 0.003, loud: 0, quiet: 0, talking: false, at: 0};
+async function earOn() {
+  try {
+    EAR.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+    EAR.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    EAR.ctx.resume().catch(() => {});
+    EAR.an = EAR.ctx.createAnalyser(); EAR.an.fftSize = 1024; EAR.buf = new Float32Array(EAR.an.fftSize);
+    EAR.ctx.createMediaStreamSource(EAR.stream).connect(EAR.an);
+    EAR.timer = setInterval(earTick, 50);
+  } catch (e) { console.warn("Voice: no talk detector here, so a story line plays to its end", e); }
+}
+function earTick() {
+  if (!EAR.an) return;
+  EAR.an.getFloatTimeDomainData(EAR.buf);
+  let sum = 0; for (const x of EAR.buf) sum += x * x;
+  const rms = Math.sqrt(sum / EAR.buf.length);
+  const loud = rms > (V.playing ? Math.max(0.02, EAR.floor * 5) : Math.max(0.01, EAR.floor * 3.5));
+  if (!loud && !EAR.talking)   // the room's noise: follows it down fast, up slowly
+    EAR.floor = Math.max(0.001, rms < EAR.floor ? EAR.floor * 0.9 + rms * 0.1 : EAR.floor * 0.995 + rms * 0.005);
+  EAR.loud = loud ? EAR.loud + 1 : 0; EAR.quiet = loud ? 0 : EAR.quiet + 1;
+  if (loud || EAR.talking) EAR.at = Date.now();
+  if (!EAR.talking && !V.paused && EAR.loud >= (V.playing ? 6 : 4)) {
+    EAR.talking = true;
+    if (V.playing) { stopPlayback(); setVState("Listening…"); }   // you talk: the story stops at once
+  }
+  if (EAR.talking && EAR.quiet >= 14) EAR.talking = false;   // 700 ms of quiet: you stopped
+  // A story line that waited for you plays once you and the call are both quiet.
+  if (V.next && !V.playing && !liveBusy() && V.callState === "listening") { const n = V.next; V.next = null; play(n.blob, n.text, true); }
+}
+function liveBusy() { return EAR.talking || Date.now() - EAR.at < 1200; }   // talking, or just stopped
+function earOff() {
+  clearInterval(EAR.timer);
+  try { if (EAR.stream) EAR.stream.getTracks().forEach(t => t.stop()); } catch {}
+  try { if (EAR.ctx) EAR.ctx.close(); } catch {}
+  Object.assign(EAR, {stream: null, ctx: null, an: null, timer: null, talking: false, loud: 0, quiet: 0, at: 0});
+}
 async function liveOn() {
   const lang = liveLang();
   V.on = true; V.baseTask = null; V.callState = "thinking"; V.agentLine = {id: null, text: ""};
@@ -769,7 +812,8 @@ async function liveOn() {
       on: {
         state: s => { V.callState = s.state; V.stateText = LIVE_STATE[s.state] || s.state;
           setVState(V.paused && s.state === "listening" ? "Listening…" : V.stateText);
-          if (s.state === "listening" && V.next && !V.playing) { const n = V.next; V.next = null; play(n.blob, n.text, true); } },
+          if (s.state !== "listening" && V.playing) stopPlayback();   // the call thinks or speaks: the story gives way
+          if (s.state === "listening" && V.next && !V.playing && !liveBusy()) { const n = V.next; V.next = null; play(n.blob, n.text, true); } },
         caption: c => {
           if (c.progress) return;
           if (c.speaker === "caller") { showLine("#vyou", "You", c.text); return; }
@@ -784,7 +828,7 @@ async function liveOn() {
     starting.then(c => { if (late) try { c.hangup(); } catch {} }, () => {});
     try { V.live = await Promise.race([starting, timer]); }
     catch (e) { late = e.late; throw e; }
-    liveMic();
+    liveMic(); earOn();
     $("#micl").textContent = "On call";
     V.poll = setInterval(livePoll, 1500);
     if (detail) voiceWatch(detail);
@@ -809,7 +853,7 @@ async function livePoll() {
   } catch {}
 }
 function liveOff() {
-  clearInterval(V.poll); V.poll = null;
+  clearInterval(V.poll); V.poll = null; earOff();
   const c = V.live; V.live = null; V.callState = null;
   if (c && !c.closed) { try { c.hangup(); } catch {} }
   $("#vstop").hidden = true; $("#vlang").hidden = true;

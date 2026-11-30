@@ -348,12 +348,15 @@ With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) pa
   payments are never approved by voice. The tools run as the caller of the call (a signed, one-use join token
   from `/api/voice/call/token`), with the same owner checks as the dashboard. A job the voice starts opens on
   the screen.
-- **The story** of the agent's steps plays between turns, with the call's mic muted while it plays (so the call
-  never takes it for you). It uses the call's own parts, built by the package from the same settings: the call's
+- **The story** of the agent's steps plays between turns. The call's mic stays open, so the call always hears your
+  whole sentence; a small talk detector in the page stops a story line the moment you start talking (about 0.2 s)
+  and holds the next one while you talk, and the story also stops when the call starts to think or speak: one voice
+  at a time. It uses the call's own parts, built by the package from the same settings: the call's
   chat model tells it, the call's voice says it (in Saudi Arabic or English), and the package's clause cache keeps
   each line, so one said before plays again with no request. The v1 voice (when a call cannot connect) hears and
   speaks with the call's parts too. So you hear one voice, not two. If one of them fails, Groq takes that line.
-- **Providers**: hear with ElevenLabs **Scribe v3**, think with Groq **`openai/gpt-oss-120b`**, speak with
+- **Providers**: hear with ElevenLabs **Scribe v3**, think with Groq **`openai/gpt-oss-120b`** (up to 2048 tokens an
+  answer, thinking included, so a longer answer is not cut: `T2V_LLM__MAX_OUTPUT_TOKENS`), speak with
   ElevenLabs **v4 Turbo** (the package's defaults, its best for Arabic) when `T2V_ELEVENLABS__API_KEY` is set;
   without it, Groq only (Whisper to hear, Orpheus to speak). `/api/health` shows which (`voice`). The package's other
   providers (Speechmatics, Cohere, Telnyx, HUMAIN, Nabrah, OpenAI) are used only when chosen with

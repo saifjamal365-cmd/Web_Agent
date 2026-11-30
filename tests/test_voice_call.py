@@ -1,0 +1,139 @@
+"""Voice v2 (the live call on T2 Agentic Voice): the talker's tools act on the web agent as the caller, with the
+same owner checks as the dashboard; approvals are read back from the real waiting step, and payments never pass."""
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("t2_agentic_voice")
+
+from t2_agentic_voice import ActionRejected, ToolError  # noqa: E402
+
+from webagent import auth, voice_call  # noqa: E402
+from webagent.api import main  # noqa: E402
+from webagent.store import db  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def tools():
+    return {t.name: t for t in voice_call.make_agent().tools}
+
+
+@pytest.fixture(autouse=True)
+def no_worker(monkeypatch):
+    monkeypatch.setattr(main.dispatch, "submit", lambda task_id, resume=False: None)
+
+
+def ctx(subject="local", conv=None, heard="", words="yes, go ahead"):
+    """What the package hands a tool or an action: the verified caller, the call id, the turn's words."""
+    caller = SimpleNamespace(subject=subject, attributes={"conv": conv} if conv else {})
+    return SimpleNamespace(caller=caller, call_id="call-" + uuid.uuid4().hex[:8], heard=heard, language="en",
+                           consent=SimpleNamespace(words=words))
+
+
+def run(tool, c, **args):
+    return tool.function(c, **args)
+
+
+def test_agent_declares_the_tools_and_the_approval_action(tools):
+    assert set(tools) == {"task_status", "start_task", "tell_agent", "pause_task", "resume_task", "stop_task",
+                          "decline_step", "approve_step"}
+    assert type(tools["approve_step"]).__name__ == "Action"
+
+
+def test_start_a_job_then_status_then_one_job_at_a_time(tools):
+    c = ctx(heard="find the cheapest flight from Amman to Riyadh")
+    out = run(tools["start_task"], c, request="cheapest flight Amman to Riyadh")
+    assert out["started"] is True
+    state = voice_call.call_state(c.call_id)
+    t = db.get_task(state["task"])
+    assert t and t["conversation_id"] == state["conv"]
+    assert t["request"].startswith("find the cheapest flight from Amman to Riyadh")   # the person's own words first
+    st = run(tools["task_status"], c)
+    assert st["status"] == "queued" and "Amman" in st["job"]
+    with pytest.raises(ToolError):
+        run(tools["start_task"], c, request="something else")
+    run(tools["stop_task"], c)
+    assert db.get_task(t["id"])["status"] == "cancelled"
+
+
+def test_tell_agent_answers_the_agents_question(tools):
+    c = ctx()
+    run(tools["start_task"], c, request="book a table for two")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_user")
+    db.open_interaction(tid, "question", "Which evening?")
+    st = run(tools["task_status"], c)
+    assert st["waiting_for"] == "question" and st["agent_asks"] == "Which evening?"
+    assert run(tools["tell_agent"], c, message="Thursday")["as"] == "reply"
+    assert db.pending_interaction(tid) is None
+
+
+def test_approval_is_read_back_from_the_real_step_and_done_only_by_the_action(tools):
+    c = ctx()
+    run(tools["start_task"], c, request="send the form on the test site")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_approval")
+    db.open_interaction(tid, "approval", "May I submit the contact form?",
+                        {"tool": "click", "what": "Click Submit on the contact form"})
+    with pytest.raises(ToolError):   # an approval never goes through tell_agent (it would count as a no)
+        run(tools["tell_agent"], c, message="yes")
+    action = tools["approve_step"]
+    draft = action.draft(step="whatever the model thinks")
+    checked = action.validate(c, draft)
+    assert checked.step == "Click Submit on the contact form"   # the read-back says what really waits
+    assert action.execute(c, checked).approved is True
+    assert db.pending_interaction(tid) is None
+    assert db.last_interaction(tid)["answer"]["approved"] is True
+
+
+def test_a_changed_step_is_not_approved(tools):
+    c = ctx()
+    run(tools["start_task"], c, request="delete the old draft")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_approval")
+    db.open_interaction(tid, "approval", "Delete?", {"what": "Delete draft A"})
+    with pytest.raises(ActionRejected):
+        tools["approve_step"].execute(c, tools["approve_step"].draft(step="Delete draft B"))
+    assert db.pending_interaction(tid) is not None
+
+
+def test_payments_are_never_approved_by_voice(tools):
+    c = ctx()
+    run(tools["start_task"], c, request="buy the cheapest charger")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_approval")
+    db.open_interaction(tid, "approval", "Place the order?", {"tool": "click", "what": "Click Buy now and pay"})
+    assert run(tools["task_status"], c)["approve_on_screen_only"] is True
+    action = tools["approve_step"]
+    with pytest.raises(ToolError):
+        action.validate(c, action.draft(step="buy"))
+    with pytest.raises(ActionRejected):
+        action.execute(c, action.draft(step="Click Buy now and pay"))
+    assert db.pending_interaction(tid) is not None
+    run(tools["decline_step"], c, reason="not now")
+    assert db.last_interaction(tid)["answer"]["approved"] is False
+
+
+def test_with_accounts_a_caller_sees_only_their_own_chat(tools, monkeypatch):
+    monkeypatch.setattr(auth, "enabled", lambda: True)
+    a = db.create_user(f"a-{uuid.uuid4().hex[:6]}@example.com", "A", auth.hash_password("x" * 10))
+    b = db.create_user(f"b-{uuid.uuid4().hex[:6]}@example.com", "B", auth.hash_password("x" * 10))
+    ca = ctx(subject=a["id"])
+    run(tools["start_task"], ca, request="read the news headlines")
+    conv = voice_call.call_state(ca.call_id)["conv"]
+    assert db.get_task(voice_call.call_state(ca.call_id)["task"])["user_id"] == a["id"]
+    cb = ctx(subject=b["id"], conv=conv)   # B's call claims A's chat: B sees no job there
+    assert run(tools["task_status"], cb)["job"] is None
+    with pytest.raises(ToolError):
+        run(tools["stop_task"], cb)
+    with pytest.raises(ToolError):   # an unknown caller is refused
+        run(tools["task_status"], ctx(subject="nobody"))
+
+
+def test_token_route_is_off_without_the_call(monkeypatch):
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as client:
+        assert client.get("/api/health").json()["voice_call"] is False
+        assert client.post("/api/voice/call/token", json={}).status_code == 503
+        assert client.get("/api/voice/call/nope").json() == {"conversation_id": None, "task_id": None}

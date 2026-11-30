@@ -185,7 +185,8 @@
   .mic.on .lvl { background: #fff; }
   .mic.hearing .lvl { background: #FFE27A; }
   .voicebar { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-top: 1px solid var(--line); background: var(--night); color: var(--cream); }
-  .voicebar .vstate { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #9DE0B6; display: flex; gap: 8px; align-items: center; }
+  .voicebar .vstate { font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; color: #9DE0B6; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+  .voicebar .vstate button { white-space: nowrap; }
   .voicebar .vstate .sp { flex: 1; }
   .voicebar .vstate button { background: transparent; border: 1px solid var(--night-line); color: var(--cream); border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 11px; letter-spacing: 0; text-transform: none; cursor: pointer; }
   .voicebar .vstate button.paused { background: #FFE27A; border-color: #FFE27A; color: var(--night); font-weight: 600; }
@@ -220,7 +221,7 @@
     <div class="card chatwrap">
       <div id="chat"></div>
       <div class="voicebar" id="voicebar" hidden>
-        <div class="vstate"><span id="vstate">Listening…</span><span class="sp"></span><button type="button" id="vpause" title="Stop the agent hearing you; it keeps working and talking (shortcut: Space)">Pause mic</button><button type="button" id="vmute" title="Stop reading the steps aloud">Narration on</button></div>
+        <div class="vstate"><span id="vstate">Listening…</span><span class="sp"></span><button type="button" id="vstop" hidden title="Stop the voice talking (shortcut: Esc)">Stop</button><button type="button" id="vlang" hidden title="Call again in the other language">عربي</button><button type="button" id="vpause" title="Stop the agent hearing you; it keeps working and talking (shortcut: Space)">Pause mic</button><button type="button" id="vmute" title="Stop reading the steps aloud">Narration on</button></div>
         <div class="line" id="vyou" hidden></div>
         <div class="line agent" id="vagent" hidden></div>
       </div>
@@ -310,7 +311,9 @@ const badge = st => `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
 async function health() {
   try { const h = await api("/api/health"); const el = $("#health"); agentEdge = !!h.agent_edge; serverInfo = h;
     el.textContent = h.ok ? `ready · ${h.model}` : `problem: db ${h.database}, queue ${h.queue}, key ${h.groq_key}`;
-    el.className = "health " + (h.ok ? "ok" : "bad"); } catch (e) { $("#health").textContent = "server not reachable"; $("#health").className = "health bad"; }
+    el.className = "health " + (h.ok ? "ok" : "bad");
+    if (h.voice_call) { $("#mic").title = "Talk with the agent on a live voice call (Esc stops it talking)"; liveLoad(); }
+  } catch (e) { $("#health").textContent = "server not reachable"; $("#health").className = "health bad"; }
 }
 
 function renderChat() {
@@ -607,7 +610,8 @@ function setPaused(on) {
   if (V.paused) { V.hearing = false; V.buf = []; V.pre = []; V.voiced = 0; $("#mic").classList.remove("hearing"); $("#micdot").style.transform = ""; }
   $("#mic").classList.toggle("paused", V.paused); $("#micl").textContent = V.paused ? "Mic paused" : "Voice on";
   const b = $("#vpause"); b.classList.toggle("paused", V.paused); b.textContent = V.paused ? "Resume mic" : "Pause mic";
-  if (!V.busy) setVState("Listening…");
+  if (V.live) { liveMic(); setVState(V.callState === "listening" ? "Listening…" : V.stateText || "Listening…"); }
+  else if (!V.busy) setVState("Listening…");
 }
 function showLine(id, who, text) { const el = $(id); el.hidden = !text; el.innerHTML = text ? `<b>${who}</b>${esc(text)}` : ""; }
 
@@ -641,15 +645,17 @@ function setupOutput() {
 function stopPlayback() {
   V.tok++;
   if (V.out) { const src = V.out; V.out = null; try { src.stop(); } catch {} }
-  V.playing = false; V.next = null;
+  V.playing = false; V.next = null; liveMic();
 }
 // One voice at a time. A reply to you cuts in at once; a story line waits until the current one ends
 // (only the newest waits, so the voice never falls behind the agent).
 async function play(blob, text, cutIn) {
   if (!V.on || V.hearing) return;
   if (V.playing && !cutIn) { V.next = {blob, text}; return; }
+  // Live call: a story line waits until the call is quiet (not while the voice talks, thinks or waits for a yes)
+  if (V.live && V.callState !== "listening") { V.next = {blob, text}; return; }
   stopPlayback();
-  const tok = V.tok; V.playing = true;
+  const tok = V.tok; V.playing = true; liveMic();
   remember(text);
   let buf;
   try { await setupOutput(); buf = await OUT.ctx.decodeAudioData(await blob.arrayBuffer()); }
@@ -659,7 +665,7 @@ async function play(blob, text, cutIn) {
   V.out = src;
   src.onended = () => {
     if (V.out !== src) return;
-    V.out = null; V.playing = false; V.tail = Date.now() + (OUT.loop ? 300 : 700); V.spokeAt = Date.now();
+    V.out = null; V.playing = false; V.tail = Date.now() + (OUT.loop ? 300 : 700); V.spokeAt = Date.now(); liveMic();
     const n = V.next; V.next = null;
     if (n) play(n.blob, n.text, true); else if (detail) voiceWatch(detail);
   };
@@ -676,8 +682,8 @@ function heardCue() {
 }
 const b64blob = b64 => new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], {type: "audio/wav"});
 
-async function sayLine(text) {   // a fixed short line (paused, cancelled)
-  if (!V.on || !V.narrate || !text) return;
+async function sayLine(text) {   // a fixed short line (paused, cancelled); on a live call the voice says it itself
+  if (!V.on || !V.narrate || !text || V.live) return;
   try {
     const r = await fetch("/api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
     if (r.status === 200) play(await r.blob(), text, false);
@@ -721,11 +727,97 @@ function voiceWatch(d) {
   }
   // While it works: the next line of the story when there is news and nobody is talking (at most every ~6 s).
   if (d.status === "running" && lastN > (V.seen.told || 0) && !V.playing && !V.hearing && !V.busy
+      && !(V.live && V.callState !== "listening")
       && Date.now() - (V.lastStory || 0) > 6000 && Date.now() - (V.spokeAt || 0) > 1200) story(d);
+}
+
+// ---------------------------------------------------------------- voice v2: a live call (T2 Agentic Voice)
+// When the server runs it (/api/health voice_call), the Voice button opens a live call over WebRTC: the package
+// hears when you finish a turn, answers in short spoken sentences, and you can talk over it, press Stop or Esc.
+// Its answers come from the web agent through its tools (start a job, status, answer, approve on a clear yes).
+// The story of the agent's steps still plays here, between turns, with the call's mic muted while it plays.
+const LIVE_STATE = {listening: "Listening…", thinking: "Thinking…", speaking: "Speaking…",
+                    confirming: "Waiting for your yes or no…"};
+let liveModule = null;
+function liveLoad() {   // fetched ahead, so the call starts inside the click
+  if (!liveModule && serverInfo.voice_call) liveModule = import("/voice/client/1/t2v-client.js").catch(e => { liveModule = null; throw e; });
+  return liveModule;
+}
+function liveLang() {
+  try { const l = localStorage.getItem("wa_vlang"); if (l) return l; } catch {}
+  const last = (tasks || [])[0];
+  return last ? (AR(last.request) ? "ar" : "en") : ((navigator.language || "").startsWith("ar") ? "ar" : "en");
+}
+// The call hears nothing while you paused the mic, or while a story line plays (so it never takes it for you).
+function liveMic() { if (V.live && !V.live.closed) V.live.pushToTalk = V.paused || V.playing; }
+async function liveOn() {
+  const lang = liveLang();
+  V.on = true; V.baseTask = null; V.callState = "thinking"; V.agentLine = {id: null, text: ""};
+  $("#mic").classList.add("on"); $("#micl").textContent = "Calling…"; $("#voicebar").hidden = false;
+  $("#vstop").hidden = false; $("#vlang").hidden = false; $("#vlang").textContent = lang === "ar" ? "English" : "عربي";
+  setVState("Connecting…");
+  try {
+    const {VoiceClient} = await liveLoad();
+    // A call that cannot connect (a server with no TURN relay, a network that blocks UDP) does not hang: after
+    // 20 s it is hung up, and the v1 voice (one recording per turn, over plain HTTPS) takes over.
+    let late = null;
+    const timer = new Promise((_, no) => setTimeout(() => no(Object.assign(new Error("timeout"), {late: true})), 20000));
+    const starting = VoiceClient.start({
+      base: "/voice", language: lang === "ar" ? "ar-SA" : "en",
+      getToken: async () => (await api("/api/voice/call/token", {method: "POST",
+        body: JSON.stringify({conversation_id: conv || null, language: lang})})).token,
+      on: {
+        state: s => { V.callState = s.state; V.stateText = LIVE_STATE[s.state] || s.state;
+          setVState(V.paused && s.state === "listening" ? "Listening…" : V.stateText);
+          if (s.state === "listening" && V.next && !V.playing) { const n = V.next; V.next = null; play(n.blob, n.text, true); } },
+        caption: c => {
+          if (c.progress) return;
+          if (c.speaker === "caller") { showLine("#vyou", "You", c.text); return; }
+          if (V.agentLine.id !== c.reply_id) V.agentLine = {id: c.reply_id, text: ""};
+          if (!c.cut) V.agentLine.text = (V.agentLine.text + " " + c.text).trim();
+          remember(c.text); showLine("#vagent", "Agent", V.agentLine.text + (c.cut ? " …" : ""));
+        },
+        notice: n => showLine("#vagent", "Agent", n.text),
+        ended: () => { if (V.live) voiceOff(); },
+      },
+    });
+    starting.then(c => { if (late) try { c.hangup(); } catch {} }, () => {});
+    try { V.live = await Promise.race([starting, timer]); }
+    catch (e) { late = e.late; throw e; }
+    liveMic();
+    $("#micl").textContent = "On call";
+    V.poll = setInterval(livePoll, 1500);
+    if (detail) voiceWatch(detail);
+  } catch (e) {
+    voiceOff();
+    const mic = /^microphone_/.test(e.code || "");
+    if (mic) { alert("The microphone is not available: " + (e.notice || e.message)); return; }
+    console.warn("Voice: the live call could not start, using the v1 voice", e);
+    serverInfo.voice_call = false;   // for this page: the v1 voice from now on
+    setTimeout(async () => {   // after the failed call has let go of the microphone
+      await voiceOn();
+      showLine("#vagent", "Agent", "The live call could not connect here, so I use the simpler voice.");
+    }, 500);
+  }
+}
+// A job the voice started (or the chat it moved to) opens on the screen.
+async function livePoll() {
+  if (!V.live || !V.live.callId) return;
+  try {
+    const s = await api(`/api/voice/call/${encodeURIComponent(V.live.callId)}`);
+    if (s.task_id && s.task_id !== selected) openTask(s.conversation_id, s.task_id);
+  } catch {}
+}
+function liveOff() {
+  clearInterval(V.poll); V.poll = null;
+  const c = V.live; V.live = null; V.callState = null;
+  if (c && !c.closed) { try { c.hangup(); } catch {} }
+  $("#vstop").hidden = true; $("#vlang").hidden = true;
 }
 
 // Microphone and the speech detector
 async function voiceOn() {
+  if (serverInfo.voice_call) return liveOn();
   try {
     V.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
   } catch (e) { alert("The microphone is not available: " + e.message + (location.protocol !== "https:" && location.hostname !== "127.0.0.1" && location.hostname !== "localhost" ? " (the page must use https)" : "")); return; }
@@ -741,7 +833,7 @@ async function voiceOn() {
   if (detail) voiceWatch(detail);
 }
 function voiceOff() {
-  V.on = false; stopPlayback();
+  V.on = false; stopPlayback(); liveOff();
   try { V.node.disconnect(); V.src.disconnect(); V.ctx.close(); } catch {}
   (V.stream ? V.stream.getTracks() : []).forEach(t => t.stop());
   V.hearing = false; V.buf = []; V.pre = []; V.paused = false;
@@ -835,6 +927,12 @@ document.addEventListener("keydown", e => {
   e.preventDefault(); if (!e.repeat) setPaused(!V.paused);
 });
 document.addEventListener("keyup", e => { if (V.on && e.code === "Space" && !typing(e.target)) e.preventDefault(); });
+$("#vstop").onclick = e => { if (V.live) V.live.stop(); stopPlayback(); e.currentTarget.blur(); };
+$("#vlang").onclick = async e => {   // switch the call's language: hang up and call again in the other one
+  const next = liveLang() === "ar" ? "en" : "ar";
+  try { localStorage.setItem("wa_vlang", next); } catch {}
+  e.currentTarget.blur(); voiceOff(); await liveOn();
+};
 $("#vmute").onclick = () => { V.narrate = !V.narrate; $("#vmute").textContent = V.narrate ? "Narration on" : "Narration off"; if (!V.narrate) { V.next = null; } };
 
 // ---------------------------------------------------------------- accounts (only when the server has them on)

@@ -22,6 +22,7 @@ os.environ["WA_HEADLESS"] = "1"
 os.environ["WA_FILES_DIR"] = str(_TMP / "files")
 os.environ["WA_SESSIONS_DIR"] = str(_TMP / "sessions")
 os.environ["WA_VOICE_LOG"] = str(_TMP / "voice.jsonl")
+os.environ["WA_VOICE_CALL"] = "0"  # the live voice call runtime is not started by the API tests (tests/test_voice_call.py)
 os.environ["WA_DESKTOP"] = "0"  # tests never open apps on the screen (tests/test_desktop.py opts in)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 

@@ -332,6 +332,38 @@ messages" after Instagram stays in Instagram); words said while it waits for a y
 Each spoken turn is written to `data/voice.jsonl` (heard, confidence, action, reply, time) to see what went wrong;
 `WA_VOICE_LOG=` (empty) turns that off.
 
+### Voice v2: a live call (T2 Agentic Voice)
+
+With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) package installed (in
+`requirements.txt`, pinned to a tested commit), **Voice** opens a live call instead of the v1 turns above:
+
+- **The call** is WebRTC between the browser and the API (`/voice/*`, the package's routes). The package hears
+  when you have finished a turn (Silero VAD + Smart Turn v3, on the CPU), so a pause mid-sentence is not cut;
+  you can talk over the voice (it lowers, then stops) or press **Stop** / Esc. The first words come back about
+  1 s after you finish. **عربي / English** calls again in the other language; Saudi Arabic and English voices.
+- **The brain** is the package's talker (Groq `openai/gpt-oss-120b`) with our agent as its tools
+  (`webagent/voice_call.py`): `task_status`, `start_task`, `tell_agent` (an answer to the agent's question, or a
+  change), `pause_task` / `resume_task` / `stop_task`, `decline_step`, and the action `approve_step`. Approving
+  reads back the step that really waits (from our database, not the model's words) and needs your clear yes;
+  payments are never approved by voice. The tools run as the caller of the call (a signed, one-use join token
+  from `/api/voice/call/token`), with the same owner checks as the dashboard. A job the voice starts opens on
+  the screen.
+- **The story** of the agent's steps (v1's narration) still plays between turns; the call's mic is muted while
+  it plays, so the call never takes it for you.
+- **Providers**: Groq only by default (Whisper to hear, Orpheus to speak). An ElevenLabs key
+  (`T2V_ELEVENLABS__API_KEY`) switches to the package's own defaults, Scribe and v4 Turbo, its best for Arabic.
+- **Windows**: the API must run on a selector event loop (`--loop asyncio:SelectorEventLoop`, which
+  `scripts\start.ps1` adds). On a server, browsers on other networks need a TURN relay (`T2V_SERVER__ICE_SERVERS`,
+  `T2V_SERVER__TURN_SECRET`): WebRTC needs UDP. If the call cannot connect in 20 s, the page falls back to the v1
+  voice. `WA_VOICE_CALL=0` turns v2 off. The call's runtime keeps its files in `data/voice/` (its join key, an
+  outbox of approvals, a cache of spoken phrases).
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/api/voice/call/token` | `{conversation_id?, language?}` → `{token}`: a join token (60 s, one use) for the signed-in person |
+| GET | `/api/voice/call/{call_id}` | `{conversation_id, task_id}`: the chat and job a call works with (its owner only) |
+| * | `/voice/join`, `/voice/offer`, `/voice/client/1/t2v-client.js`, `/voice/health` | The package's call routes |
+
 ## Configuration
 
 See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`, `DATABASE_URL`, `REDIS_URL`,

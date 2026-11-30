@@ -11,7 +11,7 @@ import os
 import subprocess
 import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -21,7 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import auth, control, files, scheduler, voice
+from webagent import auth, control, files, scheduler, voice, voice_call
 from webagent.agent import safety
 from webagent.config import ROOT, settings
 from webagent.store import db
@@ -30,9 +30,26 @@ from webagent.worker import dispatch
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("webagent.api")
 
-app = FastAPI(title="Web Agent", version="1.0.0")
+# FastAPI's own OpenTelemetry request tracing off: our traces go to MLflow, and the voice package asks for it.
+app = FastAPI(title="Web Agent", version="1.0.0",
+              telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 app.add_middleware(auth.AuthMiddleware)   # accounts on: every /api route needs a signed-in person
 WEB = ROOT / "web"
+
+# Voice v2: the live voice call (T2 Agentic Voice), served under /voice. Its routes check their own join tokens,
+# which /api/voice/call/token gives to the signed-in person. Off with WA_VOICE_CALL=0; the v1 voice stays.
+VOICE_CALL = None
+if voice_call.available():
+    try:
+        VOICE_CALL = voice_call.runtime()
+        _voice_router = VOICE_CALL.router()
+        # Started in our lifespan below instead, so a failure there never stops the API.
+        _voice_router.lifespan_context = lambda _app: nullcontext()
+        app.include_router(_voice_router, prefix="/voice")
+    except Exception as exc:   # bad T2V_* settings: say so, keep the rest of the app
+        log.error("Voice v2 is off: %s", exc)
+        VOICE_CALL = None
+_voice_started = False
 
 
 class NewTask(BaseModel):
@@ -83,7 +100,17 @@ async def lifespan(_app: FastAPI):
             if t["status"] in ("queued", "running", "waiting_approval", "waiting_user"):
                 dispatch.submit(t["id"], resume=t["status"] != "queued")
         scheduler.start_inline()
-    yield
+    global _voice_started
+    async with AsyncExitStack() as voice_stack:
+        if VOICE_CALL is not None:
+            try:   # loads the turn models and makes the greetings' sound once (a few seconds)
+                await voice_stack.enter_async_context(VOICE_CALL.lifespan(_app))
+                _voice_started = True
+                log.info("Voice v2 (live call) ready under /voice")
+            except Exception as exc:
+                log.error("Voice v2 could not start, the v1 voice stays: %s", exc)
+        yield
+        _voice_started = False
 
 
 app.router.lifespan_context = lifespan
@@ -99,7 +126,7 @@ def health() -> dict:
     database = db.health()
     queue = dispatch.queue_ok()
     ok = database == "ok" and queue in ("ok", "inline") and bool(settings.groq_api_key)
-    return {"ok": ok, "database": database, "queue": queue, **settings.describe()}
+    return {"ok": ok, "database": database, "queue": queue, **settings.describe(), "voice_call": _voice_started}
 
 
 @app.post("/api/tasks", status_code=201)
@@ -240,6 +267,30 @@ def voice_info() -> dict:
     return {"enabled": bool(settings.groq_api_key), "hear": settings.stt_model, "talk": settings.talk_model,
             "speak": {"ar": f"{settings.tts_model_ar} ({settings.tts_voice_ar})",
                       "en": f"{settings.tts_model_en} ({settings.tts_voice_en})"}}
+
+
+class CallTokenIn(BaseModel):
+    conversation_id: str | None = Field(default=None, max_length=36)
+    language: Literal["en", "ar"] | None = None
+
+
+@app.post("/api/voice/call/token")
+def voice_call_token(body: CallTokenIn) -> dict:
+    """Voice v2: a one-use join token (60 s) for a live call, as the signed-in person, in this chat."""
+    if not _voice_started:
+        raise HTTPException(503, "The live voice call is not running on this server.")
+    _own_chat(body.conversation_id)
+    return {"token": voice_call.mint_token(body.conversation_id, body.language)}
+
+
+@app.get("/api/voice/call/{call_id}")
+def voice_call_state(call_id: str) -> dict:
+    """Voice v2: the chat and job a live call works with, so the dashboard can show the job the voice started."""
+    state = voice_call.call_state(call_id[:80])
+    me_ = auth.current()
+    if not state or state["owner"] != (me_["id"] if me_ else voice_call.LOCAL_SUBJECT):
+        return {"conversation_id": None, "task_id": None}
+    return {"conversation_id": state["conv"], "task_id": state["task"]}
 
 
 @app.post("/api/voice/speak")

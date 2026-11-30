@@ -1,0 +1,436 @@
+"""Voice v2: a live voice call with the web agent, built on T2 Agentic Voice (the `t2-agentic-voice` package).
+
+The package runs the call: the browser talks to this server over WebRTC; it hears when the person has finished a
+turn (Silero VAD + Smart Turn), turns speech into text (Groq Whisper, or ElevenLabs Scribe when its key is set),
+lets the talker (Groq's chat model) answer in short spoken clauses with Groq's Orpheus voices (Saudi Arabic and
+English), and handles interruptions (speak over it, Stop, Esc). What it cannot know is our web agent, so the
+talker gets our agent as its tools:
+
+    task_status   what the agent is doing, what it waits for, its answer        (read)
+    start_task    start a web job in the browser                                 (write)
+    tell_agent    words for the running job: an answer to its question, a change (write)
+    pause_task / resume_task / stop_task                                         (write)
+    decline_step  say no to the step that waits for approval                     (write)
+    approve_step  an action: read back the real waiting step, and approve it only after the person's clear yes
+
+The tools act as the caller of the call (the join token's subject), with the same functions and owner checks the
+dashboard's buttons use. Payments and purchases are never approved by voice: the person taps Approve on screen.
+
+Settings: the package's own `T2V_*` variables (see its .env.example); this module fills in the ones it can from
+ours (the Groq key, the data folder, a join key made once in data/voice/), so nothing new is needed to try it.
+"""
+# No `from __future__ import annotations` here: the package reads the tools' annotations as real objects.
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+from contextlib import contextmanager
+from datetime import timedelta
+from pathlib import Path
+from typing import Annotated, Any
+
+from pydantic import BaseModel, Field
+
+from webagent import auth
+from webagent.config import DATA, settings
+from webagent.store import db
+
+log = logging.getLogger("webagent.voice_call")
+
+VAR_DIR = DATA / "voice"
+KEYS_FILE = VAR_DIR / "join_keys.json"
+LOCAL_SUBJECT = "local"          # the caller when accounts are off (one shared space)
+AGENT_NAME = "web-agent-voice"
+
+_calls: dict[str, dict] = {}     # call id -> {"owner": subject, "conv": conversation id, "task": task id}
+_calls_lock = threading.Lock()
+
+
+def wanted() -> bool:
+    """Voice v2 is on unless WA_VOICE_CALL=0, and only with a Groq key."""
+    return os.environ.get("WA_VOICE_CALL", "1") != "0" and bool(settings.groq_api_key)
+
+
+def available() -> bool:
+    if not wanted():
+        return False
+    try:
+        import t2_agentic_voice  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+# ---------------------------------------------------------------- who is calling, and which chat
+
+@contextmanager
+def _as_caller(subject: str):
+    """Run our task functions as the person on the call (the same owner checks as the dashboard)."""
+    user = None
+    if auth.enabled():
+        user = db.get_user(subject)
+        if not user:
+            from t2_agentic_voice import ToolError
+            raise ToolError("The caller's account was not found. Ask them to sign in again.")
+    token = auth._current.set(user)
+    try:
+        yield
+    finally:
+        auth._current.reset(token)
+
+
+def _call(ctx) -> dict:
+    """This call's memory: whose it is, its chat and the task the voice works with."""
+    with _calls_lock:
+        c = _calls.get(str(ctx.call_id))
+        if c is None:
+            conv = (ctx.caller.attributes or {}).get("conv") or None
+            c = _calls[str(ctx.call_id)] = {"owner": ctx.caller.subject, "conv": conv, "task": None}
+            if len(_calls) > 500:   # forget the oldest calls
+                for k in list(_calls)[:100]:
+                    _calls.pop(k, None)
+        return c
+
+
+def call_state(call_id: str) -> dict | None:
+    """For the dashboard: the chat and task a call is working with (None for a call it does not know)."""
+    with _calls_lock:
+        c = _calls.get(call_id)
+        return dict(c) if c else None
+
+
+def _current_task(ctx) -> dict | None:
+    """The task the voice talks about: the one it started in this call, else the newest one in the call's chat."""
+    c = _call(ctx)
+    t = db.get_task(c["task"]) if c["task"] else None
+    if t is None and c["conv"]:
+        rows = db.list_tasks(conversation_id=c["conv"], limit=1, user_id=auth.owner_filter())
+        t = rows[0] if rows else None
+    if t and not auth.can_see(t.get("user_id")):
+        return None
+    return t
+
+
+def _active(t: dict | None) -> bool:
+    return bool(t) and t["status"] not in db.FINAL
+
+
+def _with_heard(text: str, heard: str) -> str:
+    """The person's own words come first (the talk model's short version can drop details or flip them)."""
+    from webagent import voice
+    text, heard = (text or "").strip(), (heard or "").strip()
+    if heard and voice._norm(heard) and voice._norm(heard) != voice._norm(text):
+        return f"{heard[:600]}\n(The voice assistant understood: {text[:300]})"
+    return heard or text
+
+
+def _money(pending: dict | None) -> bool:
+    from webagent import voice
+    return bool(pending) and voice.voice_approval_problem("yes", pending) == "money"
+
+
+def _one_line(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _api():
+    from webagent.api import main   # late: main imports this module
+    return main
+
+
+def _http_detail(exc: Exception) -> str:
+    return str(getattr(exc, "detail", "") or exc)
+
+
+# ---------------------------------------------------------------- the tools
+
+def _tools():
+    from t2_agentic_voice import (Action, CallContext, Claims, ReadBack, Say, ToolError, action, tool)
+    from t2_agentic_voice import ActionContext, ActionRejected
+    from fastapi import HTTPException
+
+    @tool(description="What the web agent is doing now for the caller: the job, its status, its last steps, "
+                      "a question or approval it waits for, and its answer when it has finished. Call it before "
+                      "you talk about the job, and whenever the caller asks how it is going.",
+          progress="checking", timeout_s=8)
+    def task_status(ctx: CallContext) -> dict:
+        with _as_caller(ctx.caller.subject):
+            t = _current_task(ctx)
+            if not t:
+                return {"job": None, "note": "No job yet in this chat."}
+            steps = [s for s in db.get_steps(t["id"]) if s.get("why") or s.get("tool") == "person"][-4:]
+            pending = db.pending_interaction(t["id"]) if _active(t) else None
+            out: dict[str, Any] = {
+                "job": _one_line(t["request"], 300),
+                "status": t["status"] + (" (paused)" if t.get("pause_requested") else ""),
+                "last_steps": [_one_line(("the person said: " + (s.get("result") or "")) if s.get("tool") == "person"
+                                         else f"{s.get('tool')}: {s.get('why')}", 160) for s in steps],
+            }
+            if pending:
+                out["waiting_for"] = pending["kind"]          # "question" or "approval"
+                out["agent_asks"] = _one_line(pending.get("message"), 400)
+                if pending["kind"] == "approval" and _money(pending):
+                    out["approve_on_screen_only"] = True      # payments: the person taps Approve themselves
+            if t["status"] in db.FINAL:
+                out["answer"] = _one_line(t.get("answer") or t.get("error") or "", 900)
+            return out
+
+    @tool(description="Start a new job for the web agent, which works in a real browser (search, open a site, "
+                      "compare, read, fill a form). Give the caller's whole request, in their words and language. "
+                      "Only when no job is running in this chat; for words about the running job use tell_agent.",
+          progress="starting", timeout_s=10, on_interrupt="finish")
+    def start_task(ctx: CallContext,
+                   request: Annotated[str, Field(min_length=3, max_length=1500,
+                                                 description="The caller's request, complete, as they said it.")]) -> dict:
+        api = _api()
+        with _as_caller(ctx.caller.subject):
+            c = _call(ctx)
+            running = _current_task(ctx)
+            if _active(running):
+                raise ToolError("A job is still running: " + _one_line(running["request"], 160) +
+                                ". Ask the caller whether to stop it first, or give these words to it with tell_agent.")
+            try:
+                t = api.create_task(api.NewTask(request=_with_heard(request, ctx.heard)[:2000],
+                                                conversation_id=c["conv"]))
+            except HTTPException as exc:
+                raise ToolError("The job could not start: " + _http_detail(exc)) from exc
+            with _calls_lock:
+                c["task"], c["conv"] = t["id"], t["conversation_id"]
+            return {"started": True, "job": _one_line(t["request"], 200),
+                    "note": "The agent is working on it now; the caller can watch the browser on the screen."}
+
+    @tool(description="Give the running job the caller's words: the answer to the agent's question, or a change "
+                      "(\"go back\", \"pick the cheaper one\"). Not for approvals: use approve_step or decline_step.",
+          timeout_s=8, on_interrupt="finish")
+    def tell_agent(ctx: CallContext,
+                   message: Annotated[str, Field(min_length=1, max_length=1000,
+                                                 description="What to tell the agent, as the caller said it.")]) -> dict:
+        api = _api()
+        with _as_caller(ctx.caller.subject):
+            t = _current_task(ctx)
+            if not _active(t):
+                raise ToolError("No job is running. Start one with start_task if the caller wants a new job.")
+            pending = db.pending_interaction(t["id"])
+            if pending and pending["kind"] == "approval":
+                raise ToolError("The agent waits for an approval: use approve_step or decline_step.")
+            try:
+                r = api.say(t["id"], api.SayIn(text=_with_heard(message, ctx.heard)[:1000]))
+            except HTTPException as exc:
+                raise ToolError(_http_detail(exc)) from exc
+            return {"told": True, "as": r.get("as")}
+
+    def _control(ctx: CallContext, what: str) -> dict:
+        api = _api()
+        with _as_caller(ctx.caller.subject):
+            t = _current_task(ctx)
+            if not _active(t):
+                raise ToolError("No job is running.")
+            try:
+                {"pause": api.pause, "resume": api.resume, "cancel": api.cancel}[what](t["id"])
+            except HTTPException as exc:
+                raise ToolError(_http_detail(exc)) from exc
+            return {"done": what}
+
+    @tool(description="Pause the running job before its next step (the browser stays as it is).", timeout_s=8)
+    def pause_task(ctx: CallContext) -> dict:
+        return _control(ctx, "pause")
+
+    @tool(description="Let a paused job carry on.", timeout_s=8)
+    def resume_task(ctx: CallContext) -> dict:
+        return _control(ctx, "resume")
+
+    @tool(description="Stop the running job for good, when the caller wants it stopped or cancelled.", timeout_s=8,
+          on_interrupt="finish")
+    def stop_task(ctx: CallContext) -> dict:
+        return _control(ctx, "cancel")
+
+    @tool(description="Say no to the step the agent waits to have approved, with the caller's reason if they gave "
+                      "one. The agent then tries another way or stops.", timeout_s=8, on_interrupt="finish")
+    def decline_step(ctx: CallContext,
+                     reason: Annotated[str, Field(max_length=500, description="Why, in the caller's words, or empty.")] = ""
+                     ) -> dict:
+        api = _api()
+        with _as_caller(ctx.caller.subject):
+            t = _current_task(ctx)
+            pending = db.pending_interaction(t["id"]) if _active(t) else None
+            if not pending or pending["kind"] != "approval":
+                raise ToolError("Nothing waits for an approval.")
+            api.approve(t["id"], api.Approval(approved=False, note=(reason or ctx.heard or "Declined by voice.")[:500]))
+            return {"declined": True}
+
+    # ---- the one action: approve the waiting step, only after the read-back and the caller's clear yes
+
+    class ApprovalDraft(BaseModel):
+        """The step to approve. Our server puts in the real waiting step before it is read back."""
+        step: Annotated[str, Field(min_length=1, max_length=300,
+                                   description="The step the agent waits to have approved, in a few words.")]
+
+    class ApprovalDone(BaseModel):
+        approved: bool
+
+    def _waiting(ctx) -> tuple[dict, dict]:
+        t = _current_task(ctx)
+        pending = db.pending_interaction(t["id"]) if _active(t) else None
+        if not pending or pending["kind"] != "approval":
+            raise ToolError("Nothing waits for an approval right now.")
+        if _money(pending):
+            raise ToolError("This step pays or buys something, so the caller must approve it themselves on the "
+                            "screen (the Approve button). Tell them so; do not ask for a spoken yes.")
+        return t, pending
+
+    def _step_text(pending: dict) -> str:
+        what = (pending.get("action") or {}).get("what") or pending.get("message") or "the next step"
+        return _one_line(what, 200)
+
+    def check_step(ctx: CallContext, draft: ApprovalDraft) -> ApprovalDraft:
+        with _as_caller(ctx.caller.subject):
+            _, pending = _waiting(ctx)
+            return ApprovalDraft(step=_step_text(pending))   # read back what really waits, never the model's words
+
+    @action(
+        description="Approve the step the web agent waits to have approved (it asked before a step that changes "
+                    "something, like sending or saving). Call it when the caller wants that step done; the caller "
+                    "then hears the step read back and must say yes.",
+        read_back=ReadBack({
+            "en": ("The agent wants to do this: {step}.", "Shall I let it go ahead?"),
+            "ar": ("الوكيل يبي يسوي هذي الخطوة: {step}.", "أخليه يكمل؟"),
+        }),
+        done=Say(en="Done, the agent is carrying on.", ar="تم، والوكيل بيكمل شغله."),
+        failed=Say(en="That step was not approved, nothing has changed.", ar="ما تمت الموافقة، وما تغير شي."),
+        claims=Claims({"en": ["approved it", "I approved", "let it go ahead"],
+                       "ar": ["وافقت", "خليته يكمل", "اعتمدتها"]}),
+        validate=check_step,
+        timeout_s=10,
+        max_per_call=20,
+    )
+    def approve_step(ctx: ActionContext, draft: ApprovalDraft) -> ApprovalDone:
+        api = _api()
+        with _as_caller(ctx.caller.subject):
+            try:
+                t, pending = _waiting(ctx)
+            except ToolError as exc:
+                raise ActionRejected(str(exc)) from exc
+            if _step_text(pending) != draft.step:
+                raise ActionRejected("The waiting step changed after it was read back.")
+            words = _one_line(getattr(ctx.consent, "words", "") or "", 200)
+            try:
+                api.approve(t["id"], api.Approval(approved=True, note=("Approved by voice: " + words)[:500]))
+            except HTTPException as exc:
+                raise ActionRejected(_http_detail(exc)) from exc
+            return ApprovalDone(approved=True)
+
+    tools: list[Any] = [task_status, start_task, tell_agent, pause_task, resume_task, stop_task, decline_step,
+                        approve_step]
+    assert isinstance(approve_step, Action)
+    return tools
+
+
+INSTRUCTIONS = """\
+You are the voice of Web Agent: an AI agent that works for the caller in a real web browser (it searches, opens \
+sites, compares, reads pages, fills forms). You do not browse yourself: the agent does, and your tools reach it. \
+The caller can see the browser live on their screen.
+
+- A new job (anything to do or find on the web): call start_task with the caller's whole request, then say in \
+one short sentence that the agent has started. Do not ask for details the agent can find itself.
+- How it is going, or the result: call task_status, then tell it in one or two short sentences, the useful \
+facts only (names, prices, dates). Never make up a result: say only what task_status gave.
+- The agent asks a question (task_status shows waiting_for question): ask the caller, then pass their answer \
+with tell_agent. A change for the running job ("go back", "choose the cheaper one") also goes with tell_agent.
+- The agent waits for an approval: tell the caller what it wants to do and ask if it should go ahead. If they \
+want it, call approve_step (the step is read back and they confirm); if not, call decline_step. When \
+task_status shows approve_on_screen_only, it pays or buys something: tell them to tap Approve on the screen \
+themselves, and never call approve_step.
+- Pause, carry on, or stop the job with pause_task, resume_task or stop_task when the caller asks.
+- Signing in to a site: the caller does it themselves on the screen with the Take over button; never ask for a \
+password or a code.
+Keep every reply short and spoken: no lists, no links, no markdown.
+"""
+
+GREETING_EN = "Hi! What should I do on the web for you?"
+GREETING_AR = "هلا! وش تبيني أسوي لك على النت؟"
+
+
+def make_agent():
+    from t2_agentic_voice import Language, VoiceAgent
+    progress_en = {"checking": ["Let me check on the agent.", "One moment, checking."],
+                   "starting": "Starting that now."}
+    progress_ar = {"checking": ["خلني أشوف وش صار.", "لحظة، أشيك."],
+                   "starting": "أبدأ الحين."}
+    return VoiceAgent(
+        name=AGENT_NAME,
+        languages=[Language.english(greeting=GREETING_EN, progress=progress_en),
+                   Language.saudi_arabic(greeting=GREETING_AR, progress=progress_ar)],
+        instructions=INSTRUCTIONS,
+        tools=_tools(),
+        framing="general",
+        time_zone=timedelta(hours=3),
+    )
+
+
+# ---------------------------------------------------------------- settings, join tokens, runtime
+
+def _join_keys() -> None:
+    """A join key made once and kept in data/voice/ (never printed), unless T2V_JOIN__KEYS(_FILE) is set."""
+    if os.environ.get("T2V_JOIN__KEYS") or os.environ.get("T2V_JOIN__KEYS_FILE"):
+        return
+    VAR_DIR.mkdir(parents=True, exist_ok=True)
+    if not KEYS_FILE.exists():
+        KEYS_FILE.write_text(json.dumps({"k1": secrets.token_urlsafe(48)}), encoding="utf-8")
+        try:
+            os.chmod(KEYS_FILE, 0o600)
+        except OSError:
+            pass
+    os.environ["T2V_JOIN__KEYS_FILE"] = str(KEYS_FILE)
+    os.environ.setdefault("T2V_JOIN__CURRENT_KID", next(iter(json.loads(KEYS_FILE.read_text(encoding="utf-8")))))
+
+
+def make_settings():
+    """The package's settings: its own T2V_* variables first; the rest filled from ours."""
+    from t2_agentic_voice import VoiceSettings
+    _join_keys()
+    values: dict[str, Any] = {}
+    if not os.environ.get("T2V_ENV"):
+        values["env"] = "prod" if auth.enabled() else "dev"
+    if not (os.environ.get("T2V_GROQ__API_KEY") or os.environ.get("T2V_GROQ__API_KEY_FILE")):
+        values["groq"] = {"api_key": settings.groq_api_key}
+    # The package's defaults are ElevenLabs (Scribe to hear, v4 Turbo to speak), which need their own key; without
+    # it both run on Groq (Whisper and Orpheus), as voice v1 does.
+    eleven = bool(os.environ.get("T2V_ELEVENLABS__API_KEY") or os.environ.get("T2V_ELEVENLABS__API_KEY_FILE"))
+    if not eleven and not os.environ.get("T2V_STT__PROVIDER"):
+        values["stt"] = {"provider": "groq"}
+    if not eleven and not os.environ.get("T2V_TTS__PROVIDER"):
+        values["tts"] = {"provider": "groq"}
+    if not os.environ.get("T2V_STORAGE__VAR_DIR"):
+        values["storage"] = {"var_dir": str(VAR_DIR)}
+    return VoiceSettings.from_env(**values)
+
+
+_runtime = None
+_tokens = None
+
+
+def runtime():
+    """The one VoiceRuntime of this process (built on first use)."""
+    global _runtime, _tokens
+    if _runtime is None:
+        from t2_agentic_voice import VoiceRuntime
+        from t2_agentic_voice.identity import SignedJoinTokens
+        s = make_settings()
+        _tokens = SignedJoinTokens.from_settings(s.join)
+        _runtime = VoiceRuntime(make_agent(), settings=s, identity=_tokens)
+    return _runtime
+
+
+def mint_token(conversation_id: str | None, language: str | None = None) -> str:
+    """A join token for the signed-in person (or the shared local caller), carrying the chat the call starts in."""
+    from t2_agentic_voice import Caller, Consent
+    runtime()
+    user = auth.current()
+    subject = user["id"] if user else LOCAL_SUBJECT
+    attrs = {"conv": conversation_id} if conversation_id else {}
+    locale = {"ar": "ar-SA", "en": "en"}.get((language or "")[:2])
+    caller = Caller(subject=subject, display_name=(user or {}).get("name") or None, locale=locale, attributes=attrs)
+    return _tokens.mint(caller, consent=Consent(version=None, record_audio=False))

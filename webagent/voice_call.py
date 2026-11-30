@@ -403,6 +403,10 @@ def make_settings():
         values["stt"] = {"provider": "groq"}
     if not eleven and not os.environ.get("T2V_TTS__PROVIDER"):
         values["tts"] = {"provider": "groq"}
+    if not any(k.startswith("T2V_WARMUP__") for k in os.environ):
+        # Open the speech services' connections before the first turn: without it the first turn of a call after
+        # the server started could pass the 6 s limit on ElevenLabs Scribe ("a small glitch, say it again").
+        values["warmup"] = {"at_start": True, "at_join": True, "after_cancel": True}
     if not os.environ.get("T2V_STORAGE__VAR_DIR"):
         values["storage"] = {"var_dir": str(VAR_DIR)}
     return VoiceSettings.from_env(**values)

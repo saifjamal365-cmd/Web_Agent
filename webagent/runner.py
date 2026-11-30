@@ -10,7 +10,7 @@ from langgraph.types import Command
 
 from webagent import control, files, tracing
 from webagent.agent import safety
-from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer
+from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer, start_plan_early
 from webagent.browser.session import BrowserSession
 from webagent.config import settings
 from webagent.llm import LLM, GroqLLM, LLMError
@@ -236,6 +236,10 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
     if task.get("user_id"):  # the agent sees only its owner's files
         files.use_inbox(task_id, files.inbox(task["user_id"]))
     try:
+        start = None if resume else {"task_id": task_id, "task": task["request"],
+                                     "start_url": task.get("start_url") or "",
+                                     "history": earlier_turns(task["conversation_id"], task_id)}
+        early = start_plan_early(llm, start) if start else None   # the plan is made while the browser opens
         browser = (browser_factory or default_browser)(task_id)
 
         def on_step(step: dict) -> None:
@@ -250,7 +254,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                   is_cancelled=lambda: db.cancel_requested(task_id),
                   take_instructions=lambda: db.take_instructions(task_id),
                   has_news=lambda: db.pause_requested(task_id) or db.has_instructions(task_id),
-                  wait_if_paused=lambda: _wait_while_paused(task_id, browser, poll))
+                  wait_if_paused=lambda: _wait_while_paused(task_id, browser, poll), early_plan=early)
         if search_url:
             ctx.search_url = search_url
         CONTEXTS[task_id] = ctx
@@ -276,8 +280,10 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 if last["kind"] == "approval":
                     ctx.resume_key = (last["action"] or {}).get("key", "")
         else:
-            cmd = {"task_id": task_id, "task": task["request"], "start_url": task.get("start_url") or "",
-                   "history": earlier_turns(task["conversation_id"], task_id)}
+            if resume or (saved and saved.values):
+                ctx.early_plan = None   # no early plan for a task that goes on from an old checkpoint
+            cmd = start or {"task_id": task_id, "task": task["request"], "start_url": task.get("start_url") or "",
+                            "history": earlier_turns(task["conversation_id"], task_id)}
         result: dict = {}
         with tracing.task_trace(task_id, task["request"], source=task.get("source") or "user",
                                 conversation_id=task.get("conversation_id")) as trace:

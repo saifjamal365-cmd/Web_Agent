@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from concurrent.futures import Future
 from urllib.parse import unquote
 import re
 import time
@@ -98,6 +100,7 @@ class Ctx:
     env: T.Env = field(default_factory=T.Env)
     helper: bool = False                       # a helper agent started by delegate
     resume_key: str = ""                       # the action the person decided on while the task was parked
+    early_plan: Future | None = None           # the plan, made while the browser opened (start_plan_early)
 
     def __post_init__(self):
         if self.env.task_id == "local":
@@ -167,12 +170,16 @@ def _record(ctx: Ctx, state: AgentState, step: dict) -> dict:
 
 # ---------------------------------------------------------------- nodes
 
+def _lessons(task: str, start_url: str) -> tuple[list[str], list[str]]:
+    domains = _domains_in(task)
+    if start_url:
+        domains.insert(0, safety.domain_of(start_url))
+    return domains, [f"[{s['domain']}] {s['text']}" for s in memory.recall(task, domains)]
+
+
 def recall(state: AgentState, config) -> dict:
     ctx = _ctx(config)
-    domains = _domains_in(state["task"])
-    if state.get("start_url"):
-        domains.insert(0, safety.domain_of(state["start_url"]))
-    lessons = [f"[{s['domain']}] {s['text']}" for s in memory.recall(state["task"], domains)]
+    domains, lessons = _lessons(state["task"], state.get("start_url") or "")
     out: dict[str, Any] = {"lessons": lessons, "domains": domains, "started": time.time(), "status": "running",
                            # a follow-up ("is there text in it?") gets the tools the earlier questions needed
                            "tool_groups": sorted(set(state.get("tool_groups") or []) | T.task_groups(" ".join(
@@ -195,8 +202,7 @@ def recall(state: AgentState, config) -> dict:
     return out
 
 
-def plan(state: AgentState, config) -> dict:
-    ctx = _ctx(config)
+def _plan_prompt(state: dict) -> str:
     user = f"TASK: {state['task']}\n{_today_line()}\n"
     if state.get("history"):
         user += "EARLIER IN THIS CHAT:\n" + "\n".join(f"- Q: {h['request']}\n  A: {h['answer']}" for h in state["history"]) + "\n"
@@ -204,7 +210,63 @@ def plan(state: AgentState, config) -> dict:
         user += "LESSONS:\n" + "\n".join(f"- {l}" for l in state["lessons"]) + "\n"
     if state.get("start_url"):
         user += f"The browser is already at {state['start_url']}\n"
-    data = _chat_json(ctx, prompts.PLAN, user, max_tokens=1500)
+    return user
+
+
+def start_plan_early(llm: LLM, start: dict) -> Future:
+    """Make the plan in a side thread while the browser opens (about 5 s), so the first step and the voice's plan
+    line come sooner. Only the model call runs there: the browser stays in its own thread (Playwright needs that).
+    The result is (prompt, reply or None); the plan node uses it only when its own prompt is the same."""
+    fut: Future = Future()
+
+    def work() -> None:
+        tracing.quiet()
+        prompt, reply = "", None
+        try:
+            _, lessons = _lessons(start["task"], start.get("start_url") or "")
+            prompt = _plan_prompt({**start, "lessons": lessons})
+            reply = llm.chat([{"role": "system", "content": prompts.PLAN}, {"role": "user", "content": prompt}],
+                             json_mode=True, max_tokens=1500, temperature=0.2)
+        except Exception as exc:  # the plan node then makes the plan itself
+            log.warning("Early plan failed: %s", exc)
+        fut.set_result((prompt, reply))
+
+    threading.Thread(target=work, name="early-plan", daemon=True).start()
+    return fut
+
+
+def _early_plan(ctx: Ctx, user: str) -> dict | None:
+    early, ctx.early_plan = ctx.early_plan, None
+    if early is None:
+        return None
+    try:
+        prompt, reply = early.result(timeout=90)
+    except Exception:
+        return None
+    if reply is None or prompt != user:
+        return None
+    ctx.on_tokens(reply.tokens)
+    model = getattr(ctx.llm, "model", "") or settings.model
+    short = model.split("/")[-1]
+    with tracing.span(f"LLM {short} <- {tracing.who() or 'plan'}", "CHAT_MODEL",
+                      inputs={"messages": tracing.messages_view([{"role": "system", "content": prompts.PLAN},
+                                                                 {"role": "user", "content": user}]),
+                              "model": model, "json_mode": True, "max_tokens": 1500},
+                      attrs={"llm.model": model, "from": "plan", "to": short,
+                             "early": "made while the browser opened"}) as h:
+        h.out({"choices": [{"index": 0, "finish_reason": "length" if reply.cut else "stop",
+                            "message": {"role": "assistant", "content": reply.text}}],
+               "usage": {"total_tokens": reply.tokens}})
+        h.attrs(tokens=reply.tokens, says=reply.text[:200].replace("\n", " "), cut=reply.cut)
+    return parse_json(reply.text)
+
+
+def plan(state: AgentState, config) -> dict:
+    ctx = _ctx(config)
+    user = _plan_prompt(state)
+    data = _early_plan(ctx, user)
+    if data is None:
+        data = _chat_json(ctx, prompts.PLAN, user, max_tokens=1500)
     steps = [str(s)[:200] for s in (data.get("plan") or []) if str(s).strip()][:6] or [
         "Find the right website", "Find the information or do the action", "Check it and answer"]
     ctx.on_plan(steps)

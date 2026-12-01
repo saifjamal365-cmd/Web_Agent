@@ -451,6 +451,17 @@ def load_sessions(folder: Path | None, only: str | None = None) -> dict | None:
 
 GREW_MARK = "More content loaded"
 SITE_BLOCKED = "blocked the browser"   # in step results: the agent must not open that site again in the task
+# Live 1 Dec: weather.com showed this browser 11 empty "Advertisement" boxes and no weather at all (normal weather
+# pages: no such boxes and 450+ words). The agent went back to it 4 times and ran out of steps.
+HOLLOW = (f"WARNING: this page shows this browser only empty ad spaces and no real content: the site {SITE_BLOCKED} "
+          "(it keeps its data from automated browsers). Do not open this site again in this task: get the same "
+          "information from another website.")
+
+
+def _hollow(text: str) -> bool:
+    ads = len(re.findall(r"\badvertisement\b", text or "", re.I))
+    words = len(re.findall(r"\w+", re.sub(r"\badvertisement\b", " ", text or "", flags=re.I)))
+    return ads >= 5 and words < 200
 BLOCK_HINT = ("Do not try to solve or get around it, and do not open this site again in this task: get the same "
               "information from another website, and say in your answer that this site blocked the browser.")
 # The server dropped the connection before any page (25 Nov: noon.com, ERR_HTTP2_PROTOCOL_ERROR in Chromium and no
@@ -829,7 +840,7 @@ class BrowserSession:
             notes.append(f"A new tab opened and is now active ({len(self.pages)} tabs).")
             self.settle()
         if self.url != before_url:
-            notes.append(f"Now at {self.url}")
+            notes.append(f"Now at {self.url}" + (f" {HOLLOW}" if self._is_hollow() else ""))
         elif before_lines is not None:
             # Same page: show the text that appeared (confirmations, errors, opened menus).
             old = set(before_lines)
@@ -957,8 +968,16 @@ class BrowserSession:
             if sub.get("text"):
                 raw["text"] = (raw.get("text") or "") + f" [frame \"{title}\": {sub['text'][:300]}]"
 
+    def _is_hollow(self) -> bool:
+        try:
+            return _hollow(self.page.evaluate(READ_JS) or "")
+        except Exception:
+            return False
+
     def read_text(self, part: int = 1, size: int = 6000) -> str:
         text = self.page.evaluate(READ_JS) or ""
+        if _hollow(text):
+            return f"Page text ({self.url}): {HOLLOW}"
         parts = max(1, (len(text) + size - 1) // size)
         part = max(1, min(part, parts))
         chunk = text[(part - 1) * size: part * size]
@@ -1270,6 +1289,8 @@ class BrowserSession:
             bot_check = False
         if bot_check:
             return f"Opened {self.url} WARNING: this page is a bot check or a block page: the site {SITE_BLOCKED}. {BLOCK_HINT}"
+        if self._is_hollow():
+            return f"Opened {self.url} {HOLLOW}"
         empty = self._no_results_line()
         if empty:
             return (f'Opened {self.url} The page says: "{empty}". If your search words were right, that is the '

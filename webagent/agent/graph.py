@@ -27,7 +27,7 @@ from webagent import files as F
 from webagent import tracing
 from webagent.agent import memory, prompts, safety
 from webagent.agent import tools as T
-from webagent.browser.session import GREW_MARK, SITE_BLOCKED, BrowserError, BrowserSession, Snapshot, _domain_match
+from webagent.browser.session import GREW_MARK, HOLLOW, SITE_BLOCKED, BrowserError, BrowserSession, Snapshot, _domain_match
 from webagent.config import settings
 from webagent.llm import LLM, LLMError, parse_json, recover_tool_call
 
@@ -101,6 +101,7 @@ class Ctx:
     helper: bool = False                       # a helper agent started by delegate
     resume_key: str = ""                       # the action the person decided on while the task was parked
     early_plan: Future | None = None           # the plan, made while the browser opened (start_plan_early)
+    seen: dict = field(default_factory=dict)   # url -> the page text the model was shown (for a last answer)
 
     def __post_init__(self):
         if self.env.task_id == "local":
@@ -523,6 +524,9 @@ def _decide(state: AgentState, config) -> dict:
     if ctx.is_cancelled():
         return {"status": "cancelled", "answer": "Cancelled by the person.", "pending": None}
     if state.get("step_count", 0) >= ctx.max_steps:
+        last = None if state.get("salvaged") else _salvage(ctx, state)
+        if last:
+            return {**last, "pending": None}
         return {"status": "failed", "pending": None,
                 "answer": (f"توقفت بعد {ctx.max_steps} خطوة دون إنهاء المهمة. " if _arabic(state) else
                            f"Stopped after {ctx.max_steps} steps without finishing. ") + _notes_summary(state)}
@@ -542,6 +546,11 @@ def _decide(state: AgentState, config) -> dict:
         snap = browser.snapshot()
         ctx.snap = snap
         snap_text = snap.text
+        if browser.url and browser.url != "about:blank":
+            ctx.seen.pop(browser.url, None)
+            ctx.seen[browser.url] = snap_text[:3000]
+            while len(ctx.seen) > 8:
+                ctx.seen.pop(next(iter(ctx.seen)))
     except BrowserError as exc:
         ctx.snap = None
         snap_text = f"(Could not read the page: {exc})"
@@ -1614,6 +1623,8 @@ def _stuck(state: AgentState) -> bool:
 def after_decide(state: AgentState) -> str:
     if state.get("status") in ("failed", "cancelled"):
         return "learn"
+    if state.get("salvaged") and state.get("answer") and state.get("status") == "running" and not state.get("pending"):
+        return "check"   # out of steps, answered from what was seen
     if not state.get("pending"):
         return "decide" if state.get("step_count", 0) < settings.max_steps + 2 else "learn"
     return "gate"
@@ -1643,18 +1654,39 @@ def _give_up_text(state: AgentState) -> str:
     return (GIVE_UP_AR if _arabic(state) else GIVE_UP) + _notes_summary(state)
 
 
-def give_up(state: AgentState, config) -> dict:
-    """Out of ideas. If the notes already answer the task, write the answer from them (the checker still decides)."""
+HOLLOW_MARK = HOLLOW[:60]
+
+
+def _salvage(ctx: Ctx, state: AgentState) -> dict | None:
+    """A last answer before failing: from the notes, else from the text of the pages the model was shown
+    (live 1 Dec: wttr.in showed "Sunny +27 °C" for Riyadh, the agent did not note it, and the task failed).
+    The checker still decides."""
     notes = state.get("notes") or []
     if notes:
-        ctx = _ctx(config)
         notes_text = "\n".join(f"- {n['fact']} (source: {n['source']})" for n in notes)
         data = _chat_json(ctx, prompts.SALVAGE, f"TASK: {state['task']}\n\nNOTES:\n{notes_text}", max_tokens=1500)
         answer = str(data.get("answer") or "").strip()
         if answer:
             return {"answer": answer, "salvaged": True, "status": "running",
                     "sources": list(dict.fromkeys(n["source"] for n in notes if n.get("source")))[:5]}
-    return {"status": "failed", "answer": _give_up_text(state)}
+    pages = [(u, t) for u, t in list(ctx.seen.items())[-6:] if HOLLOW_MARK not in t]
+    if not pages:
+        return None
+    text = "\n\n".join(f"URL: {u}\n{t}" for u, t in pages)
+    data = _chat_json(ctx, prompts.SALVAGE_PAGES,
+                      f"TASK: {_task_with_changes(state)}\n{_today_line()}\n\nTEXT:\n{text}", max_tokens=1500)
+    answer, source = str(data.get("answer") or "").strip(), str(data.get("source") or "").strip()
+    if not answer or source not in ctx.seen:
+        return None
+    evidence = str(data.get("evidence") or "").strip()[:300] or answer[:300]
+    # The page's own words go into the notes, so the checker sees where the answer came from.
+    return {"answer": answer, "salvaged": True, "status": "running", "sources": [source],
+            "notes": notes + [{"fact": evidence, "source": source}]}
+
+
+def give_up(state: AgentState, config) -> dict:
+    """Out of ideas. If the notes or the pages seen already answer the task, answer from them."""
+    return _salvage(_ctx(config), state) or {"status": "failed", "answer": _give_up_text(state)}
 
 
 def after_give_up(state: AgentState) -> str:
@@ -1734,7 +1766,7 @@ def build_graph(checkpointer=None):
     g.add_edge(START, "recall")
     g.add_edge("recall", "plan")
     g.add_edge("plan", "decide")
-    g.add_conditional_edges("decide", tracing.route("decide", after_decide), ["gate", "decide", "learn"])
+    g.add_conditional_edges("decide", tracing.route("decide", after_decide), ["gate", "decide", "learn", "check"])
     g.add_edge("gate", "execute")
     g.add_conditional_edges("execute", tracing.route("execute", after_execute),
                             ["check", "reflect", "decide", "learn", "give_up", "stop_rejected"])

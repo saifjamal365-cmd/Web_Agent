@@ -251,6 +251,13 @@ If the notes fully answer the TASK, write the final answer for the person using 
 If the notes do not answer the task, return an empty answer.
 Return JSON: {"answer": "the answer, or empty"}"""
 
+SALVAGE_PAGES = """A web agent stopped before it called finish. Below is TEXT it saw on real web pages (each with its URL).
+If this text clearly answers the TASK, write the final answer for the person using ONLY facts from it (short, clear,
+with numbers, names, units and times exactly as shown), in the language of the TASK. Do not guess or add anything.
+"evidence": the exact words from the page that hold the answer (copied, max 300 characters).
+If the text does not answer the task, return an empty answer.
+Return JSON: {"answer": "the answer, or empty", "source": "the URL it came from", "evidence": "..."}"""
+
 LEARN = """A browser agent just finished a task. Write up to 3 short lessons that will help next time on the same
 websites: where things are, what worked, what did not (for example "The search box is at the top; results
 show the price under the title" or "Prices are only visible after choosing a size").

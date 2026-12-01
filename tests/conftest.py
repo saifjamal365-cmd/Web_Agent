@@ -61,10 +61,11 @@ def ref_for(page: str, name: str, role: str | None = None) -> str:
 class FakeLLM:
     """Scripted model. `script` is a list of (tool_name, args or callable(page_text) -> args)."""
 
-    def __init__(self, script, check_ok=True, salvage=""):
+    def __init__(self, script, check_ok=True, salvage="", page_salvage=""):
         self.script = list(script)
         self.check_ok = check_ok
         self.salvage = salvage  # the answer written from the notes when the agent gives up
+        self.page_salvage = page_salvage  # ... and from the pages it saw (the first page shown is the source)
         self.calls = []
 
     def chat(self, messages, *, tools=None, tool_choice=None, json_mode=False, model=None, max_tokens=1500,
@@ -79,6 +80,10 @@ class FakeLLM:
                 return Reply(text='{"ok": %s, "problem": "missing price"}' % ("true" if self.check_ok else "false"), tokens=5)
             if "got stuck before it called finish" in system:
                 return Reply(text=json.dumps({"answer": self.salvage}), tokens=5)
+            if "stopped before it called finish" in system:
+                url = next((l[5:].strip() for l in user.splitlines() if l.startswith("URL: ")), "")
+                return Reply(text=json.dumps({"answer": self.page_salvage, "source": url,
+                                              "evidence": "Silent Mouse 15.50 JOD"}), tokens=5)
             if "lessons" in system:
                 return Reply(text='{"lessons": [{"domain": "127.0.0.1", "lesson": "Search box is at the top of the home page."}]}', tokens=5)
             return Reply(text='{"problem": "stuck", "plan": ["Try another way"]}', tokens=5)

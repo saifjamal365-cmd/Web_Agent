@@ -24,6 +24,16 @@ def test_snapshot_lists_elements_with_refs(browser, site_url):
     assert "Page text (start):" in snap.text and "Free delivery" in snap.text
 
 
+def test_a_page_of_empty_ad_spaces_counts_as_blocked(browser, site_url):
+    # Live 1 Dec: weather.com showed the agent's browser only "Advertisement" boxes, and the agent came back 4 times.
+    from webagent.browser.session import HOLLOW, SITE_BLOCKED, _hollow
+    assert HOLLOW in browser.goto(site_url + "/ads-only.html") and SITE_BLOCKED in HOLLOW
+    assert HOLLOW in browser.read_text()
+    assert HOLLOW not in browser.goto(site_url + "/index.html")      # a normal page
+    assert not _hollow("Advertisement " * 6 + "word " * 300)          # a long article with ads is fine
+    assert not _hollow("Sign in to your account. Email. Password.")   # a short page with no ads is fine
+
+
 def test_type_and_submit_search(browser, site_url):
     browser.goto(site_url + "/index.html")
     snap = browser.snapshot()

@@ -185,6 +185,48 @@ def test_stuck_answer_from_notes_must_pass_the_check(site_url):
     assert out["status"] == "failed" and out["answer"].startswith("The agent got stuck")
 
 
+def test_stuck_agent_answers_from_a_page_it_saw(site_url):
+    # Live 1 Dec: wttr.in showed the weather, the agent noted nothing, got stuck, and the task failed.
+    page = site_url + "/product-mouse.html"
+    llm = FakeLLM([("go_to", {"url": page})] + [("click", {"ref": "e999"})] * 40,
+                  page_salvage="The Silent Mouse costs 15.50 JOD.")
+    t = db.create_task("Price of the mouse?", None, None)
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert out["status"] == "done" and out["answer"] == "The Silent Mouse costs 15.50 JOD."
+    assert out["sources"] == [page]
+    shown = next(c["user"] for c in llm.calls if c["json"] and "URL: " + page in c["user"])
+    assert "Silent Mouse" in shown                    # the page text the model was shown
+
+
+def test_out_of_steps_answers_from_a_page_it_saw():
+    from webagent.agent import graph
+    page = "https://wttr.in/Riyadh"
+    llm = FakeLLM([], page_salvage="Riyadh: sunny, +27 C.")
+    ctx = graph.Ctx(task_id="t-steps", browser=None, llm=llm, max_steps=6,
+                    seen={page: "Weather report: Riyadh  Sunny +27(28) C  19 km/h"})
+    graph.CONTEXTS["t-steps"] = ctx
+    try:
+        state = {"task": "Weather in Riyadh now?", "step_count": 6, "notes": [], "steps": [], "status": "running"}
+        out = graph._decide(state, {"configurable": {"thread_id": "t-steps"}})
+        assert out["salvaged"] and out["answer"] == "Riyadh: sunny, +27 C." and out["sources"] == [page]
+        assert out["notes"][-1]["source"] == page                     # the page's words, for the checker
+        assert graph.after_decide({**state, **out}) == "check"
+        out = graph._decide({**state, **out, "answer": ""}, {"configurable": {"thread_id": "t-steps"}})
+        assert out["status"] == "failed"                               # only one last try
+        ctx.seen = {page: "x " + graph.HOLLOW}                         # an empty ad page is never used
+        assert graph._salvage(ctx, state) is None
+    finally:
+        graph.CONTEXTS.pop("t-steps", None)
+
+
+def test_answer_from_pages_must_pass_the_check(site_url):
+    llm = FakeLLM([("go_to", {"url": site_url + "/product-mouse.html"})] + [("click", {"ref": "e999"})] * 40,
+                  check_ok=False, page_salvage="It costs 99 JOD.")
+    t = db.create_task("Price of the mouse?", None, None)
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert out["status"] == "failed" and out["answer"].startswith("The agent got stuck")
+
+
 def test_watch_runs_never_wait_for_a_person(site_url):
     # Scheduled runs have nobody at the screen: risky actions are refused at once, questions get an automatic reply.
     llm = FakeLLM([

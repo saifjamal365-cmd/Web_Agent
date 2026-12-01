@@ -1068,6 +1068,9 @@ function showAuth(mode) {
   $("#a-pass").autocomplete = up ? "new-password" : "current-password"; $("#a-pass").minLength = up ? 8 : 1;
   $("#a-pass").placeholder = up ? "At least 8 characters" : "";
   $("#a-go").textContent = up ? "Create account" : "Sign in";
+  const who = (typeof authInfo === "object" && authInfo && authInfo.who_may_sign_up) || "";
+  $("#a-email").placeholder = who ? `you${who.split(" or ")[0]}` : "";
+  $("#a-fine").textContent = (who ? `For ${who} emails only. ` : "") + "This is your Web Agent account, not your Google account. The agent never sees this password.";
   $("#a-err").textContent = "";
   setTimeout(() => $("#a-email").focus(), 0);
 }

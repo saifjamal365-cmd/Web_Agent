@@ -35,6 +35,11 @@ def _env(name: str, default: str = "") -> str:
     return default if value in (None, "") else value
 
 
+def _csv(value: str) -> tuple:
+    """ "a.com, @B.com" -> ("a.com", "b.com"): a comma list, lower case, a leading "@" dropped."""
+    return tuple(x.strip().lower().lstrip("@") for x in value.split(",") if x.strip().strip("@"))
+
+
 # Saved with [Environment]::SetEnvironmentVariable(..., "User") by the login scripts.
 _WINDOWS_USER_VARS = {"GROQ_API_KEY"}
 
@@ -99,9 +104,20 @@ class Settings:
     # Off by default on a PC (one person); docker-compose.yml turns it on for the server.
     accounts: bool = field(default_factory=lambda: _env("WA_ACCOUNTS", "0") == "1")
     session_days: int = field(default_factory=lambda: int(_env("WA_SESSION_DAYS", "30")))
+    # Who may have an account (accounts on): emails at these domains (comma list, a subdomain counts too; "*" =
+    # anyone), plus single addresses in WA_SIGNUP_EMAILS. Kept in the server's .env: the repository is public.
+    signup_domains: tuple = field(default_factory=lambda: _csv(_env("WA_SIGNUP_DOMAINS", "t2.sa")))
+    signup_emails: tuple = field(default_factory=lambda: _csv(_env("WA_SIGNUP_EMAILS", "")))
     agent_edge_port: int = field(default_factory=lambda: int(_env("WA_AGENT_EDGE_PORT", "9333")))
     agent_edge_profile: Path = field(default_factory=lambda: Path(_env(
         "WA_AGENT_EDGE_PROFILE", str(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WebAgent" / "edge-profile"))))
+
+    def __post_init__(self) -> None:
+        # The agent's Edge is ONE profile: with accounts every person's job would run signed in as whoever signed
+        # in to Google there. Accounts use each person's own saved logins (take over) instead.
+        object.__setattr__(self, "shared_edge_off", self.accounts and self.agent_edge)   # (a frozen dataclass)
+        if self.shared_edge_off:
+            object.__setattr__(self, "agent_edge", False)
 
     @property
     def is_postgres(self) -> bool:
@@ -120,6 +136,8 @@ class Settings:
                        f"{self.browser_channel} ({'headless' if self.headless else 'window'})",
             "agent_edge": self.agent_edge,
             "accounts": self.accounts,
+            **({"agent_edge_off": "accounts are on: each person uses their own saved logins, not the shared Edge "
+                                  "window"} if self.shared_edge_off else {}),
             # A visible login window can open on this computer (a PC); on a server people sign in by taking over.
             "login_window": sys.platform == "win32" or bool(os.environ.get("DISPLAY")),
             "max_steps": self.max_steps,

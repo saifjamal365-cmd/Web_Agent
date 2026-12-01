@@ -297,7 +297,7 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 | GET | `/api/chats/{id}/export` | The chat as a Markdown file |
 | POST / DELETE | `/api/tasks/{id}/takeover` | Take over the task's browser (the agent stops) / give it back (your sign-in is saved; a waiting login gets "done") |
 | POST | `/api/tasks/{id}/input` | `{events: [{type: click\|scroll\|key\|text, ...}]}` while you are in control. Never stored or logged |
-| GET | `/api/auth/me` | `{accounts, user}` |
+| GET | `/api/auth/me` | `{accounts, user, who_may_sign_up}` |
 | POST | `/api/auth/signup`, `/api/auth/login`, `/api/auth/logout` | Accounts (when `WA_ACCOUNTS=1`): `{email, password, name?}`; sets an http-only cookie |
 | GET | `/api/skills` | What the agent has learned per website |
 | POST | `/api/watches` | `{request, every_minutes (5..10080), conversation_id?}`: repeat a task |
@@ -320,7 +320,11 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 With `WA_ACCOUNTS=1` (on in `docker-compose.yml`, off on a PC) everyone signs up and signs in. Each account sees
 only its own chats, tasks, watches, files and saved logins; another account's task answers 404. Passwords are
 kept as salted PBKDF2 hashes and the sign-in cookie (http-only, 30 days, `WA_SESSION_DAYS`) is stored only as
-a SHA-256. Eight wrong passwords in 15 minutes lock that email for 15 minutes. Anyone can create an account.
+a SHA-256. Eight wrong passwords in 15 minutes lock that email for 15 minutes.
+Only emails at `WA_SIGNUP_DOMAINS` (default `t2.sa`, subdomains too) and the single addresses in
+`WA_SIGNUP_EMAILS` can have an account; if the rule gets stricter, an account outside it can no longer sign in
+and its open sessions stop. The email is not verified yet (no email is sent). With accounts on, the shared
+agent's Edge window is turned off, so one person's Google sign-in is never used for another person's job.
 
 **Take over** lets a person use the task's browser themselves, mostly to sign in to a website on a server that
 has no screen. The agent stops (before its next step, or while it waits for them); the live view takes their

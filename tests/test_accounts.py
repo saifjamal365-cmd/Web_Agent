@@ -76,21 +76,20 @@ def test_sign_up_sign_in_and_sign_out(accounts):
     assert r.status_code == 200 and c.get("/api/tasks").status_code == 200
 
 
-def rule(monkeypatch, domains, emails=()):
+def rule(monkeypatch, domains):
     """Who may have an account, for this test (the settings are frozen: auth gets a changed copy)."""
     import dataclasses
-    monkeypatch.setattr(auth, "settings", dataclasses.replace(auth.settings, signup_domains=domains, signup_emails=emails))
+    monkeypatch.setattr(auth, "settings", dataclasses.replace(auth.settings, signup_domains=domains))
 
 
 def test_only_allowed_emails_get_an_account(accounts, monkeypatch):
-    rule(monkeypatch, ("t2.sa",), ("one.person@gmail.com",))
+    rule(monkeypatch, ("t2.sa",))
     c = accounts()
-    me = c.get("/api/auth/me").json()
-    assert me["who_may_sign_up"] == "@t2.sa" and "gmail" not in str(me)   # the single exception is never shown
-    for bad in (f"x{time.time_ns()}@gmail.com", f"x{time.time_ns()}@t2.sa.evil.com", f"x{time.time_ns()}@not-t2.sa"):
+    assert c.get("/api/auth/me").json()["who_may_sign_up"] == "@t2.sa"
+    for bad in (f"x{time.time_ns()}@gmail.com", "One.Person@Gmail.com", f"x{time.time_ns()}@t2.sa.evil.com", f"x{time.time_ns()}@not-t2.sa"):
         r = c.post("/api/auth/signup", json={"email": bad, "password": "long enough 1"})
         assert r.status_code == 403 and r.json()["detail"] == "Web Agent accounts are only for @t2.sa emails.", bad
-    for good in (_email("staff"), f"dev{time.time_ns()}@ds.t2.sa", "One.Person@Gmail.com"):
+    for good in (_email("staff"), f"dev{time.time_ns()}@ds.t2.sa", f"Caps{time.time_ns()}@T2.SA"):
         r = accounts().post("/api/auth/signup", json={"email": good, "password": "long enough 1"})
         assert r.status_code == 201, (good, r.text)
     # The rule becomes stricter later: that person can no longer sign in, and their open session stops working.
@@ -108,8 +107,10 @@ def test_email_rule_details(monkeypatch):
     from webagent import auth
     from webagent.config import _csv
     assert _csv(" @T2.sa , ds.t2.sa,, ") == ("t2.sa", "ds.t2.sa")
-    rule(monkeypatch, ("*",))
-    assert auth.email_allowed("anyone@anywhere.org") and auth.who_may_sign_up() == ""
+    rule(monkeypatch, ("t2.sa",))
+    assert not auth.email_allowed("anyone@anywhere.org") and not auth.email_allowed("x@t2.sa.evil.com")
+    rule(monkeypatch, ("*",))   # "*" is not "anyone": there are no exceptions
+    assert not auth.email_allowed("anyone@anywhere.org")
     assert not auth.email_allowed("no-at-sign") and not auth.email_allowed("x@")
 
 

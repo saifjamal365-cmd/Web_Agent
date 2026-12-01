@@ -321,6 +321,40 @@ def test_take_over_while_paused_tells_the_agent_to_look_again():
     assert db.get_task(t["id"])["current_url"] == b.url
 
 
+def test_take_over_for_a_login_opens_the_sign_in_page_first():
+    """The agent asks for the Gmail login before it opens any page: the browser is blank, so the person had
+    nothing to click (production, 1 Dec). Take over now opens the site's sign-in page first."""
+    from webagent import runner
+
+    class Blank(_FakeBrowser):
+        url = "about:blank"
+        opened = []
+
+        def goto(self, url):
+            self.opened.append(url)
+            self.url = "https://accounts.google.com/v3/signin/identifier"
+            return "ok"
+
+    t = db.create_task("Open my Gmail inbox", None, None)
+    db.update_task(t["id"], status="waiting_user", takeover="requested")
+    db.open_interaction(t["id"], "question", "The task needs your login for gmail.com.",
+                        {"tool": "login", "site": "gmail.com", "url": "https://gmail.com"})
+    b = Blank()
+    take = runner.Takeover(t["id"], b)
+    assert take.tick() is True
+    assert b.opened == ["https://gmail.com"] and take.login_site == "gmail.com"
+    assert db.get_task(t["id"])["current_url"].startswith("https://accounts.google.com/")
+    take.tick()
+    assert b.opened == ["https://gmail.com"]                 # only once, not on every tick
+    # Already on the site: nothing is opened.
+    t2 = db.create_task("Buy it", None, None)
+    db.update_task(t2["id"], status="waiting_user", takeover="requested")
+    db.open_interaction(t2["id"], "question", "Log in to shop.example.", {"tool": "login", "site": "shop.example"})
+    b2 = _FakeBrowser()
+    b2.goto = lambda url: (_ for _ in ()).throw(AssertionError("should not open"))
+    assert runner.Takeover(t2["id"], b2).tick() is True
+
+
 def test_logins_and_inbox_follow_the_task_owner(site_url):
     """A task of account U uses U's saved logins and U's inbox, never the shared ones."""
     uid = "owner-test"

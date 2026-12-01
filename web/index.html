@@ -331,6 +331,8 @@
   </form>
 </div>
 <script>
+// "/web-agent" -> "/web-agent/", so the relative "api/..." addresses below stay under that path.
+if (!location.pathname.endsWith("/") && !/\.[a-z0-9]+$/i.test(location.pathname)) location.replace(location.pathname + "/" + location.search + location.hash);
 const $ = s => document.querySelector(s);
 const EXAMPLES = ["What is the latest Python version on python.org and when was it released?",
   "Find the price of 'A Light in the Attic' on books.toscrape.com",
@@ -343,10 +345,11 @@ const saveConv = () => { try { conv ? localStorage.setItem(convKey(), conv) : lo
 let conv = loadConv();
 let selected = null, tasks = [], lastShot = 0, detail = null;
 
+// Addresses are relative ("api/...", not "api/..."): the page also works under a path such as /web-agent/.
 async function api(path, opts = {}) {
   opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
   const r = await fetch(path, opts);
-  if (r.status === 401 && !path.startsWith("/api/auth")) { showAuth(); throw new Error("Please sign in."); }
+  if (r.status === 401 && !path.startsWith("api/auth")) { showAuth(); throw new Error("Please sign in."); }
   if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = j.detail ? (typeof j.detail === "string" ? j.detail : j.detail.map(d => d.msg).join("; ")) : m; } catch {} throw new Error(m); }
   return r.status === 204 ? null : r.json();
 }
@@ -356,7 +359,7 @@ const LABEL = {queued: "Queued", running: "Working", paused: "Paused", waiting_a
 const badge = st => `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
 
 async function health() {
-  try { const h = await api("/api/health"); const el = $("#health"); agentEdge = !!h.agent_edge; serverInfo = h;
+  try { const h = await api("api/health"); const el = $("#health"); agentEdge = !!h.agent_edge; serverInfo = h;
     el.textContent = h.ok ? `ready · ${h.model}` : `problem: db ${h.database}, queue ${h.queue}, key ${h.groq_key}`;
     el.className = "health " + (h.ok ? "ok" : "bad"); } catch (e) { $("#health").textContent = "server not reachable"; $("#health").className = "health bad"; }
 }
@@ -430,7 +433,7 @@ function renderDetail(d) {
     card.innerHTML = `<h3>The agent asks you</h3><div>${linkify(p.message)}</div>${site ? `<div class="row">${agentEdge ? "" : `<button class="btn" id="tologin">Take over to sign in to ${esc(site)}</button>`}${window_ ? `<button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button>` : ""}</div><div id="loginstate" class="loginstate"></div>` : ""}<div class="row"><input id="replytext" placeholder="Your answer"><button class="btn" id="replybtn">Reply</button></div>`;
     if (site && !agentEdge) $("#tologin").onclick = () => takeOver(d.id);
     if (window_) $("#loginbtn").onclick = async () => {
-      try { await api("/api/logins", {method: "POST", body: JSON.stringify({url: (p.action || {}).url || site})});
+      try { await api("api/logins", {method: "POST", body: JSON.stringify({url: (p.action || {}).url || site})});
         const el = $("#loginstate"); el.className = "loginstate wait";
         el.textContent = "Opening a separate browser window (the same browser the agent uses, with an empty profile, so your own passwords are not used)…";
         setTimeout(() => updateLoginState(p), 1500);
@@ -449,7 +452,7 @@ async function updateLoginState(p) {
   const el = $("#loginstate"), site = ((p || {}).action || {}).site || "";
   if (!el || !site) return;
   try {
-    const [st, logins] = await Promise.all([api(`/api/logins/${encodeURIComponent(site)}/status`), api("/api/logins")]);
+    const [st, logins] = await Promise.all([api(`api/logins/${encodeURIComponent(site)}/status`), api("api/logins")]);
     const saved = logins.find(l => siteMatch(site, l.site));
     let cls = "loginstate", text = `No login saved for ${site} yet. Press "Take over", sign in yourself in the live browser, then press "Done". If the site refuses, reply "skip".`;
     if (st.state === "agent_edge") { cls = "loginstate wait"; text = st.message; }
@@ -477,7 +480,7 @@ function renderNeeds() {
   l.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { l.hidden = true; openTask(b.dataset.conv, b.dataset.open); });
   l.querySelectorAll("[data-stop]").forEach(b => b.onclick = async () => {
     b.disabled = true;
-    try { await api(`/api/tasks/${b.dataset.stop}/cancel`, {method: "POST"}); } catch (e) { alert(e.message); }
+    try { await api(`api/tasks/${b.dataset.stop}/cancel`, {method: "POST"}); } catch (e) { alert(e.message); }
     l.dataset.sig = ""; refresh();
   });
 }
@@ -493,11 +496,11 @@ function openTask(c, id) {
 async function renderDownloads(d) {
   const box = $("#downloads");
   try {
-    const fs = (await api(`/api/files?task_id=${encodeURIComponent(d.id)}`)).filter(f => f.where === "downloads");
+    const fs = (await api(`api/files?task_id=${encodeURIComponent(d.id)}`)).filter(f => f.where === "downloads");
     box.innerHTML = fs.length ? `<h3>FILES DOWNLOADED</h3><div class="dl">${fs.map(f => `<a href="#" data-n="${esc(f.name)}">${esc(f.name)}</a>`).join("")}</div>` : "";
     box.querySelectorAll("a").forEach(a => a.onclick = async e => {
       e.preventDefault();
-      const r = await fetch(`/api/files/downloads/${encodeURIComponent(a.dataset.n)}?task_id=${encodeURIComponent(d.id)}`);
+      const r = await fetch(`api/files/downloads/${encodeURIComponent(a.dataset.n)}?task_id=${encodeURIComponent(d.id)}`);
       if (!r.ok) return alert("Could not get the file.");
       const url = URL.createObjectURL(await r.blob()); const t = document.createElement("a");
       t.href = url; t.download = a.dataset.n; t.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -507,10 +510,10 @@ async function renderDownloads(d) {
 
 async function refreshFiles() {
   try {
-    const fs = (await api("/api/files")).filter(f => f.where === "inbox");
+    const fs = (await api("api/files")).filter(f => f.where === "inbox");
     $("#files").innerHTML = fs.map(f => `<span class="f">📎 ${esc(f.name)}<button data-n="${esc(f.name)}" title="Remove">×</button></span>`).join("");
     $("#files").querySelectorAll("button").forEach(b => b.onclick = async () => {
-      try { await api(`/api/files/inbox/${encodeURIComponent(b.dataset.n)}`, {method: "DELETE"}); } catch (e) { alert(e.message); }
+      try { await api(`api/files/inbox/${encodeURIComponent(b.dataset.n)}`, {method: "DELETE"}); } catch (e) { alert(e.message); }
       refreshFiles();
     });
   } catch {}
@@ -519,7 +522,7 @@ $("#attach").onclick = () => $("#filepick").click();
 $("#filepick").onchange = async () => {
   const f = $("#filepick").files[0]; if (!f) return;
   try {
-    const r = await fetch(`/api/files?name=${encodeURIComponent(f.name)}`, {method: "POST", body: f,
+    const r = await fetch(`api/files?name=${encodeURIComponent(f.name)}`, {method: "POST", body: f,
       headers: {"Content-Type": "application/octet-stream"}});
     if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail; } catch {} throw new Error(m); }
   } catch (e) { alert("Could not add the file: " + e.message); }
@@ -527,12 +530,12 @@ $("#filepick").onchange = async () => {
 };
 
 async function decide(id, ok) {
-  try { await api(`/api/tasks/${id}/approve`, {method: "POST", body: JSON.stringify({approved: ok, note: ($("#note") || {}).value || null})}); } catch (e) { alert(e.message); }
+  try { await api(`api/tasks/${id}/approve`, {method: "POST", body: JSON.stringify({approved: ok, note: ($("#note") || {}).value || null})}); } catch (e) { alert(e.message); }
   refresh();
 }
 async function sendReply(id) {
   const text = ($("#replytext") || {}).value || ""; if (!text.trim()) return;
-  try { await api(`/api/tasks/${id}/reply`, {method: "POST", body: JSON.stringify({text})}); } catch (e) { alert(e.message); }
+  try { await api(`api/tasks/${id}/reply`, {method: "POST", body: JSON.stringify({text})}); } catch (e) { alert(e.message); }
   refresh();
 }
 
@@ -555,7 +558,7 @@ function renderNow(d, active) {
 
 async function say(text) {
   text = (text || "").trim(); if (!text || !selected) return;
-  try { await api(`/api/tasks/${selected}/say`, {method: "POST", body: JSON.stringify({text})}); $("#saytext").value = ""; }
+  try { await api(`api/tasks/${selected}/say`, {method: "POST", body: JSON.stringify({text})}); $("#saytext").value = ""; }
   catch (e) { alert(e.message); }
   refresh();
 }
@@ -563,8 +566,8 @@ const QUICK = ["Go back to the previous tab", "Show me the cheapest one", "ار�
 $("#sayquick").innerHTML = QUICK.map(q => `<button type="button" class="chip" dir="auto">${esc(q)}</button>`).join("");
 $("#sayquick").querySelectorAll(".chip").forEach(b => b.onclick = () => say(b.textContent));
 $("#say").onsubmit = e => { e.preventDefault(); say($("#saytext").value); };
-$("#pause").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/pause`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
-$("#resume").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/resume`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
+$("#pause").onclick = async () => { if (selected) { await api(`api/tasks/${selected}/pause`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
+$("#resume").onclick = async () => { if (selected) { await api(`api/tasks/${selected}/resume`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
 
 function updateShot(d) {
   if (!d) return;
@@ -574,13 +577,13 @@ function updateShot(d) {
   const img = $("#shot");
   const probe = new Image();
   probe.onload = () => { img.src = probe.src; img.hidden = false; $("#ph").hidden = true; };
-  probe.src = `/api/tasks/${d.id}/screen?t=${Date.now()}`;
+  probe.src = `api/tasks/${d.id}/screen?t=${Date.now()}`;
   $("#url").hidden = !d.current_url; $("#url").textContent = d.current_url || "";
 }
 
 async function refresh() {
   try {
-    waitingAll = (await api("/api/tasks?limit=50")).filter(t => t.status === "waiting_user" || t.status === "waiting_approval");
+    waitingAll = (await api("api/tasks?limit=50")).filter(t => t.status === "waiting_user" || t.status === "waiting_approval");
     const nb = $("#needs");
     if (waitingAll.length) {
       nb.hidden = false;
@@ -589,10 +592,10 @@ async function refresh() {
       nb.onclick = () => waitingAll.length > 1 ? toggleNeeds() : openTask(waitingAll[0].conversation_id, waitingAll[0].id);
       if (!$("#needslist").hidden) renderNeeds();
     } else { nb.hidden = true; $("#needslist").hidden = true; }
-    tasks = conv ? await api(`/api/tasks?conversation_id=${encodeURIComponent(conv)}&limit=50`) : [];
+    tasks = conv ? await api(`api/tasks?conversation_id=${encodeURIComponent(conv)}&limit=50`) : [];
     if (!selected && tasks.length) selected = tasks[0].id;
     renderChat(); renderChats();
-    if (selected) { detail = await api(`/api/tasks/${selected}`); renderDetail(detail); updateShot(detail); voiceWatch(detail); }
+    if (selected) { detail = await api(`api/tasks/${selected}`); renderDetail(detail); updateShot(detail); voiceWatch(detail); }
     renderTakeover(selected ? detail : null);
   } catch (e) { console.warn(e); }
 }
@@ -604,11 +607,11 @@ $("#ask").onsubmit = async e => {
   $("#send").disabled = true;
   try {
     if (every > 0) {
-      const w = await api("/api/watches", {method: "POST", body: JSON.stringify({request, every_minutes: every, conversation_id: conv || null})});
+      const w = await api("api/watches", {method: "POST", body: JSON.stringify({request, every_minutes: every, conversation_id: conv || null})});
       conv = w.conversation_id; if (w.started_task) selected = w.started_task;
       $("#every").value = "0";
     } else {
-      const t = await api("/api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
+      const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
       conv = t.conversation_id; selected = t.id;
     }
     saveConv();
@@ -620,7 +623,7 @@ $("#ask").onsubmit = async e => {
 const EVERY = m => m % 1440 === 0 ? (m === 1440 ? "daily" : `every ${m / 1440} days`) : m % 60 === 0 ? (m === 60 ? "hourly" : `every ${m / 60} h`) : `every ${m} min`;
 async function refreshWatches() {
   try {
-    const ws = await api("/api/watches");
+    const ws = await api("api/watches");
     const box = $("#watches");
     box.hidden = !ws.length;
     box.innerHTML = `<h4>WATCHES (repeat and tell me when it changes)</h4>` + ws.map(w => `
@@ -630,12 +633,12 @@ async function refreshWatches() {
         ${w.last_task_id ? `<button data-open="${w.last_task_id}" data-conv="${w.conversation_id}">last result</button>` : ""}
         <button data-stop="${w.id}" title="Stop this watch">stop</button>
       </div>`).join("");
-    box.querySelectorAll("[data-stop]").forEach(b => b.onclick = async () => { await api(`/api/watches/${b.dataset.stop}`, {method: "DELETE"}); refreshWatches(); });
+    box.querySelectorAll("[data-stop]").forEach(b => b.onclick = async () => { await api(`api/watches/${b.dataset.stop}`, {method: "DELETE"}); refreshWatches(); });
     box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openTask(b.dataset.conv, b.dataset.open));
   } catch (e) { console.warn(e); }
 }
 $("#q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#ask").requestSubmit(); } };
-$("#cancel").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/cancel`, {method: "POST"}); refresh(); } };
+$("#cancel").onclick = async () => { if (selected) { await api(`api/tasks/${selected}/cancel`, {method: "POST"}); refresh(); } };
 // Empty the right side (no task selected).
 function clearDetail() {
   selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = ""; MSG.edit = MSG.confirm = null;
@@ -676,7 +679,7 @@ $("#chatsearch").oninput = e => { clearTimeout(searchTimer); searchTimer = setTi
 
 async function refreshChats() {
   if ($("#chats").hidden || !signedIn()) return;
-  try { CH.list = await api(`/api/chats?q=${encodeURIComponent(CH.q)}`); renderChats(); } catch (e) { console.warn(e); }
+  try { CH.list = await api(`api/chats?q=${encodeURIComponent(CH.q)}`); renderChats(); } catch (e) { console.warn(e); }
 }
 function renderChats() {
   const box = $("#chatlist");
@@ -705,7 +708,7 @@ function renderChats() {
     input.focus(); input.select();
     const save = async () => { if (CH.renaming !== input.closest(".citem").dataset.id) return;
       const id = CH.renaming; CH.renaming = null;
-      try { await api(`/api/chats/${id}`, {method: "PATCH", body: JSON.stringify({title: input.value})}); } catch (e) { alert(e.message); }
+      try { await api(`api/chats/${id}`, {method: "PATCH", body: JSON.stringify({title: input.value})}); } catch (e) { alert(e.message); }
       CH.sig = ""; refreshChats(); };
     input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } if (e.key === "Escape") { CH.renaming = null; CH.sig = ""; renderChats(); } };
     input.onblur = save;
@@ -720,13 +723,13 @@ $("#chatlist").addEventListener("click", async e => {
     CH.menu = null; const act = b.dataset.act;
     if (act === "rename") { CH.renaming = id; renderChats(); return; }
     if (act === "delete") { CH.confirm = id; renderChats(); return; }
-    if (act === "export") { const a = document.createElement("a"); a.href = `/api/chats/${id}/export`; a.download = ""; document.body.appendChild(a); a.click(); a.remove(); renderChats(); return; }
-    if (act === "pin") { try { await api(`/api/chats/${id}`, {method: "PATCH", body: JSON.stringify({pinned: !c.pinned})}); } catch (err) { alert(err.message); } refreshChats(); return; }
+    if (act === "export") { const a = document.createElement("a"); a.href = `api/chats/${id}/export`; a.download = ""; document.body.appendChild(a); a.click(); a.remove(); renderChats(); return; }
+    if (act === "pin") { try { await api(`api/chats/${id}`, {method: "PATCH", body: JSON.stringify({pinned: !c.pinned})}); } catch (err) { alert(err.message); } refreshChats(); return; }
   }
   if (b && "nodel" in b.dataset) { CH.confirm = null; renderChats(); return; }
   if (b && b.dataset.delchat) {
     b.disabled = true;
-    try { await api(`/api/chats/${id}`, {method: "DELETE"}); CH.confirm = null; if (id === conv) openChat("", true); }
+    try { await api(`api/chats/${id}`, {method: "DELETE"}); CH.confirm = null; if (id === conv) openChat("", true); }
     catch (err) { CH.confirm = null; alert(err.message); }
     CH.sig = ""; refreshChats(); return;
   }
@@ -749,7 +752,7 @@ $("#chat").addEventListener("click", async e => {
   if (ds.editsave) { await saveEdit(ds.editsave, b); return; }
   if (ds.retry) {
     b.disabled = true;
-    try { const t = await api(`/api/tasks/${ds.retry}/retry`, {method: "POST"}); selected = t.id; lastShot = 0; chatSig = ""; }
+    try { const t = await api(`api/tasks/${ds.retry}/retry`, {method: "POST"}); selected = t.id; lastShot = 0; chatSig = ""; }
     catch (err) { alert(err.message); }
     refresh(); refreshChats(); return;
   }
@@ -757,7 +760,7 @@ $("#chat").addEventListener("click", async e => {
   if ("delno" in ds) { MSG.confirm = null; renderChat(); return; }
   if (ds.delyes) {
     b.disabled = true;
-    try { await api(`/api/tasks/${ds.delyes}`, {method: "DELETE"}); if (selected === ds.delyes) clearDetail(); }
+    try { await api(`api/tasks/${ds.delyes}`, {method: "DELETE"}); if (selected === ds.delyes) clearDetail(); }
     catch (err) { alert(err.message); }
     MSG.confirm = null; chatSig = ""; refresh(); refreshChats(); return;
   }
@@ -777,7 +780,7 @@ async function saveEdit(id, btn) {
   const text = ($("#edittext") || {}).value || "";
   if (text.trim().length < 3) { $("#edittext").focus(); return; }
   if (btn) btn.disabled = true;
-  try { const t = await api(`/api/tasks/${id}/edit`, {method: "POST", body: JSON.stringify({request: text.trim()})});
+  try { const t = await api(`api/tasks/${id}/edit`, {method: "POST", body: JSON.stringify({request: text.trim()})});
     MSG.edit = null; selected = t.id; lastShot = 0; chatSig = ""; $("#askcard").dataset.key = ""; }
   catch (err) { alert(err.message); if (btn) btn.disabled = false; return; }
   refresh(); refreshChats();
@@ -887,7 +890,7 @@ const b64blob = b64 => new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0)
 async function sayLine(text) {   // a fixed short line (paused, cancelled)
   if (!V.on || !V.narrate || !text) return;
   try {
-    const r = await fetch("/api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    const r = await fetch("api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
     if (r.status === 200) play(await r.blob(), text, false);
   } catch {}
 }
@@ -899,7 +902,7 @@ async function story(d, event) {
   if (V.storyBusy) { if (event) V.storyEvent = event; return; }
   V.storyBusy = true; V.lastStory = Date.now();
   try {
-    const r = await fetch("/api/voice/narrate", {method: "POST", headers: {"Content-Type": "application/json"},
+    const r = await fetch("api/voice/narrate", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({task_id: d.id, after_step: V.seen.told || 0, event: event || "", told: V.told.slice(-3)})});
     const j = await r.json();
     if (r.ok) {
@@ -944,7 +947,7 @@ async function voiceOn() {
   V.node.onaudioprocess = e => onFrame(e.inputBuffer.getChannelData(0));
   V.src.connect(V.node); V.node.connect(V.ctx.destination);
   V.on = true; V.baseTask = null; setupOutput(); setPaused(false);
-  fetch("/api/voice").catch(() => {});   // opens the server's connections to Groq before you speak
+  fetch("api/voice").catch(() => {});   // opens the server's connections to Groq before you speak
   $("#mic").classList.add("on"); $("#micl").textContent = "Voice on"; $("#voicebar").hidden = false; setVState("Listening…");
   if (detail) voiceWatch(detail);
 }
@@ -1013,7 +1016,7 @@ async function sendTurn(wav) {
   try {
     const said = encodeURIComponent(JSON.stringify(V.said.filter(x => Date.now() - x.at < 60000).map(x => x.t)));
     const before = V.hold && Date.now() - V.hold.at < 12000 ? V.hold.t : "";   // the start of a sentence, held
-    const r = await fetch(`/api/voice/turn?${q}`, {method: "POST", body: wav,
+    const r = await fetch(`api/voice/turn?${q}`, {method: "POST", body: wav,
       headers: {"Content-Type": "audio/wav", "X-Agent-Said": said, "X-Said-Before": encodeURIComponent(before),
                 "X-Confirming": encodeURIComponent(V.confirming && Date.now() - V.confirming.at < 30000 ? V.confirming.t : "")}});
     const d = await r.json();
@@ -1049,7 +1052,7 @@ $("#vmute").onclick = () => { V.narrate = !V.narrate; $("#vmute").textContent = 
 let authMode = "in", authInfo = {};
 async function checkAuth() {
   try {
-    authInfo = await (await fetch("/api/auth/me")).json();
+    authInfo = await (await fetch("api/auth/me")).json();
     me = authInfo.user || null;
     if (authInfo.accounts && !me) { showAuth(); return false; }
   } catch { return true; }   // server not reachable: the health pill says so
@@ -1082,7 +1085,7 @@ $("#authform").onsubmit = async e => {
   if (up) body.name = $("#a-name").value.trim();
   $("#a-go").disabled = true; $("#a-err").textContent = "";
   try {
-    const r = await fetch(up ? "/api/auth/signup" : "/api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const r = await fetch(up ? "api/auth/signup" : "api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail || []).map(d => d.msg.replace(/^Value error, /, "")).join(" ") || r.statusText);
     $("#a-pass").value = "";
@@ -1094,7 +1097,7 @@ $("#authform").onsubmit = async e => {
 };
 $("#logout").onclick = async () => {
   if (V.on) voiceOff();
-  try { await fetch("/api/auth/logout", {method: "POST"}); } catch {}
+  try { await fetch("api/auth/logout", {method: "POST"}); } catch {}
   me = null; conv = ""; selected = null; detail = null; tasks = []; chatSig = "";
   $("#chat").innerHTML = ""; $("#chat").dataset.html = ""; $("#who").hidden = $("#logout").hidden = true; renderTakeover(null);
   showAuth("in");
@@ -1140,12 +1143,12 @@ function renderTakeover(d) {
   $("#totype").hidden = st !== "active";
 }
 async function takeOver(id) {
-  try { await api(`/api/tasks/${id}/takeover`, {method: "POST"}); } catch (e) { alert(e.message); }
+  try { await api(`api/tasks/${id}/takeover`, {method: "POST"}); } catch (e) { alert(e.message); }
   refresh();
 }
 async function giveBack(id) {
   await sendInput();
-  try { await api(`/api/tasks/${id}/takeover`, {method: "DELETE"}); } catch (e) { alert(e.message); }
+  try { await api(`api/tasks/${id}/takeover`, {method: "DELETE"}); } catch (e) { alert(e.message); }
   refresh();
 }
 $("#tobtn").onclick = () => { if (TO.task) (TO.state ? giveBack : takeOver)(TO.task); };
@@ -1153,7 +1156,7 @@ $("#tobtn").onclick = () => { if (TO.task) (TO.state ? giveBack : takeOver)(TO.t
 function shotNow(id) {
   const probe = new Image();
   probe.onload = () => { if (TO.task === id) { $("#shot").src = probe.src; $("#shot").hidden = false; $("#ph").hidden = true; } };
-  probe.src = `/api/tasks/${id}/screen?t=${Date.now()}`;
+  probe.src = `api/tasks/${id}/screen?t=${Date.now()}`;
 }
 // Where on the page you clicked: the picture is the page at 1 pixel = 1 CSS pixel, drawn to fit (object-fit: contain).
 function pagePoint(e) {
@@ -1174,7 +1177,7 @@ async function sendInput() {
   flushText();
   const events = TO.q.splice(0, 200), id = TO.task;
   if (!events.length || !id || TO.state !== "active") return;
-  try { await api(`/api/tasks/${id}/input`, {method: "POST", body: JSON.stringify({events})}); } catch {}
+  try { await api(`api/tasks/${id}/input`, {method: "POST", body: JSON.stringify({events})}); } catch {}
   setTimeout(() => shotNow(id), 120);
   if (TO.q.length) kick();
 }

@@ -91,6 +91,7 @@ class Takeover:
         if not self.used:   # the person just took over: which login are they doing (if the agent asked)?
             action = (db.pending_interaction(self.task_id) or {}).get("action") or {}
             self.login_site = action.get("site", "") if action.get("tool") == "login" else ""
+            self._open_sign_in(action)
         if state == "requested":
             db.update_task(self.task_id, takeover="active")
             log.info("Task %s: the person took over the browser", self.task_id)
@@ -103,6 +104,22 @@ class Takeover:
             self._shot = now
             self.browser.save_live()
         return True
+
+    def _open_sign_in(self, action: dict) -> None:
+        """The agent often asks for a login before it opens the site, so the browser is still blank and the person
+        has nothing to click (and no address bar). Open the site's sign-in page for them first."""
+        if not self.login_site:
+            return
+        here = safety.domain_of(self.browser.url or "")
+        if here and (here == self.login_site or here.endswith("." + self.login_site)):
+            return   # already on that site (its sign-in page, most likely)
+        target = action.get("url") or "https://" + self.login_site
+        try:
+            self.browser.goto(target)
+            db.update_task(self.task_id, current_url=self.browser.url or target)
+            log.info("Task %s: opened %s for the person to sign in", self.task_id, target)
+        except Exception as exc:   # they can still type an address in the box under the picture
+            log.warning("Task %s: could not open %s for the sign-in: %s", self.task_id, target, exc)
 
     def finish(self) -> None:
         if not self.used:

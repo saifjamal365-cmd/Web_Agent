@@ -98,6 +98,10 @@ WA_HEADLESS=1
 WA_DESKTOP=0
 WA_AGENT_EDGE=0
 WA_INLINE=0
+# accounts: only t2 emails, plus single addresses you list (comma list)
+WA_ACCOUNTS=1
+WA_SIGNUP_DOMAINS=t2.sa
+WA_SIGNUP_EMAILS=<extra allowed emails, optional>
 WA_BRAVE_SEARCH_KEY=<optional, recommended>
 # optional limits
 WA_MAX_STEPS=40
@@ -233,7 +237,7 @@ over on purpose.
 ## 12. Security checklist
 
 - [ ] `.env` exists only on the server, with `chmod 600`. It is not in git (`.gitignore` and `.dockerignore` already exclude it).
-- [ ] Accounts are on (`WA_ACCOUNTS=1`, the default in `docker-compose.yml`). Anyone can create an account, so set a spending limit on the Groq key (console.groq.com).
+- [ ] Accounts are on (`WA_ACCOUNTS=1`, the default in `docker-compose.yml`). Only `WA_SIGNUP_DOMAINS` emails (default `t2.sa`) and the `WA_SIGNUP_EMAILS` addresses can have an account. The email is not verified yet, so also set a spending limit on the Groq key (console.groq.com).
 - [ ] HTTPS is on (step 7): sign-in cookies are sent only over HTTPS there, and the microphone needs it.
 - [ ] Only ports 22, 80 and 443 are open (`sudo ufw status`). Ports 8020, 5000, 5432 and 6379 are not.
 - [ ] MLflow only through the SSH tunnel.

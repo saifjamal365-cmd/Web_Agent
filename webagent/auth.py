@@ -33,6 +33,25 @@ def enabled() -> bool:
     return settings.accounts
 
 
+def email_allowed(email: str | None) -> bool:
+    """May this email have an account? Its domain is in WA_SIGNUP_DOMAINS (or a subdomain of one), or the address
+    is in WA_SIGNUP_EMAILS. "*" in the domains lets anyone in."""
+    email = (email or "").strip().lower()
+    _, at, domain = email.rpartition("@")
+    if not at or not domain:
+        return False
+    if email in settings.signup_emails or "*" in settings.signup_domains:
+        return True
+    return any(domain == d or domain.endswith("." + d) for d in settings.signup_domains)
+
+
+def who_may_sign_up() -> str:
+    """For the sign-up page (the single allowed addresses are never shown)."""
+    if "*" in settings.signup_domains:
+        return ""
+    return " or ".join("@" + d for d in settings.signup_domains)
+
+
 # ---------------------------------------------------------------- passwords and tokens
 
 def hash_password(password: str) -> str:
@@ -142,6 +161,8 @@ class AuthMiddleware:
         token = _cookie(scope)
         if token:
             user = await to_thread.run_sync(user_for_token, token)
+            if user and not email_allowed(user.get("email")):   # the rule was made stricter after signing in
+                user = None
         path = scope.get("path") or ""
         if path.startswith("/api/") and not path.startswith(OPEN_PATHS) and user is None:
             body = b'{"detail":"Please sign in."}'

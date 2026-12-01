@@ -920,7 +920,11 @@ def _client(request: Request) -> str:
 
 @app.get("/api/auth/me")
 def auth_me() -> dict:
-    return {"accounts": auth.enabled(), "user": auth.current()}
+    out = {"accounts": auth.enabled(), "user": auth.current()}
+    return {**out, "who_may_sign_up": auth.who_may_sign_up()} if auth.enabled() else out
+
+
+NOT_ALLOWED = "Web Agent accounts are only for {who} emails."
 
 
 @app.post("/api/auth/signup", status_code=201)
@@ -930,6 +934,9 @@ def sign_up(body: SignUpIn, request: Request, response: FastResponse) -> dict:
     key = "signup:" + _client(request)
     if auth.too_many_fails(key):
         raise HTTPException(429, "Too many tries. Wait 15 minutes.")
+    if not auth.email_allowed(body.email):
+        auth.note_fail(key)
+        raise HTTPException(403, NOT_ALLOWED.format(who=auth.who_may_sign_up() or "allowed"))
     user = db.create_user(body.email, body.name, auth.hash_password(body.password))
     if not user:
         raise HTTPException(409, "An account with this email already exists. Sign in instead.")
@@ -951,6 +958,8 @@ def sign_in(body: SignInIn, request: Request, response: FastResponse) -> dict:
     if not (found and ok):
         auth.note_fail(key)
         raise HTTPException(401, "Wrong email or password.")
+    if not auth.email_allowed(email):   # an account made before the rule became stricter
+        raise HTTPException(403, NOT_ALLOWED.format(who=auth.who_may_sign_up() or "allowed"))
     auth.clear_fails(key)
     token, age = auth.start_session(found[0]["id"])
     _set_cookie(request, response, token, age)

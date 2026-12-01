@@ -5,11 +5,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
 WORKDIR /app
 
 COPY requirements.txt .
+# Separate steps, so a failed download does not redo the earlier ones (Docker keeps each finished step).
 # libatomic1: needed by the Node driver that ships inside the playwright package; git: installs the voice package
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 git && rm -rf /var/lib/apt/lists/* \
- && pip install -r requirements.txt \
- && playwright install --with-deps chromium \
- && useradd --create-home --uid 1000 agent \
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 git && rm -rf /var/lib/apt/lists/*
+RUN pip install -r requirements.txt
+# The browser download sometimes drops (1 Dec: "server closed connection"): try up to 3 times.
+RUN for i in 1 2 3; do playwright install --with-deps chromium && break; [ "$i" = 3 ] && exit 1; sleep 10; done
+RUN useradd --create-home --uid 1000 agent \
  && mkdir -p /app/data/live /app/data/files/inbox /app/data/files/downloads /app/data/sessions \
  && chown -R agent /app /ms-playwright
 

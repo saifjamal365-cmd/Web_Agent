@@ -195,6 +195,17 @@ Run a set: `.venv\Scripts\python scripts\eval.py --dataset web-agent-safety` (or
 Command line client: `.venv\Scripts\python scripts\ask.py "What is the latest Python version?"`
 (`--auto approve|reject` answers approvals by itself, `--reply "text"` answers a question).
 
+## Chats (history)
+
+Press **Chats** in the header (open by default on a wide screen, a drawer on a phone). Every conversation is
+listed, newest first, with how many messages it has and whether a job in it is working or needs you.
+- **Search** finds a word in chat names, requests and answers.
+- **⋯ menu**: Rename (an empty name goes back to the first message), Pin to top, Export (.md), Delete (the chat,
+  its messages, steps, watches, saved agent state and downloads; asks first, and refuses while a job runs).
+- **Under a finished message**: Edit (change the words: the agent does it again and the old answer goes away),
+  Retry (ask the same again; the old answer stays), Delete (the message and its answer), Copy answer.
+- Deleted messages are no longer used as earlier context for follow-up questions. Eval runs are not listed.
+
 ## Watches (repeat a task and tell me when it changes)
 
 In the dashboard, pick **Every hour / Every 6 hours / Every day** next to Send. The task runs now, then again on
@@ -277,6 +288,13 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 | POST | `/api/tasks/{id}/resume` | Continue after a pause (a new `say` also continues) |
 | POST | `/api/tasks/{id}/cancel` | Stop |
 | GET | `/api/tasks/{id}/screen` | Latest screenshot |
+| DELETE | `/api/tasks/{id}` | Delete one finished message (409 while it runs) |
+| POST | `/api/tasks/{id}/edit` | `{request}`: ask again with new words; the old message is removed |
+| POST | `/api/tasks/{id}/retry` | Ask the same again as a new message |
+| GET | `/api/chats?q=` | Chats: `{id, name, title, pinned, messages, running, waiting, watches, updated_at}`, pinned first |
+| PATCH | `/api/chats/{id}` | `{title?, pinned?}`: rename or pin |
+| DELETE | `/api/chats/{id}` | Delete a chat and everything in it (409 while a job runs) |
+| GET | `/api/chats/{id}/export` | The chat as a Markdown file |
 | POST / DELETE | `/api/tasks/{id}/takeover` | Take over the task's browser (the agent stops) / give it back (your sign-in is saved; a waiting login gets "done") |
 | POST | `/api/tasks/{id}/input` | `{events: [{type: click\|scroll\|key\|text, ...}]}` while you are in control. Never stored or logged |
 | GET | `/api/auth/me` | `{accounts, user}` |

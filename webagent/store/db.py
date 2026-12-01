@@ -146,6 +146,18 @@ class Watch(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class Chat(Base):
+    """A chat's own settings: a name the person gave it and whether it is pinned. Its messages are the tasks (and
+    watches) with this conversation id. A chat without a row here still exists; it is named after its first task."""
+    __tablename__ = "chats"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)   # = the conversation id
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    pinned: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class User(Base):
     """An account (accounts on). The password is kept only as a salted PBKDF2 hash (webagent/auth.py)."""
     __tablename__ = "users"
@@ -251,8 +263,29 @@ def create_task(request: str, conversation_id: str | None = None, start_url: str
                  sources=[], plan=[], watch_id=watch_id, source=source or ("watch" if watch_id else "user"),
                  user_id=user_id)
         s.add(t)
+        _touch(s, t.conversation_id, user_id)
         s.flush()
         return task_dict(t)
+
+
+def _touch(s: Session, conversation_id: str, user_id: str | None) -> None:
+    ch = s.get(Chat, conversation_id)
+    if ch:
+        ch.updated_at = now()
+    else:
+        s.add(Chat(id=conversation_id, user_id=user_id))
+
+
+def delete_task(task_id: str) -> bool:
+    """Remove one finished message (its steps, questions and instructions go with it)."""
+    with session() as s:
+        t = s.get(Task, task_id)
+        if not t:
+            return False
+        for model in (Step, Interaction, Instruction):   # also where the database does not cascade
+            s.execute(model.__table__.delete().where(model.task_id == task_id))
+        s.delete(t)
+        return True
 
 
 def get_task(task_id: str) -> dict | None:
@@ -525,6 +558,7 @@ def create_watch(request: str, every_minutes: int, conversation_id: str | None =
         w = Watch(request=request, every_minutes=every_minutes, conversation_id=conversation_id or uuid.uuid4().hex[:12],
                   next_run_at=now(), user_id=user_id)
         s.add(w)
+        _touch(s, w.conversation_id, user_id)
         s.flush()
         return watch_dict(w)
 
@@ -552,6 +586,98 @@ def stop_watch(watch_id: str) -> bool:
             return False
         w.active = False
         return True
+
+
+# ---------------------------------------------------------------- chats (a list of conversations)
+
+def _chat_title(text_: str) -> str:
+    text_ = (text_ or "").split("\n(A short follow-up")[0]   # notes the voice call adds to a request
+    said, sep, understood = text_.partition("\n(The voice assistant understood: ")
+    t = " ".join((understood.rstrip(")") if sep and understood.strip(" )") else said).split())
+    return t if len(t) <= 80 else t[:79].rstrip() + "…"
+
+
+def list_chats(user_id=ANYONE, q: str = "", limit: int = 200) -> list[dict]:
+    """Every chat with its name, when it was last used, how many messages it has and whether something in it is
+    still running or waits for the person. Pinned chats first, then the newest. `q` searches names, requests and
+    answers (any case)."""
+    with session() as s:
+        tq = select(Task.conversation_id, Task.request, Task.answer, Task.status, Task.created_at, Task.updated_at,
+                     Task.user_id).where(Task.source.is_(None) | (Task.source != "eval")).order_by(Task.created_at)
+        wq = select(Watch.conversation_id, Watch.request, Watch.active, Watch.created_at, Watch.user_id)
+        cq = select(Chat)
+        if user_id is not ANYONE:
+            tq, wq, cq = tq.where(Task.user_id == user_id), wq.where(Watch.user_id == user_id), cq.where(Chat.user_id == user_id)
+        chats: dict[str, dict] = {}
+
+        def row(cid, at):
+            return chats.setdefault(cid, {"id": cid, "title": None, "auto_title": "", "pinned": False, "messages": 0,
+                                          "running": 0, "waiting": 0, "watches": 0, "created_at": at, "updated_at": at,
+                                          "_text": []})
+
+        for cid, request, answer, status, created, updated, _ in s.execute(tq):
+            c = row(cid, created)
+            c["messages"] += 1
+            c["auto_title"] = c["auto_title"] or _chat_title(request)
+            c["running"] += status in ("queued", "running", "paused")
+            c["waiting"] += status in ("waiting_approval", "waiting_user")
+            c["updated_at"] = max(c["updated_at"], created)   # the last message, not the last status change
+            c["_text"] += [request or "", answer or ""]
+        for cid, request, active, created, _ in s.execute(wq):
+            c = row(cid, created)
+            c["watches"] += bool(active)
+            c["auto_title"] = c["auto_title"] or _chat_title(request)
+            c["_text"].append(request or "")
+        for ch in s.scalars(cq):
+            c = row(ch.id, ch.created_at)
+            c["title"], c["pinned"] = ch.title, bool(ch.pinned)   # renaming or pinning does not make a chat newer
+    needle = (q or "").strip().lower()
+    out = []
+    for c in chats.values():
+        if not c["messages"] and not c["watches"] and not c["title"]:
+            continue   # a name or pin left behind by a chat whose messages are gone
+        text_ = c.pop("_text")
+        if needle and needle not in " ".join([c["title"] or "", *text_]).lower():
+            continue
+        c["name"] = c["title"] or c["auto_title"] or "New chat"
+        out.append(c)
+    out.sort(key=lambda c: c["updated_at"], reverse=True)
+    out.sort(key=lambda c: not c["pinned"])   # stable: pinned first, each part newest first
+    for c in out:
+        c["created_at"], c["updated_at"] = c["created_at"].isoformat(), c["updated_at"].isoformat()
+    return out[:limit]
+
+
+def update_chat(conversation_id: str, user_id: str | None = None, **fields) -> dict:
+    """Rename (title; "" or None goes back to the first request) or pin/unpin a chat."""
+    with session() as s:
+        ch = s.get(Chat, conversation_id)
+        if not ch:
+            ch = Chat(id=conversation_id, user_id=user_id)
+            s.add(ch)
+        if "title" in fields:
+            ch.title = _chat_title(fields["title"] or "") or None
+        if "pinned" in fields:
+            ch.pinned = bool(fields["pinned"])
+        return {"id": ch.id, "title": ch.title, "pinned": bool(ch.pinned)}
+
+
+def chat_active_tasks(conversation_id: str) -> list[str]:
+    with session() as s:
+        return list(s.scalars(select(Task.id).where(Task.conversation_id == conversation_id, Task.status.in_(ACTIVE))))
+
+
+def delete_chat(conversation_id: str) -> list[str]:
+    """Remove a chat: its messages (tasks with their steps), its watches and its name. Returns the task ids."""
+    with session() as s:
+        ids = list(s.scalars(select(Task.id).where(Task.conversation_id == conversation_id)))
+        if ids:
+            for model in (Step, Interaction, Instruction):
+                s.execute(model.__table__.delete().where(model.task_id.in_(ids)))
+            s.execute(Task.__table__.delete().where(Task.id.in_(ids)))
+        s.execute(Watch.__table__.delete().where(Watch.conversation_id == conversation_id))
+        s.execute(Chat.__table__.delete().where(Chat.id == conversation_id))
+        return ids
 
 
 def claim_due_watches(limit: int = 10) -> list[dict]:

@@ -114,6 +114,30 @@ def test_email_rule_details(monkeypatch):
     assert not auth.email_allowed("no-at-sign") and not auth.email_allowed("x@")
 
 
+def test_email_only_test_mode(accounts, monkeypatch):
+    """WA_EMAIL_ONLY=1 (testing): an allowed email alone signs in; the first time makes the account."""
+    import dataclasses
+    rule(monkeypatch, ("t2.sa",))
+    c = accounts()
+    assert c.post("/api/auth/email", json={"email": _email("x")}).status_code == 404   # off by default
+    assert c.get("/api/auth/me").json()["email_only"] is False
+    monkeypatch.setattr(main, "settings", dataclasses.replace(main.settings, email_only=True))
+    assert c.get("/api/auth/me").json()["email_only"] is True
+    r = c.post("/api/auth/email", json={"email": f"x{time.time_ns()}@gmail.com"})
+    assert r.status_code == 403 and r.json()["detail"] == "Web Agent accounts are only for @t2.sa emails."
+    assert c.post("/api/auth/email", json={"email": "not an email"}).status_code == 422
+    email = _email("noor")
+    r = c.post("/api/auth/email", json={"email": email.upper()})
+    assert r.status_code == 200 and r.json()["user"]["email"] == email
+    first = r.json()["user"]["id"]
+    assert c.get("/api/chats").status_code == 200
+    c2 = accounts()                                      # again, from another browser: the same account
+    assert c2.post("/api/auth/email", json={"email": email}).json()["user"]["id"] == first
+    # Its random password is unknown, so with email-only off it can not sign in by password.
+    monkeypatch.setattr(main, "settings", dataclasses.replace(main.settings, email_only=False))
+    assert accounts().post("/api/auth/login", json={"email": email, "password": "x"}).status_code == 401
+
+
 def test_accounts_turn_off_the_shared_edge_window(monkeypatch):
     from webagent.config import Settings
     monkeypatch.setenv("WA_ACCOUNTS", "1")

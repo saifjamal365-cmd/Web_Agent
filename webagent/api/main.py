@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -835,7 +836,9 @@ def _client(request: Request) -> str:
 @app.get("/api/auth/me")
 def auth_me() -> dict:
     out = {"accounts": auth.enabled(), "user": auth.current()}
-    return {**out, "who_may_sign_up": auth.who_may_sign_up()} if auth.enabled() else out
+    if not auth.enabled():
+        return out
+    return {**out, "who_may_sign_up": auth.who_may_sign_up(), "email_only": settings.email_only}
 
 
 NOT_ALLOWED = "Web Agent accounts are only for {who} emails."
@@ -878,6 +881,33 @@ def sign_in(body: SignInIn, request: Request, response: FastResponse) -> dict:
     token, age = auth.start_session(found[0]["id"])
     _set_cookie(request, response, token, age)
     return {"user": found[0]}
+
+
+class EmailIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+
+
+@app.post("/api/auth/email")
+def sign_in_by_email(body: EmailIn, request: Request, response: FastResponse) -> dict:
+    """TESTING ONLY (WA_EMAIL_ONLY=1): sign in with an allowed email alone; the first time makes the account."""
+    if not (auth.enabled() and settings.email_only):
+        raise HTTPException(404, "Sign-in by email alone is off on this server.")
+    email = body.email.strip().lower()
+    key = "email:" + _client(request)
+    if auth.too_many_fails(key):
+        raise HTTPException(429, "Too many tries. Wait 15 minutes.")
+    if not EMAIL.fullmatch(email):
+        raise HTTPException(422, "Write a valid email address.")
+    if not auth.email_allowed(email):
+        auth.note_fail(key)
+        raise HTTPException(403, NOT_ALLOWED.format(who=auth.who_may_sign_up() or "allowed"))
+    found = db.user_login(email)
+    # A new account gets a random password nobody knows: with email-only off again, it signs in no other way.
+    user = found[0] if found else (db.create_user(email, "", auth.hash_password(secrets.token_urlsafe(24)))
+                                   or db.user_login(email)[0])
+    token, age = auth.start_session(user["id"])
+    _set_cookie(request, response, token, age)
+    return {"user": user}
 
 
 @app.post("/api/auth/logout")

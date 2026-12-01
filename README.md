@@ -322,7 +322,8 @@ only its own chats, tasks, watches, files and saved logins; another account's ta
 kept as salted PBKDF2 hashes and the sign-in cookie (http-only, 30 days, `WA_SESSION_DAYS`) is stored only as
 a SHA-256. Eight wrong passwords in 15 minutes lock that email for 15 minutes.
 Only emails at `WA_SIGNUP_DOMAINS` (default `t2.sa`, subdomains too) can have an account, with no
-exceptions; if the rule gets stricter, an account outside it can no longer sign in
+exceptions. For testing, `WA_EMAIL_ONLY=1` signs in with the email alone (no password; the first time makes
+the account). Nothing checks that the email is yours, so turn it off for real use. If the rule gets stricter, an account outside it can no longer sign in
 and its open sessions stop. The email is not verified yet (no email is sent). With accounts on, the shared
 agent's Edge window is turned off, so one person's Google sign-in is never used for another person's job.
 

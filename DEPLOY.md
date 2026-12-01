@@ -101,6 +101,8 @@ WA_INLINE=0
 # accounts: only t2 emails
 WA_ACCOUNTS=1
 WA_SIGNUP_DOMAINS=t2.sa
+# testing only: sign in with the email alone, no password (anyone can type a colleague's email)
+WA_EMAIL_ONLY=0
 WA_BRAVE_SEARCH_KEY=<optional, recommended>
 # optional limits
 WA_MAX_STEPS=40

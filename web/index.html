@@ -325,7 +325,7 @@
     <div class="authtabs"><button type="button" id="tab-in" class="on">Sign in</button><button type="button" id="tab-up">Create account</button></div>
     <label id="f-name" hidden>Your name<input id="a-name" autocomplete="name" maxlength="120"></label>
     <label>Email<input id="a-email" type="email" autocomplete="username" required maxlength="320"></label>
-    <label>Password<input id="a-pass" type="password" autocomplete="current-password" required minlength="1" maxlength="200"></label>
+    <label id="f-pass">Password<input id="a-pass" type="password" autocomplete="current-password" required minlength="1" maxlength="200"></label>
     <div class="err" id="a-err"></div>
     <button class="btn" id="a-go">Sign in</button>
     <div class="fine" id="a-fine">This is your Web Agent account, not your Google account. The agent never sees this password.</div>
@@ -1265,17 +1265,21 @@ async function checkAuth() {
 }
 function showAuth(mode) {
   if (mode) authMode = mode;
+  const only = !!(authInfo && authInfo.email_only);   // testing: the email alone, no password
+  if (only) authMode = "in";
   const up = authMode === "up";
   $("#authbox").hidden = false;
+  $(".authtabs").hidden = $("#f-pass").hidden = only; $("#a-pass").required = !only;
   $("#authtitle").textContent = up ? "Create your account" : "Sign in";
   $("#tab-in").classList.toggle("on", !up); $("#tab-up").classList.toggle("on", up);
   $("#f-name").hidden = !up;
   $("#a-pass").autocomplete = up ? "new-password" : "current-password"; $("#a-pass").minLength = up ? 8 : 1;
   $("#a-pass").placeholder = up ? "At least 8 characters" : "";
-  $("#a-go").textContent = up ? "Create account" : "Sign in";
+  $("#a-go").textContent = only ? "Continue" : up ? "Create account" : "Sign in";
   const who = (typeof authInfo === "object" && authInfo && authInfo.who_may_sign_up) || "";
   $("#a-email").placeholder = who ? `you${who.split(" or ")[0]}` : "";
-  $("#a-fine").textContent = (who ? `For ${who} emails only. ` : "") + "This is your Web Agent account, not your Google account. The agent never sees this password.";
+  $("#a-fine").textContent = (who ? `For ${who} emails only. ` : "") + (only ? "Test mode: no password. The first time makes your account." :
+    "This is your Web Agent account, not your Google account. The agent never sees this password.");
   $("#a-err").textContent = "";
   setTimeout(() => $("#a-email").focus(), 0);
 }
@@ -1283,11 +1287,12 @@ $("#tab-in").onclick = () => showAuth("in");
 $("#tab-up").onclick = () => showAuth("up");
 $("#authform").onsubmit = async e => {
   e.preventDefault();
-  const up = authMode === "up", body = {email: $("#a-email").value.trim(), password: $("#a-pass").value};
+  const only = !!(authInfo && authInfo.email_only), up = !only && authMode === "up";
+  const body = only ? {email: $("#a-email").value.trim()} : {email: $("#a-email").value.trim(), password: $("#a-pass").value};
   if (up) body.name = $("#a-name").value.trim();
   $("#a-go").disabled = true; $("#a-err").textContent = "";
   try {
-    const r = await fetch(up ? "api/auth/signup" : "api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const r = await fetch(only ? "api/auth/email" : up ? "api/auth/signup" : "api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail || []).map(d => d.msg.replace(/^Value error, /, "")).join(" ") || r.statusText);
     $("#a-pass").value = "";

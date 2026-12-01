@@ -389,6 +389,8 @@ Rules:
   Product and brand names stay as they are.
 - Tell meaning, not mechanics: no tool names, no "click", "extract", "scroll", no links or URLs, no page codes.
 - Say what you actually found when there is something: names, prices, numbers, the cheapest/best one.
+- Every number keeps its unit as written: 69°F is "69 Fahrenheit" (or the °C if it is written too), never just
+  "69 degrees"; prices keep their currency.
 - A list is never read out as a list: no "1, 2, 3", no "first item". Pick the two or three things that matter and
   say them naturally ("the cheapest is the IdeaPad Slim 3 at 580 dollars, and if you want more power the Legion...").
 - If nothing new or interesting happened since WHAT YOU ALREADY SAID, return an empty "say".
@@ -423,6 +425,8 @@ def _story_problem(text: str, source: str, told: list[str], final: bool, event: 
     nums = _numbers(text)
     if not event and len(nums) >= 2 and nums <= _numbers(" ".join(told)):
         return "repeat"
+    if event and final and nums and nums <= _numbers(" ".join(told[-2:])):
+        return "repeat"   # the result was just told (a step's line a moment ago): the end gets a short line
     if final and (len(text) > 420 or len(nums) > 6):
         return ("Too long to listen to. At most three short sentences and at most six numbers: the main answer, "
                 "then the one or two details that matter most.")
@@ -495,7 +499,9 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
         text = ""
     text = text or long_but_true
     if not text and final:   # the end of a task is always said
-        text = (("خلصت، والنتيجة على الشاشة." if arabic else "Done. The result is on the screen.") if status == "done"
+        text = (("وهذا كل شي، النتيجة على الشاشة." if arabic else "That's it, the result is on the screen.")
+                if status == "done" and told else
+                ("خلصت، والنتيجة على الشاشة." if arabic else "Done. The result is on the screen.") if status == "done"
                 else ("ما ضبطت معي هالمرة، التفاصيل على الشاشة." if arabic else "It didn't work this time; the details are on the screen."))
     # Nothing new to tell: the first line of a job may be the step's own note (what it is doing now); after that,
     # silence is better than a robotic repeat (the page fills the quiet with a soft working sound).

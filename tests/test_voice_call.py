@@ -312,3 +312,81 @@ def test_the_same_job_or_a_waiting_question_is_not_replaced(tools):
 
 def test_a_follow_up_word_with_and_joined_still_counts():
     assert voice_call._shared("حالة الطقس في جدة", "طيب، وجدة؟") == 1
+
+
+def test_a_job_that_already_has_its_answer_is_left_to_finish(tools):
+    """Scenario 1 Dec: the Riyadh weather was told, then cancelled during its last check by the next job."""
+    c = ctx(heard="أبي أعرف وش حالة الطقس في الرياض الحين")
+    run(tools["start_task"], c, request="أبي أعرف حالة الطقس في الرياض")
+    old = voice_call.call_state(c.call_id)["task"]
+    db.update_task(old, status="running")
+    db.add_step(old, node="act", tool="finish", args={"answer": "20 C"}, why="answer", result="ok", ok=True)
+    c.heard = "أبي أعرف كم عدد سكان مدينة الدمام"
+    out = run(tools["start_task"], c, request="كم عدد سكان مدينة الدمام")
+    assert out["started"] and "stopped_job" not in out
+    assert not db.cancel_requested(old) and voice_call.call_state(c.call_id)["task"] != old
+
+
+def test_a_short_follow_up_with_a_joined_and_tells_the_agent():
+    assert "جدة" in voice_call._and_hint("طيب، وجدة؟", {"conv": "x"})
+    assert voice_call._and_hint("طيب، وجدة؟", {"conv": None}) == ""          # nothing earlier to follow up
+    assert voice_call._and_hint("أبي أعرف كم عدد سكان مدينة الدمام ووجدة والرياض", {"conv": "x"}) == ""   # not short
+
+
+def test_wait_pauses_the_job_and_a_clear_cancel_stops_it(tools):
+    """Scenario 1 Dec: "استنى شوي، وقف مؤقت" came out of speech-to-text as "انتظر قليلًا، أوقف، توقف" and was cancelled."""
+    c = ctx(heard="أبي أعرف كم عدد سكان مدينة أبها")
+    run(tools["start_task"], c, request="كم عدد سكان مدينة أبها")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    c.heard = "انتظر قليلًا، أوقف، توقف."
+    assert run(tools["stop_task"], c)["done"] == "pause"
+    assert db.pause_requested(tid) and not db.cancel_requested(tid)
+    c.heard = "خلاص ما أبيه، ألغه."
+    assert run(tools["stop_task"], c)["done"] == "cancel" and db.cancel_requested(tid)
+
+
+def test_a_short_and_follow_up_while_a_job_runs_is_added_to_it(tools):
+    c = ctx(heard="أبي أعرف وش حالة الطقس في الرياض الحين")
+    run(tools["start_task"], c, request="حالة الطقس في الرياض الحين")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    c.heard = "طيب، وجدة؟"
+    out = run(tools["start_task"], c, request="حالة الطقس في جدة الحين")
+    assert out["started"] is False and "الرياض" in out["added_to_running_job"]
+    assert not db.cancel_requested(tid) and voice_call.call_state(c.call_id)["task"] == tid
+    assert any("جدة" in x for x in db.take_instructions(tid))
+
+
+def test_continue_after_a_filler_word_is_still_continue():
+    assert voice_call.CONTINUE.match("تمام، كمل.") and voice_call.CONTINUE.match("ok, go on")
+    assert not voice_call.CONTINUE.match("كمل البحث عن رحلات إلى دبي")
+
+
+def test_story_voice_tries_once_more_when_the_connection_drops(monkeypatch, tmp_path):
+    """Scenario 1 Dec: "The connection to the provider was lost" once, and the line went to the other voice."""
+    import asyncio
+    from datetime import datetime
+    from t2_agentic_voice.ports import AudioChunk
+
+    class Voice:
+        name, tries, data_flow = "fake", 0, None
+        def max_chars(self, language): return 200
+        async def check_language(self, language): return datetime.now()
+        async def aclose(self): pass
+        async def synthesize(self, text, *, language):
+            self.tries += 1
+            if self.tries == 1:
+                raise ConnectionError("The connection to the provider was lost.")
+            yield AudioChunk(pcm16=b"\x01\x00" * 2400, sample_rate=24000)
+
+    fake = Voice()
+    monkeypatch.setattr(voice_call, "STORY_CLAUSES", tmp_path)
+    monkeypatch.setattr(voice_call, "_speech", {"tts": fake})
+
+    async def once():
+        try:
+            return await voice_call.speak("Still on it, one moment.", False)
+        finally:
+            await voice_call.close_speech()
+    assert asyncio.run(once()).startswith(b"RIFF") and fake.tries == 2

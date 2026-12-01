@@ -20,6 +20,7 @@ Settings: the package's own `T2V_*` variables (see its .env.example); this modul
 ours (the Groq key, the data folder, a join key made once in data/voice/), so nothing new is needed to try it.
 """
 # No `from __future__ import annotations` here: the package reads the tools' annotations as real objects.
+import asyncio
 import json
 import logging
 import os
@@ -139,8 +140,13 @@ where when about some any all there here then than into out up do does did have 
 و في من على عن الى الي مع هل وش ايش شو ابي ابغي ابغا اعرف لي لك ممكن لو سمحت الحين الان هذا هذي هذه اللي التي الذي
 يا تكفي بس كذا عشان انا انت حق عند كل بعد قبل ثم او ولا اذا وين كيف ليش متي كم
 """.split())
-CONTINUE = re.compile(r"^\W*(استمر|استمري|كمل|كملي|واصل|كمل الشغل|كمل المهمه|continue|go on|carry on|keep going|resume)"
+CONTINUE = re.compile(r"^\W*((تمام|طيب|زين|يلا|اوكي|ok|okay|alright|fine)\W+)?(استمر|استمري|كمل|كملي|واصل|كمل الشغل|كمل المهمه|continue|go on|carry on|keep going|resume)"
                       r"( it| please| لو سمحت)?\W*$", re.I)
+# "Wait" is a pause, never the end of the job: speech-to-text once wrote "استنى شوي، وقف مؤقت" (wait, pause) as
+# "انتظر قليلًا، أوقف، توقف" and the call cancelled the job (scenario 1 Dec). A pause can be undone, a cancel not.
+WAIT_WORDS = re.compile(r"(انتظر|استنى|استنا|لحظة|لحظه|ثواني|شوي|قليلا|قليلًا|مؤقت|\bwait\b|hold on|hang on|one moment|"
+                        r"\bpause\b)", re.I)
+CANCEL_WORDS = re.compile(r"(ألغ|الغ|إلغاء|الغاء|خلاص|ما ابي|ما أبي|مابي|\bcancel|forget it|never ?mind|\bend it\b)", re.I)
 YES_WORDS = re.compile(r"\b(yes|yeah|yep|sure|ok(ay)?|go ahead|do it|start it)\b|(نعم|ايه|إيه|ايوه|أيوه|اكيد|أكيد|تمام|يلا|"
                        r"ابشر|أبشر|اوكي|ابدا|ابدأ|كمل)", re.I)
 
@@ -170,12 +176,34 @@ def _shared(a: str, b: str) -> int:
                                                            any(w[:4] == x[:4] for x in h)) for h in bw))
 
 
+def _has_answer(task_id: str) -> bool:
+    """The job already wrote its answer and only checks or saves it now."""
+    return any(s.get("tool") == "finish" and s.get("ok", True) for s in db.get_steps(task_id))
+
+
+_AR_WORD = re.compile(r"[ء-ي]+")
+
+
+def _and_hint(heard: str, c: dict) -> str:
+    """A short follow-up like "طيب، وجدة؟" is "and Jeddah?": the "و" joins the name. The talker (and then the agent)
+    read it as the city Oujda (scenario 1 Dec). The word is not changed here (وزارة is one word): the agent, which
+    sees the earlier jobs of the chat, is told it may be "and"."""
+    if not c.get("conv") or len(_words(heard)) > 3:
+        return ""
+    joined = [w for w in _AR_WORD.findall(heard or "") if len(w) >= 4 and w[0] == "و" and w not in _STOP]
+    if not joined:
+        return ""
+    w = joined[0]
+    return (f"\n(A short follow-up to the earlier job in this chat: in \"{w}\" the \"و\" most likely means \"and\", "
+            f"so it is \"{w[1:]}\". Do the same as the earlier job for it.)")
+
+
 def _norm_job(text: str) -> str:
     return " ".join(sorted(set(_words(text))))
 
 
 def _first_request(t: dict) -> str:
-    return (t.get("request") or "").split("\n(The voice assistant understood")[0].strip()
+    return (t.get("request") or "").split("\n(The voice assistant understood")[0].split("\n(A short follow-up")[0].strip()
 
 
 def _grounded_request(ctx, c: dict, request: str) -> str:
@@ -299,24 +327,41 @@ def _tools():
             except ToolError as exc:
                 _note("start_task", ctx, f"refused: {_one_line(request, 120)} -> {_one_line(str(exc), 160)}")
                 raise
-            text = job if job is not request else _with_heard(request, ctx.heard)
-            if running:   # the caller moved on: their newest job wins, the old one stops at its next step
+            hint = _and_hint(ctx.heard, c)
+            text = job if job is not request else _with_heard(request, ctx.heard) + hint
+            if running and hint and not _has_answer(running["id"]):
+                # "طيب، وجدة؟" while the Riyadh weather still runs: Jeddah too, in the same job (scenario 1 Dec: it
+                # replaced a job that had worked 70 s)
+                try:
+                    api.say(running["id"], api.SayIn(text=(_with_heard(request, ctx.heard) + hint)[:1000]))
+                except HTTPException as exc:
+                    raise ToolError(_http_detail(exc)) from exc
+                _note("start_task", ctx, f"added to the running job {running['id']}: {_one_line(request, 120)}")
+                return {"started": False, "added_to_running_job": _one_line(_first_request(running), 160),
+                        "note": "A short follow-up: it was added to the running job, which now does both. Say so in "
+                                "one short sentence."}
+            # The caller moved on: their newest job wins, the old one stops at its next step. A job that has
+            # already written its answer (it only checks it now) ends by itself (scenario 1 Dec: the Riyadh
+            # weather, told a moment before, was cancelled in its last check).
+            finishing = bool(running) and _has_answer(running["id"])
+            if running and not finishing:
                 try:
                     api.cancel(running["id"])
                 except HTTPException as exc:
                     raise ToolError("The running job could not be stopped: " + _http_detail(exc)) from exc
+            stopped = running if running and not finishing else None
             try:
                 t = api.create_task(api.NewTask(request=text[:2000], conversation_id=c["conv"]))
             except HTTPException as exc:
                 raise ToolError("The job could not start: " + _http_detail(exc)) from exc
             with _calls_lock:
                 c["task"], c["conv"] = t["id"], t["conversation_id"]
-            _note("start_task", ctx, f"started {t['id']}" + (f" (stopped {running['id']})" if running else "")
-                  + f": {_one_line(text, 120)}")
+            _note("start_task", ctx, f"started {t['id']}" + (f" (stopped {stopped['id']})" if stopped else "")
+                  + (f" (left {running['id']} to finish)" if finishing else "") + f": {_one_line(text, 120)}")
             out = {"started": True, "job": _one_line(t["request"], 200),
                    "note": "The agent is working on it now; the caller can watch the browser on the screen."}
-            if running:
-                out["stopped_job"] = _one_line(_first_request(running), 160)
+            if stopped:
+                out["stopped_job"] = _one_line(_first_request(stopped), 160)
                 out["note"] = ("The earlier job was stopped and the new one started. Say both in one short "
                                "sentence.")
             return out
@@ -348,11 +393,18 @@ def _tools():
         with _as_caller(ctx.caller.subject):
             t = _current_task(ctx)
             if not _active(t):
+                _note(what + "_task", ctx, "refused, no job is running")
                 raise ToolError("No job is running.")
+            heard = ctx.heard or ""
+            if what == "cancel" and WAIT_WORDS.search(heard) and not CANCEL_WORDS.search(heard):
+                what = "pause"   # "wait" is a pause: the caller can let it carry on
             try:
                 {"pause": api.pause, "resume": api.resume, "cancel": api.cancel}[what](t["id"])
             except HTTPException as exc:
                 raise ToolError(_http_detail(exc)) from exc
+            _note(what + "_task", ctx, f"{what} {t['id']}")
+            if what == "pause":
+                return {"done": "pause", "note": "Paused, not stopped: it carries on when the caller says so."}
             return {"done": what}
 
     @tool(description="Pause the running job before its next step (the browser stays as it is).", timeout_s=8)
@@ -474,7 +526,9 @@ with tell_agent. A change for the running job ("go back", "choose the cheaper on
 want it, call approve_step (the step is read back and they confirm); if not, call decline_step. When \
 task_status shows approve_on_screen_only, it pays or buys something: tell them to tap Approve on the screen \
 themselves, and never call approve_step.
-- Pause, carry on, or stop the job with pause_task, resume_task or stop_task when the caller asks.
+- Pause, carry on, or stop the job with pause_task, resume_task or stop_task when the caller asks. "Wait", \
+"hold on", "انتظر", "استنى" mean pause_task; stop_task only when they want the job ended ("cancel it", "ألغها", \
+"خلاص ما أبيه"). "Continue" or "كمل" after a pause means resume_task.
 - Signing in to a site: the caller does it themselves on the screen with the Take over button; never ask for a \
 password or a code.
 Keep every reply short and spoken: no lists, no links, no markdown.
@@ -676,9 +730,19 @@ async def speak(text: str, arabic: bool) -> bytes:
             pcm += held.pcm16
             rate = held.sample_rate
             continue
-        async for chunk in tts.synthesize(part, language=lang):   # the cache keeps a whole take
-            pcm += chunk.pcm16
-            rate = chunk.sample_rate
+        for attempt in (1, 2):   # a dropped connection (seen once in the scenarios) is tried once more
+            got = bytearray()
+            try:
+                async for chunk in tts.synthesize(part, language=lang):   # the cache keeps a whole take
+                    got += chunk.pcm16
+                    rate = chunk.sample_rate
+                break
+            except Exception as exc:
+                if attempt == 2 or got:
+                    raise
+                log.info("Voice: the story voice failed once, trying again: %s", exc)
+                await asyncio.sleep(0.3)
+        pcm += got
     return _wav(bytes(pcm), rate) if pcm else b""
 
 

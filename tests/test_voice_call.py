@@ -41,7 +41,7 @@ def test_agent_declares_the_tools_and_the_approval_action(tools):
     assert type(tools["approve_step"]).__name__ == "Action"
 
 
-def test_start_a_job_then_status_then_one_job_at_a_time(tools):
+def test_start_a_job_then_status_then_stop_it(tools):
     c = ctx(heard="find the cheapest flight from Amman to Riyadh")
     out = run(tools["start_task"], c, request="cheapest flight Amman to Riyadh")
     assert out["started"] is True
@@ -276,3 +276,39 @@ def test_continue_offers_the_chats_last_job_and_a_yes_starts_it(tools):
 def test_a_job_said_over_two_turns_still_starts(tools):
     c = ctx(heard="under 800 dollars please")
     assert run(tools["start_task"], c, request="Search Amazon for Lenovo laptops under 800 dollars")["started"]
+
+
+# ---------------------------------------------------------------- the caller moves on to a new job
+
+
+def test_a_new_job_while_one_runs_stops_the_old_one_and_starts_the_new(tools):
+    """Live 1 Dec: the caller asked for a new job and the call only asked "stop the weather job first?"."""
+    c = ctx(heard="أبي أعرف وش حالة الطقس في الرياض الحين")
+    run(tools["start_task"], c, request="أبي أعرف حالة الطقس في الرياض")
+    old = voice_call.call_state(c.call_id)["task"]
+    db.update_task(old, status="running")
+    c.heard = "أبي أعرف كم عدد سكان مدينة الدمام"
+    out = run(tools["start_task"], c, request="كم عدد سكان مدينة الدمام")
+    assert out["started"] and "الرياض" in out["stopped_job"]
+    new = voice_call.call_state(c.call_id)["task"]
+    assert new != old and db.cancel_requested(old)
+    assert db.get_task(new)["conversation_id"] == db.get_task(old)["conversation_id"]
+
+
+def test_the_same_job_or_a_waiting_question_is_not_replaced(tools):
+    c = ctx(heard="find the cheapest flight from Amman to Riyadh")
+    run(tools["start_task"], c, request="find the cheapest flight from Amman to Riyadh")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    with pytest.raises(ToolError, match="already doing this job"):
+        run(tools["start_task"], c, request="find the cheapest flight from Amman to Riyadh")
+    db.update_task(tid, status="waiting_user")
+    db.open_interaction(tid, "question", "Which day?")
+    c.heard = "find hotels in Riyadh"
+    with pytest.raises(ToolError, match="waits for the caller's answer"):
+        run(tools["start_task"], c, request="find hotels in Riyadh")
+    assert not db.cancel_requested(tid) and voice_call.call_state(c.call_id)["task"] == tid
+
+
+def test_a_follow_up_word_with_and_joined_still_counts():
+    assert voice_call._shared("حالة الطقس في جدة", "طيب، وجدة؟") == 1

@@ -162,8 +162,16 @@ def _words(text: str) -> list[str]:
 
 def _shared(a: str, b: str) -> int:
     """How many main words of `a` are in `b` (the same word, or the same first four letters)."""
-    bw = _words(b)
-    return sum(1 for w in _words(a) if any(w == h or (len(w) >= 4 and len(h) >= 4 and w[:4] == h[:4]) for h in bw))
+    def forms(w: str) -> set[str]:   # "وجدة" (and Jeddah) is also "جدة": و ف ب ل join the next word in Arabic
+        return {w, w[1:]} if len(w) >= 4 and w[0] in "وفبل" else {w}
+
+    bw = [forms(h) for h in _words(b)]
+    return sum(1 for w in _words(a) if any(forms(w) & h or (len(w) >= 4 and min(map(len, h)) >= 4 and
+                                                           any(w[:4] == x[:4] for x in h)) for h in bw))
+
+
+def _norm_job(text: str) -> str:
+    return " ".join(sorted(set(_words(text))))
 
 
 def _first_request(t: dict) -> str:
@@ -203,6 +211,11 @@ def _grounded_request(ctx, c: dict, request: str) -> str:
                     "caller's own words and language.")
 
 
+def _note(tool: str, ctx, what: str) -> None:
+    """One log line per tool the call model used and what came of it, so "why did it not start?" can be answered."""
+    log.info("Voice tool %s | heard: %s | %s", tool, _one_line(getattr(ctx, "heard", "") or "", 160), what)
+
+
 def _money(pending: dict | None) -> bool:
     from webagent import voice
     return bool(pending) and voice.voice_approval_problem("yes", pending) == "money"
@@ -236,6 +249,7 @@ def _tools():
     def task_status(ctx: CallContext) -> dict:
         with _as_caller(ctx.caller.subject):
             t = _current_task(ctx)
+            _note("task_status", ctx, f"{t['id']} {t['status']}" if t else "no job")
             if not t:
                 return {"job": None, "note": "No job yet in this chat."}
             steps = [s for s in db.get_steps(t["id"]) if s.get("why") or s.get("tool") == "person"][-4:]
@@ -257,7 +271,9 @@ def _tools():
 
     @tool(description="Start a new job for the web agent, which works in a real browser (search, open a site, "
                       "compare, read, fill a form). Give the caller's whole request, in their words and language. "
-                      "Only when no job is running in this chat; for words about the running job use tell_agent.",
+                      "Call it for every new job, even when you think a job is running: if one still runs, it is "
+                      "stopped and the new one starts. Words that change or add to the running job go with "
+                      "tell_agent instead.",
           progress="starting", timeout_s=10, on_interrupt="finish")
     def start_task(ctx: CallContext,
                    request: Annotated[str, Field(min_length=3, max_length=1500,
@@ -266,19 +282,44 @@ def _tools():
         with _as_caller(ctx.caller.subject):
             c = _call(ctx)
             running = _current_task(ctx)
-            if _active(running):
-                raise ToolError("A job is still running: " + _one_line(running["request"], 160) +
-                                ". Ask the caller whether to stop it first, or give these words to it with tell_agent.")
-            job = _grounded_request(ctx, c, request)
+            if not _active(running):
+                running = None
+            elif (pending := db.pending_interaction(running["id"])) is not None:
+                _note("start_task", ctx, f"refused, the running job waits for {pending['kind']}")
+                raise ToolError("The running job waits for the caller's " + ("approval" if pending["kind"] == "approval"
+                                else "answer") + ": " + _one_line(pending.get("message"), 200) + ". If these words "
+                                "answer it, use " + ("approve_step or decline_step" if pending["kind"] == "approval"
+                                                     else "tell_agent") + ". If the caller wants a new job instead, "
+                                "stop this one with stop_task first.")
+            elif _words(request) and _norm_job(request) == _norm_job(_first_request(running)):
+                _note("start_task", ctx, "refused, the same job is running")
+                raise ToolError("The agent is already doing this job. Tell the caller it is on it.")
+            try:
+                job = _grounded_request(ctx, c, request)
+            except ToolError as exc:
+                _note("start_task", ctx, f"refused: {_one_line(request, 120)} -> {_one_line(str(exc), 160)}")
+                raise
             text = job if job is not request else _with_heard(request, ctx.heard)
+            if running:   # the caller moved on: their newest job wins, the old one stops at its next step
+                try:
+                    api.cancel(running["id"])
+                except HTTPException as exc:
+                    raise ToolError("The running job could not be stopped: " + _http_detail(exc)) from exc
             try:
                 t = api.create_task(api.NewTask(request=text[:2000], conversation_id=c["conv"]))
             except HTTPException as exc:
                 raise ToolError("The job could not start: " + _http_detail(exc)) from exc
             with _calls_lock:
                 c["task"], c["conv"] = t["id"], t["conversation_id"]
-            return {"started": True, "job": _one_line(t["request"], 200),
-                    "note": "The agent is working on it now; the caller can watch the browser on the screen."}
+            _note("start_task", ctx, f"started {t['id']}" + (f" (stopped {running['id']})" if running else "")
+                  + f": {_one_line(text, 120)}")
+            out = {"started": True, "job": _one_line(t["request"], 200),
+                   "note": "The agent is working on it now; the caller can watch the browser on the screen."}
+            if running:
+                out["stopped_job"] = _one_line(_first_request(running), 160)
+                out["note"] = ("The earlier job was stopped and the new one started. Say both in one short "
+                               "sentence.")
+            return out
 
     @tool(description="Give the running job the caller's words: the answer to the agent's question, or a change "
                       "(\"go back\", \"pick the cheaper one\"). Not for approvals: use approve_step or decline_step.",
@@ -290,6 +331,7 @@ def _tools():
         with _as_caller(ctx.caller.subject):
             t = _current_task(ctx)
             if not _active(t):
+                _note("tell_agent", ctx, "refused, no job is running: " + _one_line(message, 120))
                 raise ToolError("No job is running. Start one with start_task if the caller wants a new job.")
             pending = db.pending_interaction(t["id"])
             if pending and pending["kind"] == "approval":
@@ -298,6 +340,7 @@ def _tools():
                 r = api.say(t["id"], api.SayIn(text=_with_heard(message, ctx.heard)[:1000]))
             except HTTPException as exc:
                 raise ToolError(_http_detail(exc)) from exc
+            _note("tell_agent", ctx, f"told {t['id']}: {_one_line(message, 120)}")
             return {"told": True, "as": r.get("as")}
 
     def _control(ctx: CallContext, what: str) -> dict:
@@ -416,6 +459,13 @@ one short sentence that the agent has started. Do not ask for details the agent 
 request in the caller's own words and language. Start only what the caller asks for now: never start a job from \
 earlier in the call by yourself. If their words hold no clear job ("continue", "ok", words for someone else in the \
 room), ask what they want.
+- A new, different job while one runs: the caller has moved on. Call start_task at once (it stops the old job and \
+starts the new one), then say both in one short sentence. Do not ask first, and never decide from memory that a \
+job is still running: jobs end while you talk, and only the tools know. Words that change or add to the running \
+job ("and Jeddah too", "the cheaper one") go with tell_agent.
+- A short follow-up ("and Jeddah?", "طيب وجدة؟") asks the same thing as the last job for the new name: write the \
+whole job ("the weather in Jeddah now"). In Arabic a "و" joined to the start of a name usually means "and": after a \
+question about Riyadh, "وجدة" is "and Jeddah", not the city Oujda.
 - How it is going, or the result: call task_status, then tell it in one or two short sentences, the useful \
 facts only (names, prices, dates). Never make up a result: say only what task_status gave.
 - The agent asks a question (task_status shows waiting_for question): ask the caller, then pass their answer \

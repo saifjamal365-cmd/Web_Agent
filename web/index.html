@@ -642,20 +642,35 @@ function setupOutput() {
   })();
   return OUT.ready;
 }
-function stopPlayback() {
+// cut: you (or the call) cut a story line before it ended, so you did not hear it: the next story line tells it again.
+function stopPlayback(cut) {
   V.tok++;
-  if (V.out) { const src = V.out; V.out = null; try { src.stop(); } catch {} }
-  V.playing = false; V.next = null; liveMic();
+  if (V.out) { const src = V.out; V.out = null; try { src.stop(); } catch {} if (cut) untold(V.cur); }
+  if (cut && V.next) untold(V.next.meta);
+  V.cur = null; V.playing = false; V.next = null; liveMic();
 }
+function untold(m) {
+  if (!m || m.from == null || m.task !== selected || !V.seen) return;
+  V.seen.told = Math.min(V.seen.told || 0, m.from); V.told = V.told.filter(t => t !== m.text);
+}
+// A line that waited is played only while it is still news: the same job, at most 15 s old, and a "still on it"
+// line only while the job still runs (live 1 Dec: old lines played after the call had moved on).
+function fresh(m) {
+  if (!m) return true;
+  if (m.task !== selected || Date.now() - m.at > 15000) return false;
+  return !m.fill || (detail && detail.id === m.task && detail.status === "running");
+}
+function playNext() { const n = V.next; V.next = null; if (n) play(n.blob, n.text, true, n.meta); }
 // One voice at a time. A reply to you cuts in at once; a story line waits until the current one ends
 // (only the newest waits, so the voice never falls behind the agent).
-async function play(blob, text, cutIn) {
+async function play(blob, text, cutIn, meta) {
   if (!V.on || V.hearing) return;
-  if (V.playing && !cutIn) { V.next = {blob, text}; return; }
+  if (!fresh(meta)) { untold(meta); return; }
+  if (V.playing && !cutIn) { V.next = {blob, text, meta}; return; }
   // Live call: a story line waits until the call is quiet (not while the voice talks, thinks or waits for a yes, nor while you talk)
-  if (V.live && (V.callState !== "listening" || liveBusy())) { V.next = {blob, text}; return; }
+  if (V.live && (V.callState !== "listening" || liveBusy())) { V.next = {blob, text, meta}; return; }
   stopPlayback();
-  const tok = V.tok; V.playing = true; liveMic();
+  const tok = V.tok; V.playing = true; V.cur = meta || null; liveMic();
   remember(text);
   let buf;
   try { await setupOutput(); buf = await OUT.ctx.decodeAudioData(await blob.arrayBuffer()); }
@@ -665,9 +680,8 @@ async function play(blob, text, cutIn) {
   V.out = src;
   src.onended = () => {
     if (V.out !== src) return;
-    V.out = null; V.playing = false; V.tail = Date.now() + (OUT.loop ? 300 : 700); V.spokeAt = Date.now(); liveMic();
-    const n = V.next; V.next = null;
-    if (n) play(n.blob, n.text, true); else if (detail) voiceWatch(detail);
+    V.out = null; V.cur = null; V.playing = false; V.tail = Date.now() + (OUT.loop ? 300 : 700); V.spokeAt = Date.now(); liveMic();
+    if (V.next) playNext(); else if (detail) voiceWatch(detail);
   };
   src.start();
 }
@@ -696,6 +710,7 @@ async function story(d, event) {
   if (!V.on || !V.narrate) return;
   if (V.storyBusy) { if (event) V.storyEvent = event; return; }
   V.storyBusy = true; V.lastStory = Date.now();
+  const from = (V.seen && V.seen.told) || 0;
   try {
     const r = await fetch("/api/voice/narrate", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({task_id: d.id, after_step: V.seen.told || 0, event: event || "", told: V.told.slice(-3)})});
@@ -703,7 +718,8 @@ async function story(d, event) {
     if (r.ok) {
       if (j.last_step != null) V.seen.told = Math.max(V.seen.told || 0, j.last_step);
       if (j.text) { V.told = V.told.concat([j.text]).slice(-6); showLine("#vagent", "Agent", j.text); }
-      if (j.text && j.audio && V.on && !V.hearing && d.id === selected) play(b64blob(j.audio), j.text, false);
+      if (j.text && j.audio && V.on && !V.hearing && d.id === selected) play(b64blob(j.audio), j.text, false,
+        {task: d.id, from, text: j.text, at: Date.now()});
     }
   } catch {}
   V.storyBusy = false;
@@ -784,11 +800,11 @@ function earTick() {
   if (loud || EAR.talking) EAR.at = Date.now();
   if (!EAR.talking && !V.paused && EAR.loud >= (V.playing ? 6 : 4)) {
     EAR.talking = true;
-    if (V.playing) { stopPlayback(); setVState("Listening…"); }   // you talk: the story stops at once
+    if (V.playing) { stopPlayback(true); setVState("Listening…"); }   // you talk: the story stops at once
   }
   if (EAR.talking && EAR.quiet >= 14) EAR.talking = false;   // 700 ms of quiet: you stopped
   // A story line that waited for you plays once you and the call are both quiet.
-  if (V.next && !V.playing && !liveBusy() && V.callState === "listening") { const n = V.next; V.next = null; play(n.blob, n.text, true); }
+  if (V.next && !V.playing && !liveBusy() && V.callState === "listening") playNext();
 }
 function liveBusy() { return EAR.talking || Date.now() - EAR.at < 1200; }   // talking, or just stopped
 
@@ -813,7 +829,8 @@ function workTick() {
 async function sayFill(text) {
   try {
     const r = await fetch("/api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
-    if (r.status === 200 && V.live && detail && detail.status === "running") play(await r.blob(), text, false);
+    if (r.status === 200 && V.live && detail && detail.status === "running")
+      play(await r.blob(), text, false, {task: detail.id, at: Date.now(), fill: true});
   } catch {}
 }
 async function workSound() {
@@ -855,8 +872,8 @@ async function liveOn() {
         state: s => { if (s.state === "speaking" || V.callState === "speaking") V.callSpokeAt = Date.now();
           V.callState = s.state; V.stateText = LIVE_STATE[s.state] || s.state;
           setVState(V.paused && s.state === "listening" ? "Listening…" : V.stateText);
-          if (s.state !== "listening" && V.playing) stopPlayback();   // the call thinks or speaks: the story gives way
-          if (s.state === "listening" && V.next && !V.playing && !liveBusy()) { const n = V.next; V.next = null; play(n.blob, n.text, true); } },
+          if (s.state !== "listening" && V.playing) stopPlayback(true);   // the call thinks or speaks: the story gives way
+          if (s.state === "listening" && V.next && !V.playing && !liveBusy()) playNext(); },
         caption: c => {
           if (c.progress) return;
           if (c.speaker === "caller") { showLine("#vyou", "You", c.text); return; }

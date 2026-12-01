@@ -94,6 +94,48 @@
   .msg.agent.sel { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-soft); }
   .msg .meta { font-size: 12px; color: var(--muted); margin-top: 6px; white-space: normal; }
   .msg a { color: var(--green-dark); }
+  /* Chats: the list of conversations (left), and actions under each message */
+  main.withlist { grid-template-columns: 270px minmax(320px, 1fr) minmax(400px, 1.2fr); }
+  .chats { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+  .chats .top { display: flex; gap: 8px; align-items: center; padding: 14px 14px 10px; }
+  .chats .top h4 { margin: 0; font-size: 12px; letter-spacing: 1px; color: var(--muted); flex: 1; }
+  .chats .xclose { border: 0; background: transparent; font-size: 15px; cursor: pointer; color: var(--muted); padding: 4px 8px; border-radius: 8px; }
+  .chats .xclose:hover { background: var(--cream); color: var(--ink); }
+  .chats input.search { margin: 0 14px 8px; border: 1px solid var(--line2); border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 13px; min-width: 0; }
+  .chats input.search:focus { outline: 2px solid var(--green-soft); border-color: var(--green); }
+  .chats .list { flex: 1; overflow-y: auto; padding: 0 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+  .cempty { color: var(--muted); font-size: 13px; padding: 10px 8px; }
+  .citem { position: relative; display: flex; align-items: flex-start; gap: 4px; padding: 8px 6px 8px 10px; border-radius: 12px; cursor: pointer; }
+  .citem:hover { background: var(--cream); } .citem.on { background: var(--green-soft); }
+  .citem .nm { flex: 1; min-width: 0; }
+  .citem .nm b { display: block; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .citem .nm span { font-size: 12px; color: var(--muted); }
+  .citem .more { border: 0; background: transparent; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 7px 6px; border-radius: 8px; color: var(--muted); opacity: 0; }
+  .citem:hover .more, .citem.on .more, .citem .more[aria-expanded=true], .citem .more:focus-visible { opacity: 1; }
+  .citem .more:hover { background: var(--cream2); color: var(--ink); }
+  @media (hover: none) { .citem .more { opacity: 1; } }
+  .st-run { color: var(--sky-ink); font-weight: 600; } .st-wait { color: var(--sun-ink); font-weight: 600; }
+  .cmenu { position: absolute; right: 6px; top: 36px; z-index: 15; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+           box-shadow: 0 10px 28px rgba(17,16,17,.14); padding: 4px; display: flex; flex-direction: column; min-width: 160px; }
+  .cmenu button { text-align: start; border: 0; background: transparent; font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px; cursor: pointer; color: var(--ink); }
+  .cmenu button:hover { background: var(--cream); } .cmenu button.danger { color: var(--bad); }
+  .citem input.rename { flex: 1; min-width: 0; border: 1px solid var(--green); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 14px; }
+  .cconfirm { font-size: 13px; margin-top: 6px; color: var(--ink); } .row2 { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; align-items: center; }
+  .macts { display: flex; flex-wrap: wrap; gap: 2px; margin-top: -8px; font-size: 12px; align-items: center; }
+  .macts.user { align-self: flex-end; } .macts.agent { align-self: flex-start; }
+  .macts button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 2px 9px; border-radius: 999px; cursor: pointer; }
+  .macts button:hover { background: var(--cream2); color: var(--ink); } .macts button.danger:hover { color: var(--bad); }
+  .macts .ask { color: var(--ink); padding: 0 4px; }
+  .editbox { align-self: stretch; display: flex; flex-direction: column; gap: 6px; background: var(--cream); border: 1px solid var(--green);
+             border-radius: 18px; padding: 10px 12px; box-shadow: 0 0 0 2px var(--green-soft); }
+  .editbox textarea { min-height: 64px; resize: vertical; border: 0; background: transparent; font: inherit; outline: none; color: var(--ink); }
+  .editbox .note { flex: 1 1 200px; font-size: 12px; color: var(--muted); }
+  header button.on { border-color: var(--green); color: #8FE0AF; }
+  @media (max-width: 1100px) {
+    main.withlist { grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.25fr); }
+    main.withlist .chats { position: fixed; left: 0; top: 0; bottom: 0; width: min(320px, 86vw); z-index: 30; border-radius: 0 var(--radius) var(--radius) 0;
+                           box-shadow: 0 16px 40px rgba(17,16,17,.25); padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); } }
+  @media (max-width: 900px) { main.withlist { grid-template-columns: minmax(0, 1fr); } }
   .badge { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .6px; padding: 3px 10px; border-radius: 999px; margin-bottom: 4px; text-transform: uppercase; }
   .b-running, .b-queued { background: var(--sky-soft); color: var(--sky-ink); }
   .b-paused, .b-waiting_approval, .b-waiting_user { background: var(--sun); color: var(--sun-ink); }
@@ -210,12 +252,18 @@
   <button id="needs" class="needs" hidden></button>
   <span id="health" class="health">checking…</span>
   <button id="mic" class="mic" title="Talk to the agent hands-free (Groq Whisper + Orpheus voice)"><span class="lvl" id="micdot"></span><span id="micl">Voice</span></button>
+  <button id="chatsbtn" title="Your chats: open, search, rename, pin, export or delete">Chats</button>
   <button id="newchat" title="Start a new conversation">New chat</button>
   <span id="who" class="who" hidden></span>
   <button id="logout" hidden title="Sign out of Web Agent on this browser">Sign out</button>
 </header>
 <div id="needslist" class="needslist" hidden></div>
 <main>
+  <aside class="card chats" id="chats" hidden aria-label="Your chats">
+    <div class="top"><h4>CHATS</h4><button type="button" class="btn small" id="newchat2">+ New chat</button><button type="button" class="xclose" id="chatsclose" title="Close the list">✕</button></div>
+    <input class="search" id="chatsearch" type="search" dir="auto" placeholder="Search chats…" autocomplete="off" aria-label="Search chats">
+    <div class="list" id="chatlist"></div>
+  </aside>
   <section class="col">
     <div class="card chatwrap">
       <div id="chat"></div>
@@ -315,12 +363,14 @@ async function health() {
 
 function renderChat() {
   const chat = $("#chat");
+  if (MSG.edit && chat.querySelector(".editbox")) return;   // keep what you are typing in the edit box
   if (!tasks.length) {
+    chat.dataset.html = "";
     chat.innerHTML = `<div class="empty"><b>What should the agent do?</b><br>Write a task in words. The agent opens a browser, decides each step itself, and asks you before anything it cannot undo.<div class="ex">${EXAMPLES.map(e => `<button class="chip">${esc(e)}</button>`).join("")}</div></div>`;
     chat.querySelectorAll(".chip").forEach(b => b.onclick = () => { $("#q").value = b.textContent; $("#q").focus(); });
     return;
   }
-  chat.innerHTML = tasks.slice().reverse().map(t => {
+  const html = tasks.slice().reverse().map(t => {
     const body = t.status === "done" || t.status === "failed" || t.status === "cancelled"
       ? linkify(t.answer || t.error || "")
       : t.status === "queued" ? "Waiting for a free browser…"
@@ -330,9 +380,18 @@ function renderChat() {
       : "Working on it… (watch the steps on the right)";
     const src = (t.sources || []).length ? `<div class="meta">Sources: ${(t.sources).map(s => linkify(s)).join(" · ")}</div>` : "";
     const meta = `<div class="meta">${t.steps_count} steps${t.tokens ? " · " + t.tokens.toLocaleString() + " tokens" : ""}</div>`;
-    return `<div class="msg user">${esc(t.request)}</div><div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${src}${meta}</div>`;
+    const done = FINAL_ST.includes(t.status);
+    const user = MSG.edit === t.id
+      ? `<div class="editbox"><textarea id="edittext" dir="auto" maxlength="2000" aria-label="Edit your message">${esc(t.request)}</textarea>
+         <div class="row2"><span class="note">The agent does it again with the new words. This answer is replaced.</span>
+         <button class="btn ghost small" data-editcancel>Cancel</button><button class="btn small" data-editsave="${t.id}">Save &amp; ask again</button></div></div>`
+      : `<div class="msg user">${esc(t.request)}</div>` + (!done ? "" : MSG.confirm === t.id
+        ? `<div class="macts user"><span class="ask">Delete this message and its answer?</span><button class="danger" data-delyes="${t.id}">Delete</button><button data-delno>Cancel</button></div>`
+        : `<div class="macts user"><button data-edit="${t.id}" title="Change your words and ask again">Edit</button><button data-retry="${t.id}" title="Ask the same again (this answer stays)">Retry</button><button class="danger" data-delmsg="${t.id}" title="Delete this message and its answer">Delete</button></div>`);
+    const copy = done && (t.answer || "").trim() ? `<div class="macts agent"><button data-copy="${t.id}">${MSG.copied === t.id ? MSG.copyText : "Copy answer"}</button></div>` : "";
+    return `${user}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${src}${meta}</div>${copy}`;
   }).join("");
-  chat.querySelectorAll(".msg.agent").forEach(m => m.onclick = () => openTask(conv, m.dataset.id));
+  if (chat.dataset.html !== html) { chat.innerHTML = html; chat.dataset.html = html; }   // unchanged: keep it (and any text you selected)
   const sig = tasks.map(t => t.id + t.status).join();
   if (sig !== chatSig) { chatSig = sig; chat.scrollTop = chat.scrollHeight; }  // scroll only when something changed
 }
@@ -532,7 +591,7 @@ async function refresh() {
     } else { nb.hidden = true; $("#needslist").hidden = true; }
     tasks = conv ? await api(`/api/tasks?conversation_id=${encodeURIComponent(conv)}&limit=50`) : [];
     if (!selected && tasks.length) selected = tasks[0].id;
-    renderChat();
+    renderChat(); renderChats();
     if (selected) { detail = await api(`/api/tasks/${selected}`); renderDetail(detail); updateShot(detail); voiceWatch(detail); }
     renderTakeover(selected ? detail : null);
   } catch (e) { console.warn(e); }
@@ -555,7 +614,7 @@ $("#ask").onsubmit = async e => {
     saveConv();
     lastShot = 0; $("#q").value = "";
   } catch (err) { alert("Could not start the task: " + err.message); }
-  $("#send").disabled = false; refresh(); refreshWatches();
+  $("#send").disabled = false; refresh(); refreshWatches(); refreshChats();
 };
 
 const EVERY = m => m % 1440 === 0 ? (m === 1440 ? "daily" : `every ${m / 1440} days`) : m % 60 === 0 ? (m === 60 ? "hourly" : `every ${m / 60} h`) : `every ${m} min`;
@@ -577,8 +636,157 @@ async function refreshWatches() {
 }
 $("#q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#ask").requestSubmit(); } };
 $("#cancel").onclick = async () => { if (selected) { await api(`/api/tasks/${selected}/cancel`, {method: "POST"}); refresh(); } };
-$("#newchat").onclick = () => { conv = ""; selected = null; chatSig = ""; $("#askcard").dataset.key = ""; saveConv();
-  $("#shot").hidden = true; $("#ph").hidden = false; $("#now").hidden = true; $("#say").hidden = true; $("#pause").hidden = true; $("#resume").hidden = true; $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none"; refresh(); };
+// Empty the right side (no task selected).
+function clearDetail() {
+  selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = ""; MSG.edit = MSG.confirm = null;
+  $("#shot").hidden = true; $("#ph").hidden = false; $("#now").hidden = true; $("#say").hidden = true; $("#pause").hidden = true; $("#resume").hidden = true; $("#cancel").hidden = true;
+  $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#downloads").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none";
+}
+function openChat(id, keepList = false) {
+  conv = id || ""; saveConv(); clearDetail(); tasks = [];
+  if (narrow() && !keepList) setListOpen(false, false);   // a phone: show the chat you picked
+  refresh(); renderChats();
+}
+$("#newchat").onclick = () => { openChat(""); $("#q").focus(); };
+
+// ---------------------------------------------------------------- chats: the list of conversations
+// Open a chat, search, rename, pin, export (.md) or delete it. Under each finished message: Edit (ask again with
+// new words), Retry (ask the same again), Delete (the message and its answer), Copy answer.
+const FINAL_ST = ["done", "failed", "cancelled"];
+const MSG = { edit: null, confirm: null, copied: null };
+function ago(iso) {   // the server's times are UTC (SQLite gives them without a zone)
+  const d = new Date(iso.endsWith("Z") || /[+-]\d\d:\d\d$/.test(iso) ? iso : iso + "Z"), m = Math.round((Date.now() - d) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago`
+    : m < 10080 ? `${Math.round(m / 1440)} d ago` : d.toLocaleDateString(undefined, {day: "numeric", month: "short"});
+}
+const CH = { list: [], q: "", menu: null, renaming: null, confirm: null, sig: "" };
+const narrow = () => matchMedia("(max-width: 1100px)").matches;
+function setListOpen(open, remember = true) {
+  $("#chats").hidden = !open; document.querySelector("main").classList.toggle("withlist", open);
+  $("#chatsbtn").classList.toggle("on", open); $("#chatsbtn").setAttribute("aria-expanded", open);
+  if (remember) try { localStorage.setItem("wa_chats", open ? "1" : "0"); } catch {}
+  if (open) { CH.sig = ""; refreshChats(); }
+}
+function listPref() { try { return localStorage.getItem("wa_chats"); } catch { return null; } }
+$("#chatsbtn").onclick = () => setListOpen($("#chats").hidden);
+$("#chatsclose").onclick = () => setListOpen(false);
+$("#newchat2").onclick = () => { openChat(""); $("#q").focus(); };
+let searchTimer = 0;
+$("#chatsearch").oninput = e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { CH.q = e.target.value.trim(); refreshChats(); }, 250); };
+
+async function refreshChats() {
+  if ($("#chats").hidden || !signedIn()) return;
+  try { CH.list = await api(`/api/chats?q=${encodeURIComponent(CH.q)}`); renderChats(); } catch (e) { console.warn(e); }
+}
+function renderChats() {
+  const box = $("#chatlist");
+  if ($("#chats").hidden || (CH.renaming && box.querySelector("input.rename"))) return;   // keep what you are typing
+  const sig = JSON.stringify([CH.list, conv, CH.menu, CH.confirm, CH.renaming, Math.floor(Date.now() / 60000)]);
+  if (sig === CH.sig) return;
+  CH.sig = sig;
+  if (!CH.list.length) {
+    box.innerHTML = `<div class="cempty">${CH.q ? "No chat matches your search." : "No chats yet. Ask the agent something to start one."}</div>`;
+    return;
+  }
+  box.innerHTML = CH.list.map(c => {
+    const state = c.waiting ? `<span class="st-wait">needs you</span> · ` : c.running ? `<span class="st-run">working</span> · ` : "";
+    const sub = `${state}${c.pinned ? "Pinned · " : ""}${c.messages} message${c.messages === 1 ? "" : "s"}${c.watches ? ` · ${c.watches} watch${c.watches === 1 ? "" : "es"}` : ""} · ${ago(c.updated_at)}`;
+    const confirm = CH.confirm === c.id ? `<div class="cconfirm">Delete this chat and its ${c.messages} message${c.messages === 1 ? "" : "s"}${c.watches ? " and watches" : ""}? This cannot be undone.
+      <div class="row2"><button class="btn bad small" data-delchat="${c.id}">Delete</button><button class="btn ghost small" data-nodel>Cancel</button></div></div>` : "";
+    const menu = CH.menu === c.id ? `<div class="cmenu" role="menu"><button role="menuitem" data-act="rename">Rename</button>
+      <button role="menuitem" data-act="pin">${c.pinned ? "Unpin" : "Pin to top"}</button><button role="menuitem" data-act="export">Export (.md)</button>
+      <button role="menuitem" class="danger" data-act="delete">Delete…</button></div>` : "";
+    const name = CH.renaming === c.id ? `<input class="rename" dir="auto" maxlength="200" value="${esc(c.title || c.name)}" aria-label="Chat name">`
+      : `<div class="nm"><b dir="auto" title="${esc(c.name)}">${esc(c.name)}</b><span>${sub}</span>${confirm}</div>`;
+    return `<div class="citem ${c.id === conv ? "on" : ""}" data-id="${c.id}">${name}<button class="more" data-more="${c.id}" aria-haspopup="menu" aria-expanded="${CH.menu === c.id}" title="Rename, pin, export or delete">⋯</button>${menu}</div>`;
+  }).join("");
+  const input = box.querySelector("input.rename");
+  if (input) {
+    input.focus(); input.select();
+    const save = async () => { if (CH.renaming !== input.closest(".citem").dataset.id) return;
+      const id = CH.renaming; CH.renaming = null;
+      try { await api(`/api/chats/${id}`, {method: "PATCH", body: JSON.stringify({title: input.value})}); } catch (e) { alert(e.message); }
+      CH.sig = ""; refreshChats(); };
+    input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } if (e.key === "Escape") { CH.renaming = null; CH.sig = ""; renderChats(); } };
+    input.onblur = save;
+  }
+}
+$("#chatlist").addEventListener("click", async e => {
+  const item = e.target.closest(".citem"); if (!item) return;
+  const id = item.dataset.id, b = e.target.closest("button"), c = CH.list.find(x => x.id === id) || {};
+  if (e.target.closest("input.rename")) return;
+  if (b && b.dataset.more) { CH.menu = CH.menu === id ? null : id; CH.confirm = null; renderChats(); return; }
+  if (b && b.dataset.act) {
+    CH.menu = null; const act = b.dataset.act;
+    if (act === "rename") { CH.renaming = id; renderChats(); return; }
+    if (act === "delete") { CH.confirm = id; renderChats(); return; }
+    if (act === "export") { const a = document.createElement("a"); a.href = `/api/chats/${id}/export`; a.download = ""; document.body.appendChild(a); a.click(); a.remove(); renderChats(); return; }
+    if (act === "pin") { try { await api(`/api/chats/${id}`, {method: "PATCH", body: JSON.stringify({pinned: !c.pinned})}); } catch (err) { alert(err.message); } refreshChats(); return; }
+  }
+  if (b && "nodel" in b.dataset) { CH.confirm = null; renderChats(); return; }
+  if (b && b.dataset.delchat) {
+    b.disabled = true;
+    try { await api(`/api/chats/${id}`, {method: "DELETE"}); CH.confirm = null; if (id === conv) openChat("", true); }
+    catch (err) { CH.confirm = null; alert(err.message); }
+    CH.sig = ""; refreshChats(); return;
+  }
+  if (e.target.closest(".cconfirm")) return;
+  CH.menu = null; openChat(id);
+});
+document.addEventListener("click", e => {   // a click anywhere else closes the chat menu
+  if (CH.menu && !e.target.closest(".cmenu") && !e.target.closest(".more")) { CH.menu = null; renderChats(); }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && CH.menu) { CH.menu = null; renderChats(); } });
+
+// Actions under a message (only when that job has ended).
+$("#chat").addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  const agent = e.target.closest(".msg.agent");
+  if (!b) { if (agent) openTask(conv, agent.dataset.id); return; }
+  const ds = b.dataset;
+  if (ds.edit) { MSG.edit = ds.edit; MSG.confirm = null; chatSig = ""; renderChat(); const ta = $("#edittext"); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } return; }
+  if ("editcancel" in ds) { MSG.edit = null; chatSig = ""; renderChat(); return; }
+  if (ds.editsave) { await saveEdit(ds.editsave, b); return; }
+  if (ds.retry) {
+    b.disabled = true;
+    try { const t = await api(`/api/tasks/${ds.retry}/retry`, {method: "POST"}); selected = t.id; lastShot = 0; chatSig = ""; }
+    catch (err) { alert(err.message); }
+    refresh(); refreshChats(); return;
+  }
+  if (ds.delmsg) { MSG.confirm = ds.delmsg; MSG.edit = null; renderChat(); return; }
+  if ("delno" in ds) { MSG.confirm = null; renderChat(); return; }
+  if (ds.delyes) {
+    b.disabled = true;
+    try { await api(`/api/tasks/${ds.delyes}`, {method: "DELETE"}); if (selected === ds.delyes) clearDetail(); }
+    catch (err) { alert(err.message); }
+    MSG.confirm = null; chatSig = ""; refresh(); refreshChats(); return;
+  }
+  if (ds.copy) {
+    const t = tasks.find(x => x.id === ds.copy); if (!t) return;
+    let copied = true;
+    try { await navigator.clipboard.writeText(t.answer || ""); } catch { copied = false; }
+    MSG.copied = t.id; MSG.copyText = copied ? "Copied" : "Selected: press Ctrl+C"; chatSig = ""; renderChat();
+    if (!copied) {   // no clipboard access here: select the answer so the person copies it themselves
+      const el = $(`.msg.agent[data-id="${t.id}"]`), r = document.createRange();
+      if (el) { r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); }
+    }
+    setTimeout(() => { if (MSG.copied === t.id) { MSG.copied = null; renderChat(); } }, copied ? 1500 : 6000); return;
+  }
+});
+async function saveEdit(id, btn) {
+  const text = ($("#edittext") || {}).value || "";
+  if (text.trim().length < 3) { $("#edittext").focus(); return; }
+  if (btn) btn.disabled = true;
+  try { const t = await api(`/api/tasks/${id}/edit`, {method: "POST", body: JSON.stringify({request: text.trim()})});
+    MSG.edit = null; selected = t.id; lastShot = 0; chatSig = ""; $("#askcard").dataset.key = ""; }
+  catch (err) { alert(err.message); if (btn) btn.disabled = false; return; }
+  refresh(); refreshChats();
+}
+$("#chat").addEventListener("keydown", e => {
+  if (e.target.id !== "edittext") return;
+  if (e.key === "Escape") { MSG.edit = null; chatSig = ""; renderChat(); }
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(MSG.edit, document.querySelector("[data-editsave]")); }
+});
 
 // ---------------------------------------------------------------- voice
 // Hands-free: the mic listens all the time, cuts out each thing you say (a simple level detector), sends it to the
@@ -885,7 +1093,7 @@ $("#logout").onclick = async () => {
   if (V.on) voiceOff();
   try { await fetch("/api/auth/logout", {method: "POST"}); } catch {}
   me = null; conv = ""; selected = null; detail = null; tasks = []; chatSig = "";
-  $("#chat").innerHTML = ""; $("#who").hidden = $("#logout").hidden = true; renderTakeover(null);
+  $("#chat").innerHTML = ""; $("#chat").dataset.html = ""; $("#who").hidden = $("#logout").hidden = true; renderTakeover(null);
   showAuth("in");
 };
 
@@ -1011,7 +1219,9 @@ tt.addEventListener("input", () => { if (tt.value) { TO.text += tt.value; tt.val
 var waitingAll = [], chatSig = "", agentEdge = false;
 const signedIn = () => $("#authbox").hidden;
 health();
-checkAuth().then(ok => { if (ok) { refresh(); refreshWatches(); refreshFiles(); } });
+checkAuth().then(ok => { if (ok) { refresh(); refreshWatches(); refreshFiles();
+  const pref = listPref(); setListOpen(pref ? pref === "1" : !narrow(), false); } });
+setInterval(refreshChats, 4000);
 setInterval(() => { if (signedIn()) refresh(); }, 1200); setInterval(health, 15000);
 setInterval(() => { if (signedIn()) refreshWatches(); }, 10000);
 </script>

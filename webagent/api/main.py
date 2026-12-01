@@ -222,6 +222,121 @@ def cancel(task_id: str) -> dict:
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- chats: the list, rename, pin, delete, export;
+# and one message: edit (ask again with new words), retry, delete
+
+STILL_RUNNING = "This job is still running. End it first (End task), then try again."
+
+
+class ChatIn(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    pinned: bool | None = None
+
+
+class EditIn(BaseModel):
+    request: str = Field(min_length=3, max_length=2000)
+
+
+def _chat_or_404(chat_id: str) -> dict:
+    chat_id = chat_id[:36]
+    _own_chat(chat_id)
+    found = [c for c in db.list_chats(user_id=auth.owner_filter()) if c["id"] == chat_id]
+    if not found:
+        raise HTTPException(404, "No such chat.")
+    return found[0]
+
+
+def _forget(task_ids: list[str]) -> None:
+    """After a delete: the saved agent state (checkpoints) and the downloaded files of those tasks."""
+    import shutil
+
+    try:
+        from webagent.agent.graph import checkpointer
+
+        saver = checkpointer()
+        for tid in task_ids:
+            saver.delete_thread(tid)
+    except Exception as exc:   # the messages are gone either way; old state only takes space
+        log.warning("Could not remove the saved state of deleted tasks: %s", exc)
+    for tid in task_ids:
+        shutil.rmtree(files.DOWNLOADS / files.safe_name(tid), ignore_errors=True)
+
+
+@app.get("/api/chats")
+def list_chats(q: str = "", limit: int = 200) -> list[dict]:
+    return db.list_chats(user_id=auth.owner_filter(), q=q[:200], limit=max(1, min(limit, 500)))
+
+
+@app.patch("/api/chats/{chat_id}")
+def update_chat(chat_id: str, body: ChatIn) -> dict:
+    _chat_or_404(chat_id)
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(400, "Send a new title or pinned.")
+    return db.update_chat(chat_id[:36], user_id=auth.user_id(), **fields)
+
+
+@app.delete("/api/chats/{chat_id}")
+def delete_chat(chat_id: str) -> dict:
+    chat = _chat_or_404(chat_id)
+    if db.chat_active_tasks(chat["id"]):
+        raise HTTPException(409, "A job in this chat is still running. End it first, then delete the chat.")
+    ids = db.delete_chat(chat["id"])
+    _forget(ids)
+    return {"ok": True, "deleted_messages": len(ids)}
+
+
+@app.get("/api/chats/{chat_id}/export")
+def export_chat(chat_id: str) -> Response:
+    """The whole chat as a Markdown file: each request with its answer and sources."""
+    chat = _chat_or_404(chat_id)
+    rows = list(reversed(db.list_tasks(conversation_id=chat["id"], limit=1000, user_id=auth.owner_filter())))
+    out = [f"# {chat['name']}", ""]
+    for t in rows:
+        out += [f"## You ({t['created_at'][:16].replace('T', ' ')} UTC)", "", t["request"], "",
+                f"**Agent** ({LABEL_EN.get(t['status'], t['status'])})", "", t["answer"] or t["error"] or "(no answer yet)", ""]
+        out += [f"- {s}" for s in t["sources"] or []] + ([""] if t["sources"] else [])
+    from urllib.parse import quote
+
+    name = files.safe_name(chat["name"])[:60] or "chat"   # may be Arabic: the header gives it in UTF-8 too
+    return Response("\n".join(out), media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename=\"chat.md\"; filename*=UTF-8''{quote(name + '.md')}"})
+
+
+LABEL_EN = {"done": "done", "failed": "failed", "cancelled": "stopped", "queued": "queued", "running": "working"}
+
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str) -> dict:
+    t = _task_or_404(task_id)
+    if t["status"] in db.ACTIVE:
+        raise HTTPException(409, STILL_RUNNING)
+    db.delete_task(task_id)
+    _forget([task_id])
+    return {"ok": True}
+
+
+@app.post("/api/tasks/{task_id}/edit", status_code=201)
+def edit_task(task_id: str, body: EditIn) -> dict:
+    """Change a message: the agent does it again with the new words, and the old message and answer go away."""
+    t = _task_or_404(task_id)
+    if t["status"] in db.ACTIVE:
+        raise HTTPException(409, STILL_RUNNING)
+    new = create_task(NewTask(request=body.request, conversation_id=t["conversation_id"]))
+    db.delete_task(task_id)
+    _forget([task_id])
+    return new
+
+
+@app.post("/api/tasks/{task_id}/retry", status_code=201)
+def retry_task(task_id: str) -> dict:
+    """Ask the same thing again as a new message (the old answer stays to compare)."""
+    t = _task_or_404(task_id)
+    if t["status"] in db.ACTIVE:
+        raise HTTPException(409, STILL_RUNNING)
+    return create_task(NewTask(request=t["request"], conversation_id=t["conversation_id"]))
+
+
 # ---------------------------------------------------------------- voice (Groq: Whisper, a fast talk model, Orpheus)
 
 MAX_AUDIO = 8 * 1024 * 1024

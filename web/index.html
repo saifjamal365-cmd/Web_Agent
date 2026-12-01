@@ -345,7 +345,7 @@ const saveConv = () => { try { conv ? localStorage.setItem(convKey(), conv) : lo
 let conv = loadConv();
 let selected = null, tasks = [], lastShot = 0, detail = null;
 
-// Addresses are relative ("api/...", not "api/..."): the page also works under a path such as /web-agent/.
+// Addresses are relative ("api/...", not "/api/..."): the page also works under a path such as /web-agent/.
 async function api(path, opts = {}) {
   opts.headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
   const r = await fetch(path, opts);

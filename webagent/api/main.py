@@ -4,6 +4,7 @@ Run: uvicorn webagent.api.main:app --port 8020
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -12,7 +13,7 @@ import secrets
 import subprocess
 import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -22,7 +23,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import auth, control, files, scheduler, voice
+from webagent import auth, control, files, scheduler, tracing, voice, voice_call
 from webagent.agent import safety
 from webagent.config import ROOT, settings
 from webagent.store import db
@@ -31,9 +32,26 @@ from webagent.worker import dispatch
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("webagent.api")
 
-app = FastAPI(title="Web Agent", version="1.0.0")
+# FastAPI's own OpenTelemetry request tracing off: our traces go to MLflow, and the voice package asks for it.
+app = FastAPI(title="Web Agent", version="1.0.0",
+              telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 app.add_middleware(auth.AuthMiddleware)   # accounts on: every /api route needs a signed-in person
 WEB = ROOT / "web"
+
+# Voice v2: the live voice call (T2 Agentic Voice), served under /voice. Its routes check their own join tokens,
+# which /api/voice/call/token gives to the signed-in person. Off with WA_VOICE_CALL=0; the v1 voice stays.
+VOICE_CALL = None
+if voice_call.available():
+    try:
+        VOICE_CALL = voice_call.runtime()
+        _voice_router = VOICE_CALL.router()
+        # Started in our lifespan below instead, so a failure there never stops the API.
+        _voice_router.lifespan_context = lambda _app: nullcontext()
+        app.include_router(_voice_router, prefix="/voice")
+    except Exception as exc:   # bad T2V_* settings: say so, keep the rest of the app
+        log.error("Voice v2 is off: %s", exc)
+        VOICE_CALL = None
+_voice_started = False
 
 
 class NewTask(BaseModel):
@@ -84,7 +102,22 @@ async def lifespan(_app: FastAPI):
             if t["status"] in ("queued", "running", "waiting_approval", "waiting_user"):
                 dispatch.submit(t["id"], resume=t["status"] != "queued")
         scheduler.start_inline()
-    yield
+        # The API runs the tasks itself here: make tracing ready now, not during the first task (about 20 s).
+        import threading
+        threading.Thread(target=tracing.warm, daemon=True, name="tracing-warm").start()
+    global _voice_started
+    async with AsyncExitStack() as voice_stack:
+        if VOICE_CALL is not None:
+            try:   # loads the turn models and makes the greetings' sound once (a few seconds)
+                await voice_stack.enter_async_context(VOICE_CALL.lifespan(_app))
+                _voice_started = True
+                log.info("Voice v2 (live call) ready under /voice")
+            except Exception as exc:
+                log.error("Voice v2 could not start, the v1 voice stays: %s", exc)
+        yield
+        _voice_started = False
+        if VOICE_CALL is not None:
+            await voice_call.close_speech()
 
 
 app.router.lifespan_context = lifespan
@@ -100,7 +133,34 @@ def health() -> dict:
     database = db.health()
     queue = dispatch.queue_ok()
     ok = database == "ok" and queue in ("ok", "inline") and bool(settings.groq_api_key)
-    return {"ok": ok, "database": database, "queue": queue, **settings.describe()}
+    info = settings.describe()
+    if _voice_started:   # the story and the v1 voice speak and hear with the call's own voice (voice_call.speak)
+        info["voice"] = voice_call.describe()
+    return {"ok": ok, "database": database, "queue": queue, **info, "voice_call": _voice_started}
+
+
+async def _speak(text: str) -> bytes:
+    """A line read aloud: in the live call's voice when it runs (ElevenLabs v4 Turbo with its key), else Groq."""
+    if _voice_started:
+        t = voice._for_speech(text)
+        try:
+            return await voice_call.speak(t, voice.is_arabic(t))
+        except Exception as exc:
+            log.warning("Voice: the call's voice could not speak, Groq speaks this line: %s", exc)
+    return await run_in_threadpool(voice.speak, text)
+
+
+async def _hear(audio: bytes, name: str, task: dict | None) -> str:
+    """What the person said: with the live call's speech-to-text when it runs (ElevenLabs Scribe v3), else Groq."""
+    if _voice_started and name.endswith(".wav"):
+        try:
+            words, confidence = await voice_call.transcribe(audio)
+            heard = voice.Heard(words)
+            heard.confidence = confidence
+            return heard
+        except Exception as exc:
+            log.warning("Voice: the call's speech-to-text failed, Groq Whisper hears this turn: %s", exc)
+    return await run_in_threadpool(voice.transcribe, audio, name, voice.whisper_prompt(task))
 
 
 @app.post("/api/tasks", status_code=201)
@@ -358,11 +418,35 @@ def voice_info() -> dict:
                       "en": f"{settings.tts_model_en} ({settings.tts_voice_en})"}}
 
 
+class CallTokenIn(BaseModel):
+    conversation_id: str | None = Field(default=None, max_length=36)
+    language: Literal["en", "ar"] | None = None
+
+
+@app.post("/api/voice/call/token")
+def voice_call_token(body: CallTokenIn) -> dict:
+    """Voice v2: a one-use join token (60 s) for a live call, as the signed-in person, in this chat."""
+    if not _voice_started:
+        raise HTTPException(503, "The live voice call is not running on this server.")
+    _own_chat(body.conversation_id)
+    return {"token": voice_call.mint_token(body.conversation_id, body.language)}
+
+
+@app.get("/api/voice/call/{call_id}")
+def voice_call_state(call_id: str) -> dict:
+    """Voice v2: the chat and job a live call works with, so the dashboard can show the job the voice started."""
+    state = voice_call.call_state(call_id[:80])
+    me_ = auth.current()
+    if not state or state["owner"] != (me_["id"] if me_ else voice_call.LOCAL_SUBJECT):
+        return {"conversation_id": None, "task_id": None}
+    return {"conversation_id": state["conv"], "task_id": state["task"]}
+
+
 @app.post("/api/voice/speak")
 async def voice_speak(body: SpeakIn) -> Response:
     """Read a line aloud (the dashboard narrates the agent's steps with this)."""
     try:
-        audio = await run_in_threadpool(voice.speak, body.text)
+        audio = await _speak(body.text)
     except Exception as exc:
         log.warning("Voice speak failed: %s", exc)
         raise HTTPException(502, "The voice could not speak right now.") from exc
@@ -472,12 +556,14 @@ async def voice_narrate(body: NarrateIn) -> dict:
     """The agent's work since `after_step`, told as a short spoken story (not the raw steps, not a list)."""
     t = _task_or_404(body.task_id)
     task = {**t, "steps": db.get_steps(body.task_id), "pending": db.pending_interaction(body.task_id)}
+    # With the live call running, its own chat model tells the story (voice_call.StoryChat), as its voice says it.
+    kw = {"llm": voice_call.StoryChat(asyncio.get_running_loop())} if _voice_started else {}
     text, last = await run_in_threadpool(voice.narrate, task, body.after_step, body.event,
-                                         [x[:400] for x in body.told])
+                                         [x[:400] for x in body.told], **kw)
     spoken = ""
     if text:
         try:
-            wav = await run_in_threadpool(voice.speak, text)
+            wav = await _speak(text)
             spoken = base64.b64encode(wav).decode() if wav else ""
         except Exception as exc:
             log.warning("Voice speak failed: %s", exc)
@@ -503,7 +589,7 @@ async def voice_turn(request: Request, task_id: str | None = None, conversation_
     _own_chat(conversation_id)
     t_start = time.time()
     try:
-        heard = await run_in_threadpool(voice.transcribe, audio, name, voice.whisper_prompt(task))
+        heard = await _hear(audio, name, task)
     except Exception as exc:
         log.warning("Voice transcribe failed: %s", exc)
         raise HTTPException(502, "Could not hear that (speech-to-text failed).") from exc
@@ -543,7 +629,7 @@ async def voice_turn(request: Request, task_id: str | None = None, conversation_
     spoken = ""
     t_speak = time.time()
     try:
-        wav = await run_in_threadpool(voice.speak, turn.reply)
+        wav = await _speak(turn.reply)
         spoken = base64.b64encode(wav).decode() if wav else ""
     except Exception as exc:
         log.warning("Voice speak failed: %s", exc)

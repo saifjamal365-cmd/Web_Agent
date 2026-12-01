@@ -5,8 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-# libatomic1: needed by the Node driver that ships inside the playwright package
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/* \
+# libatomic1: needed by the Node driver that ships inside the playwright package; git: installs the voice package
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 git && rm -rf /var/lib/apt/lists/* \
  && pip install -r requirements.txt \
  && playwright install --with-deps chromium \
  && useradd --create-home --uid 1000 agent \

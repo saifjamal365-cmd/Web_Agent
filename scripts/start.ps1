@@ -30,7 +30,7 @@ if (-not $Inline) {
     # Beat starts the watches (repeated tasks) every minute.
     Open "Web Agent scheduler (Celery Beat)" "& '$py' -m celery -A webagent.worker.celery_app beat -l info -s data\celerybeat-schedule"
 }
-Open "Web Agent API (FastAPI :$port)" "& '$py' -m uvicorn webagent.api.main:app --host 127.0.0.1 --port $port"
+Open "Web Agent API (FastAPI :$port)" "& '$py' -m uvicorn webagent.api.main:app --host 127.0.0.1 --port $port --loop asyncio:SelectorEventLoop"
 if ($MLflow) {
     Open "MLflow UI (:5000)" "& '$root\.venv\Scripts\mlflow.exe' ui --backend-store-uri sqlite:///data/mlflow.db --port 5000"
 }

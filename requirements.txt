@@ -21,3 +21,5 @@ python-docx>=1.1
 pywinauto>=0.6.8; sys_platform == "win32"
 pillow>=10
 litellm>=1.60          # MLflow judges and issue detection via Groq (scripts/eval_traces.py)
+# Voice v2: the live voice call (T2 Agentic Voice), pinned to a tested commit. Needs git to install.
+t2-agentic-voice @ git+https://github.com/malsaif-T2/t2-agentic-voice.git@8eb1e937e170aadd3fd0c7e6e365cfc83e86d54d#subdirectory=packages/t2-agentic-voice

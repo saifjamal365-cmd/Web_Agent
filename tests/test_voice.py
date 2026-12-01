@@ -139,7 +139,9 @@ def test_the_story_does_not_repeat_itself_and_the_end_is_always_said():
         {"n": 2, "tool": "back", "why": "العودة لصفحة الرياض", "result": "Went back"}]}
     again = TalkLLM({"say": "الحرارة 28 نهارًا و17 بالليل."})
     text, _ = V.narrate(task, 1, told=["بكرا بالرياض 28 بالنهار و17 بالليل."], llm=again)
-    assert text == "العودة لصفحة الرياض" and len(again.seen) == 1       # said before: not again
+    assert text == "" and len(again.seen) == 1       # said before: not again, and no robotic step note instead
+    first, _ = V.narrate(task, 1, told=[], llm=TalkLLM({"say": ""}))
+    assert first == "العودة لصفحة الرياض"            # the first line of a job may be the step's own note
     done = {**task, "status": "done", "answer": " ".join(f"Model {i}: {i}00 JOD, {i}6 GB." for i in range(1, 8))}
     long = "، ".join(f"Model {i} بـ {i}00 دينار و{i}6 جيجا" for i in range(1, 8))
     text, _ = V.narrate(done, 2, event="done", llm=TalkLLM({"say": long}))
@@ -393,3 +395,15 @@ def test_speak_route_returns_wav(voice_client):
     r = voice_client.post("/api/voice/speak", json={"text": "Opening Amazon"})
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content[:4] == b"RIFF"
     assert voice_client.get("/api/voice").json()["hear"] == "whisper-large-v3-turbo"
+
+
+def test_the_end_does_not_repeat_a_result_told_a_moment_ago():
+    """Scenario 1 Dec: "Amman's population is 4,920,100" was told, and 2 s later told again as the end."""
+    done = {"request": "population of Amman", "status": "done", "answer": "About 5 million (4,920,100 in 2024).",
+            "steps": [{"n": 1, "tool": "extract", "why": "read the page", "result": "Population 4,920,100 (2024)"}]}
+    again = TalkLLM({"say": "Amman has 4,920,100 people (2024)."})
+    text, _ = V.narrate(done, 1, event="done", told=["Amman's population is 4,920,100 according to 2024."], llm=again)
+    assert text == "That's it, the result is on the screen."
+    fresh, _ = V.narrate(done, 1, event="done", told=["I'm opening Wikipedia."],
+                         llm=TalkLLM({"say": "Amman has about 5 million people."}))
+    assert fresh == "Amman has about 5 million people."

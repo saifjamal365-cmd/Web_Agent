@@ -41,6 +41,7 @@ _enabled = False
 
 # Which part of the agent is talking now (a node or a tool): names the model calls it makes.
 _who: contextvars.ContextVar[str] = contextvars.ContextVar("wa_trace_who", default="")
+_quiet: contextvars.ContextVar[bool] = contextvars.ContextVar("wa_trace_quiet", default=False)
 
 ROLES = {
     "recall": "memory",
@@ -83,6 +84,16 @@ def setup(uri: str | None = None, force: bool = False) -> bool:
     except Exception as exc:
         log.warning("MLflow tracing is off: %s", exc)
     return _enabled
+
+
+def warm() -> None:
+    """Make tracing ready before the first task: import MLflow, open its store and this agent version (about 20 s,
+    once). Run at start in a thread: without it the first task after a start waited that long before its first step."""
+    try:
+        if setup():
+            _use_experiment("user")
+    except Exception as exc:   # only a speed-up
+        log.debug("Tracing warm-up failed: %s", exc)
 
 
 def enabled() -> bool:
@@ -243,7 +254,7 @@ def span(name: str, kind: str = "UNKNOWN", inputs: Any = None, who: str | None =
     """A span under the current one. `who` names the part talking inside it (for the model calls it makes)."""
     token = _who.set(who) if who is not None else None
     try:
-        if not _enabled:
+        if not _enabled or _quiet.get():
             yield _Handle()
             return
         import mlflow
@@ -268,6 +279,12 @@ def span(name: str, kind: str = "UNKNOWN", inputs: Any = None, who: str | None =
 
 def who() -> str:
     return _who.get()
+
+
+def quiet() -> None:
+    """No spans in this thread: work done before the task's trace starts (the early plan) would else open a
+    trace of its own. The caller adds a span for it later, inside the task's trace."""
+    _quiet.set(True)
 
 
 def _safe(fn: Callable, *args) -> Any:

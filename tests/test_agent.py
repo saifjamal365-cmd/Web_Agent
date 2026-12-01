@@ -519,3 +519,30 @@ def test_a_new_instruction_ends_a_pause(site_url):
     threading.Thread(target=person, daemon=True).start()
     out = run_task(t["id"], llm=llm, poll=0.1)
     assert out["status"] == "done" and out["answer"].startswith("ok"), out
+
+
+def _is_plan(user):
+    from webagent.agent.graph import _plan_prompt
+    return user == _plan_prompt({"task": "What does the Aero Laptop cost on the test shop?"})
+
+
+def test_plan_is_made_while_the_browser_opens(site_url):
+    """The browser takes about 5 s to open. The plan (a model call) is made at the same time in a side thread,
+    and the plan step uses it: one plan call, not two, and the plan is ready before the browser."""
+    from webagent.runner import default_browser
+
+    seen = {}
+    llm = FakeLLM([("finish", {"answer": "Done."})])
+
+    def slow_browser(task_id):
+        time.sleep(1.0)   # a slow browser start
+        seen["plan calls when the browser was ready"] = sum(1 for c in llm.calls if c["json"] and _is_plan(c["user"]))
+        return default_browser(task_id)
+
+    t = db.create_task("What does the Aero Laptop cost on the test shop?", None, None)
+    out = run_task(t["id"], llm=llm, poll=0.1, browser_factory=slow_browser)
+    assert out["status"] == "done", out
+    assert out["plan"] == ["Open the shop", "Find the item", "Answer"]
+    assert seen["plan calls when the browser was ready"] == 1          # made while the browser opened
+    plan_calls = [c for c in llm.calls if c["json"] and _is_plan(c["user"])]
+    assert len(plan_calls) == 1                                          # and used, not made again

@@ -355,6 +355,55 @@ messages" after Instagram stays in Instagram); words said while it waits for a y
 Each spoken turn is written to `data/voice.jsonl` (heard, confidence, action, reply, time) to see what went wrong;
 `WA_VOICE_LOG=` (empty) turns that off.
 
+### Voice v2: a live call (T2 Agentic Voice)
+
+With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) package installed (in
+`requirements.txt`, pinned to a tested commit), **Voice** opens a live call instead of the v1 turns above:
+
+- **The call** is WebRTC between the browser and the API (`/voice/*`, the package's routes). The package hears
+  when you have finished a turn (Silero VAD + Smart Turn v3, on the CPU), so a pause mid-sentence is not cut;
+  you can talk over the voice (it lowers, then stops) or press **Stop** / Esc. The first words come back about
+  1 s after you finish. **عربي / English** calls again in the other language; Saudi Arabic and English voices.
+- **The brain** is the package's talker (Groq `openai/gpt-oss-120b`) with our agent as its tools
+  (`webagent/voice_call.py`): `task_status`, `start_task`, `tell_agent` (an answer to the agent's question, or a
+  change), `pause_task` / `resume_task` / `stop_task`, `decline_step`, and the action `approve_step`. Approving
+  reads back the step that really waits (from our database, not the model's words) and needs your clear yes;
+  payments are never approved by voice. The tools run as the caller of the call (a signed, one-use join token
+  from `/api/voice/call/token`), with the same owner checks as the dashboard. A job the voice starts opens on
+  the screen. A new job starts only when the caller's words of that turn ask for it (one of its main words);
+  else the voice asks, and "continue" with nothing running offers to start the chat's last job again.
+  **Moving on:** a new, different job while one runs stops the old one and starts the new one (the voice says
+  both); a job that already has its answer is left to finish, and one waiting for your answer or approval is not
+  replaced. A short follow-up like "طيب، وجدة؟" ("and Jeddah?") while a job runs is added to that job; after it
+  ended, it starts the same kind of job for the new name. "Wait" / "استنى" pauses (never cancels), "continue" /
+  "كمل" carries on. Every call tool writes one log line (`Voice tool ...`: what was heard, what came of it).
+- **The story** of the agent's steps plays between turns. The call's mic stays open, so the call always hears your
+  whole sentence; a small talk detector in the page stops a story line the moment you start talking (about 0.2 s)
+  and holds the next one while you talk, and the story also stops when the call starts to think or speak: one voice
+  at a time. A story line you cut is told again with the next news; a line that waited is dropped when it is
+  more than 15 s old or belongs to a job you moved away from. The wait is never dead air: the agent tells its plan in one sentence as soon as it is made, a soft
+  two-note sound plays after 3 s of quiet, and a short "still on it" line after 12 s. It uses the call's own parts, built by the package from the same settings: the call's
+  chat model tells it, the call's voice says it (in Saudi Arabic or English), and the package's clause cache keeps
+  each line, so one said before plays again with no request. The v1 voice (when a call cannot connect) hears and
+  speaks with the call's parts too. So you hear one voice, not two. If one of them fails, Groq takes that line.
+- **Providers**: hear with ElevenLabs **Scribe v3**, think with Groq **`openai/gpt-oss-120b`** (up to 2048 tokens an
+  answer, thinking included, so a longer answer is not cut: `T2V_LLM__MAX_OUTPUT_TOKENS`), speak with
+  ElevenLabs **v4 Turbo** (the package's defaults, its best for Arabic) when `T2V_ELEVENLABS__API_KEY` is set;
+  without it, Groq only (Whisper to hear, Orpheus to speak). `/api/health` shows which (`voice`). The package's other
+  providers (Speechmatics, Cohere, Telnyx, HUMAIN, Nabrah, OpenAI) are used only when chosen with
+  `T2V_STT__PROVIDER`, `T2V_TTS__PROVIDER` or `T2V_LLM__PROVIDER`; their keys are not needed otherwise.
+- **Windows**: the API must run on a selector event loop (`--loop asyncio:SelectorEventLoop`, which
+  `scripts\start.ps1` adds). On a server, browsers on other networks need a TURN relay (`T2V_SERVER__ICE_SERVERS`,
+  `T2V_SERVER__TURN_SECRET`): WebRTC needs UDP. If the call cannot connect in 20 s, the page falls back to the v1
+  voice. `WA_VOICE_CALL=0` turns v2 off. The call's runtime keeps its files in `data/voice/` (its join key, an
+  outbox of approvals, caches of spoken phrases and of the story's lines).
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/api/voice/call/token` | `{conversation_id?, language?}` → `{token}`: a join token (60 s, one use) for the signed-in person |
+| GET | `/api/voice/call/{call_id}` | `{conversation_id, task_id}`: the chat and job a call works with (its owner only) |
+| * | `/voice/join`, `/voice/offer`, `/voice/client/1/t2v-client.js`, `/voice/health` | The package's call routes |
+
 ## Configuration
 
 See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`, `DATABASE_URL`, `REDIS_URL`,

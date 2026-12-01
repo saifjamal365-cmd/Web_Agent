@@ -104,10 +104,8 @@ class Settings:
     # Off by default on a PC (one person); docker-compose.yml turns it on for the server.
     accounts: bool = field(default_factory=lambda: _env("WA_ACCOUNTS", "0") == "1")
     session_days: int = field(default_factory=lambda: int(_env("WA_SESSION_DAYS", "30")))
-    # Who may have an account (accounts on): emails at these domains (comma list, a subdomain counts too; "*" =
-    # anyone), plus single addresses in WA_SIGNUP_EMAILS. Kept in the server's .env: the repository is public.
+    # Who may have an account (accounts on): only emails at these domains (comma list, a subdomain counts too).
     signup_domains: tuple = field(default_factory=lambda: _csv(_env("WA_SIGNUP_DOMAINS", "t2.sa")))
-    signup_emails: tuple = field(default_factory=lambda: _csv(_env("WA_SIGNUP_EMAILS", "")))
     agent_edge_port: int = field(default_factory=lambda: int(_env("WA_AGENT_EDGE_PORT", "9333")))
     agent_edge_profile: Path = field(default_factory=lambda: Path(_env(
         "WA_AGENT_EDGE_PROFILE", str(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "WebAgent" / "edge-profile"))))

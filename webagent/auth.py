@@ -34,21 +34,17 @@ def enabled() -> bool:
 
 
 def email_allowed(email: str | None) -> bool:
-    """May this email have an account? Its domain is in WA_SIGNUP_DOMAINS (or a subdomain of one), or the address
-    is in WA_SIGNUP_EMAILS. "*" in the domains lets anyone in."""
+    """May this email have an account? Only if its domain is in WA_SIGNUP_DOMAINS (default t2.sa) or a subdomain
+    of one. There are no exceptions."""
     email = (email or "").strip().lower()
     _, at, domain = email.rpartition("@")
     if not at or not domain:
         return False
-    if email in settings.signup_emails or "*" in settings.signup_domains:
-        return True
     return any(domain == d or domain.endswith("." + d) for d in settings.signup_domains)
 
 
 def who_may_sign_up() -> str:
-    """For the sign-up page (the single allowed addresses are never shown)."""
-    if "*" in settings.signup_domains:
-        return ""
+    """For the sign-up page: "@t2.sa"."""
     return " or ".join("@" + d for d in settings.signup_domains)
 
 

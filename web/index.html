@@ -345,6 +345,9 @@ const loadConv = () => { try { return localStorage.getItem(convKey()) || ""; } c
 const saveConv = () => { try { conv ? localStorage.setItem(convKey(), conv) : localStorage.removeItem(convKey()); } catch {} };
 let conv = loadConv();
 let selected = null, tasks = [], lastShot = 0, detail = null;
+// Goes up each time you switch chat or task. A refresh started before the switch drops its answers: live 3 Dec,
+// pressing "New chat" while a slow refresh was on its way brought the old chat's task back on the right.
+let view = 0;
 
 // Addresses are relative ("api/...", not "/api/..."): the page also works under a path such as /web-agent/.
 async function api(path, opts = {}) {
@@ -492,6 +495,7 @@ document.addEventListener("click", e => { const l = $("#needslist");
 
 // Open a task (in any chat) and show its card again.
 function openTask(c, id) {
+  view++;
   if (c && c !== conv) { conv = c; saveConv(); }
   selected = id; lastShot = 0; chatSig = ""; $("#askcard").dataset.key = ""; refresh();
 }
@@ -585,8 +589,11 @@ function updateShot(d) {
 }
 
 async function refresh() {
+  const v = view;
   try {
-    waitingAll = (await api("api/tasks?limit=50")).filter(t => t.status === "waiting_user" || t.status === "waiting_approval");
+    const all = await api("api/tasks?limit=50");
+    if (v !== view) return;   // you switched chat meanwhile: the newer refresh shows it
+    waitingAll = all.filter(t => t.status === "waiting_user" || t.status === "waiting_approval");
     const nb = $("#needs");
     if (waitingAll.length) {
       nb.hidden = false;
@@ -595,10 +602,16 @@ async function refresh() {
       nb.onclick = () => waitingAll.length > 1 ? toggleNeeds() : openTask(waitingAll[0].conversation_id, waitingAll[0].id);
       if (!$("#needslist").hidden) renderNeeds();
     } else { nb.hidden = true; $("#needslist").hidden = true; }
-    tasks = conv ? await api(`api/tasks?conversation_id=${encodeURIComponent(conv)}&limit=50`) : [];
+    const got = conv ? await api(`api/tasks?conversation_id=${encodeURIComponent(conv)}&limit=50`) : [];
+    if (v !== view) return;
+    tasks = got;
     if (!selected && tasks.length) selected = tasks[0].id;
     renderChat(); renderChats();
-    if (selected) { detail = await api(`api/tasks/${selected}`); renderDetail(detail); updateShot(detail); voiceWatch(detail); }
+    if (selected) {
+      const d = await api(`api/tasks/${selected}`);
+      if (v !== view) return;
+      detail = d; renderDetail(detail); updateShot(detail); voiceWatch(detail);
+    }
     renderTakeover(selected ? detail : null);
   } catch (e) { console.warn(e); }
 }
@@ -617,7 +630,7 @@ $("#ask").onsubmit = async e => {
       const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
       conv = t.conversation_id; selected = t.id;
     }
-    saveConv();
+    view++; saveConv();
     lastShot = 0; $("#q").value = "";
   } catch (err) { alert("Could not start the task: " + err.message); }
   $("#send").disabled = false; refresh(); refreshWatches(); refreshChats();
@@ -649,7 +662,7 @@ function clearDetail() {
   $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#downloads").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none";
 }
 function openChat(id, keepList = false) {
-  conv = id || ""; saveConv(); clearDetail(); tasks = [];
+  view++; conv = id || ""; saveConv(); clearDetail(); tasks = [];
   if (narrow() && !keepList) setListOpen(false, false);   // a phone: show the chat you picked
   refresh(); renderChats();
 }
@@ -1224,8 +1237,8 @@ async function sendTurn(wav) {
     V.hold = null; V.lastStory = Date.now();
     V.confirming = d.done === "confirm" ? {t: d.confirm, at: Date.now()} : null;   // "do you mean...?": your next words answer it
     showLine("#vyou", "You", d.heard); showLine("#vagent", "Agent", d.reply);
-    if (d.task_id && d.task_id !== selected) { selected = d.task_id; lastShot = 0; chatSig = ""; }
-    if (d.conversation_id && d.conversation_id !== conv) { conv = d.conversation_id; saveConv(); }
+    if (d.task_id && d.task_id !== selected) { view++; selected = d.task_id; lastShot = 0; chatSig = ""; }
+    if (d.conversation_id && d.conversation_id !== conv) { view++; conv = d.conversation_id; saveConv(); }
     if (d.audio && V.on && !V.hearing) play(b64blob(d.audio), d.reply, true);
     refresh();
   } catch (e) { showLine("#vagent", "Agent", "Voice error: " + e.message); }
@@ -1297,7 +1310,7 @@ $("#authform").onsubmit = async e => {
     if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail || []).map(d => d.msg.replace(/^Value error, /, "")).join(" ") || r.statusText);
     $("#a-pass").value = "";
     await checkAuth();
-    conv = loadConv(); selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = "";
+    view++; conv = loadConv(); selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = "";
     refresh(); refreshWatches(); refreshFiles();
   } catch (err) { $("#a-err").textContent = err.message; }
   $("#a-go").disabled = false;
@@ -1305,7 +1318,7 @@ $("#authform").onsubmit = async e => {
 $("#logout").onclick = async () => {
   if (V.on) voiceOff();
   try { await fetch("api/auth/logout", {method: "POST"}); } catch {}
-  me = null; conv = ""; selected = null; detail = null; tasks = []; chatSig = "";
+  view++; me = null; conv = ""; selected = null; detail = null; tasks = []; chatSig = "";
   $("#chat").innerHTML = ""; $("#chat").dataset.html = ""; $("#who").hidden = $("#logout").hidden = true; renderTakeover(null);
   showAuth("in");
 };

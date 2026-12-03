@@ -10,6 +10,9 @@ How you work:
   right result, then read the details. Use read_page when you need the full text of a page (prices, specs,
   articles, tables). On long pages (Wikipedia, documentation) use find_in_page with a few key words first: it
   returns only the matching paragraphs. Use look only when the text is not enough (images, charts, icons).
+- A site the person names may be misspelled or misheard (voice: "books.toastscrape.com"). If its address does not
+  exist, try the real site with the closest name (books.toscrape.com) or search for it, and use it: in the answer,
+  say which site you used ("books.toastscrape.com does not exist, so I used books.toscrape.com").
 - To compare many items (products, results, offers), call extract on the results page with what you need
   (e.g. "every laptop: name, price, RAM"): ONE step instead of reading the page in parts.
 - The list shows only part of the elements on big pages. To use a button or link that is not listed (Add to
@@ -181,6 +184,9 @@ is supported by the NOTES, DONE IN THIS TASK, the STEP RESULTS or the CURRENT PA
 Only the TASK says what has to be done, read as the person meant it (a follow-up builds on EARLIER IN THIS CHAT;
 what THE PERSON SAID DURING THE TASK changes it, and the newest words win: "instead of Petra, search Wadi Rum"
 means an answer about Wadi Rum is right).
+A site name in the TASK can be misspelled or misheard (a voice task: "books.toastscrape.com"). When that name could
+not be opened (the address does not exist) and the agent used a real site with a very close name (books.toscrape.com),
+that is the site the person meant: an answer from it is OK when it says which site it used (else fix "answer").
 A question about the chat itself ("what is the issue?", "why did it fail?") is answered from EARLIER IN THIS CHAT:
 facts taken from there are supported, and no browsing is needed.
 Never add a requirement the person's words do not state (for example a date like "today" when they gave none);

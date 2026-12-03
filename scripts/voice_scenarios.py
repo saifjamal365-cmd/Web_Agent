@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 from webagent import voice  # noqa: E402
 from webagent.store import db  # noqa: E402
 
-HERE = Path(REPO) / "data" / "voice_scenarios"
+HERE = Path(REPO).resolve() / "data" / "voice_scenarios"   # absolute: Edge reads the fake-mic file from its own folder
 HERE.mkdir(parents=True, exist_ok=True)
 LONG_STORY = ("أنا الآن أفتح صفحة ويكيبيديا لمدينة الرياض، وبعدها أقرأ الجدول اللي فيه عدد السكان والمساحة، "
               "وبعدين أقارن الأرقام مع آخر تقدير رسمي عشان أعطيك أدق رقم ممكن، وإذا لقيت فرق بين المصادر بقولك عنه.")
@@ -119,9 +119,11 @@ def run(s: dict) -> dict:
               play(await r.blob(), text, false); }""", text)
         time.sleep(max(0, s["secs"] - (time.time() - t0)))
         log = page.evaluate("() => __log")
-        page.click("#mic"); time.sleep(1.5); b.close()
+        page.click("#mic"); time.sleep(1.5)   # the end-call button
+        hung_up = page.evaluate("() => ({live: !!V.live, on: V.on, mic_on: document.querySelector('#mic').classList.contains('on')})")
+        b.close()
     time.sleep(1)
-    out = {"name": s["name"], "about": s["about"], "log": log, "tools": tool_lines(offset), "page_errors": errors,
+    out = {"name": s["name"], "about": s["about"], "log": log, "hung_up": hung_up, "tools": tool_lines(offset), "page_errors": errors,
            "tasks": [{k: t.get(k) for k in ("id", "status", "request", "answer", "created_at")} for t in tasks_since(since)]}
     checks = []
     for label, fn in s["checks"]:
@@ -132,6 +134,7 @@ def run(s: dict) -> dict:
             label += f" (check error {type(exc).__name__}: {exc})"
         checks.append({"check": label, "ok": ok})
     checks.append({"check": "no page errors", "ok": not errors})
+    checks.append({"check": "the end-call button ended the call (mic off)", "ok": not any(hung_up.values())})
     out["checks"] = checks
     out["passed"] = all(c["ok"] for c in checks)
     settle()
@@ -166,6 +169,15 @@ def only_wikipedia(task_id) -> bool:
 
 def first_t(o, key, test=lambda v: True):
     return next((e["t"] for e in o["log"] if key in e and test(e[key])), None)
+
+
+def first_reply_in(o) -> float:
+    """Seconds from the caller's first request ending (the talk detector going quiet, which is 0.7 s after the last
+    sound) to the call starting to speak again."""
+    talked = first_t(o, "talking", lambda v: v is True)
+    stop = next(e["t"] for e in o["log"] if e.get("talking") is False and e["t"] > talked)
+    speak = next(e["t"] for e in o["log"] if e.get("state") == "speaking" and e["t"] > stop - 0.7)
+    return round(speak - (stop - 0.7), 1)
 
 
 SCENARIOS = [
@@ -242,6 +254,14 @@ SCENARIOS = [
                 ("the call heard 'Stop' or 'find'", lambda o: any("top" in y or "ind" in y for y in says(o, "you")
                                                                   if "Amman" in y)),
                 ("the Amman job started", lambda o: any("Amman" in t["request"] for t in o["tasks"]))]},
+    {"name": "en_book", "lang": "en", "secs": 110, "about": "English: a book price by voice (WAQ-74)",
+     "lines": [(12, "What is the price of the book Sharp Objects on books.toscrape.com?")],
+     "checks": [("one job started", lambda o: len(o["tasks"]) == 1),
+                ("the job finished", lambda o: o["tasks"][0]["status"] == "done"),
+                ("the answer has 47.82", lambda o: "47.82" in (o["tasks"][0]["answer"] or "")),
+                ("the price was said on the call", lambda o: any("47" in p["play"] for p in plays(o))
+                 or any("47" in c for c in says(o, "call"))),
+                ("first spoken reply under 3 s after the caller stops", lambda o: first_reply_in(o) < 3)]},
     {"name": "en_weather_riyadh", "lang": "en", "secs": 110, "about": "English: the weather in Riyadh (WAQ-110)",
      "lines": [(12, "I need the weather in Riyadh now.")],
      "checks": [("one job started", lambda o: len(o["tasks"]) == 1),

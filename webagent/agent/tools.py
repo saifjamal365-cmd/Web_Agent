@@ -165,7 +165,9 @@ class Look(BaseModel):
                                               "instead of the page")
     ref: str = Field(default="", description="To see ONE picture on the page: the ref of that picture or of the link "
                                              "around it (from the element list). Only that picture is shown to the "
-                                             "vision model, not the captions and links around it.")
+                                             "vision model, not the captions and links around it. For small "
+                                             "pictures in an item (star ratings, badges): the ref of the item's "
+                                             "title link shows that item's card big.")
     why: str = WHY
 
 

@@ -1460,7 +1460,11 @@ def test_a_click_that_opens_a_picture_looks_at_it_in_code():
     ctx = graph.Ctx(task_id="t-opened", browser=_PictureBrowser(), llm=llm)
     text, tokens = graph._look_at_opened_picture(ctx, {"task": PHOTO_TASK})
     assert "File:Al_Deir_Petra.JPG" in text and graph.OPENED_LOOK in text and "Monastery" in text and tokens == 42
-    assert _sent_image(llm) == (vision.PICTURE_PROMPT + PHOTO_TASK, b"crop")
+    # only "describe", never the task: its place name made the model write "the Treasury" (server eval 3 Dec)
+    assert _sent_image(llm) == (vision.DESCRIBE_PROMPT + "English", b"crop")
+    assert "Petra" not in _sent_image(llm)[0] and "file name" in text
+    graph._look_at_opened_picture(ctx, {"task": "ماذا تُظهر الصورة الرئيسية في مقال البتراء؟"})
+    assert _sent_image(llm)[0] == vision.DESCRIBE_PROMPT + "Arabic"
     # it counts as a look: the "look now" rules stop, and the checker sees it
     click = {"n": 3, "tool": "click", "ok": True, "args": {"ref": "e30"}, "result": "Now at " + AL_DEIR + text,
              "url": AL_DEIR}
@@ -1563,3 +1567,14 @@ def test_picture_check_gives_the_file_name_of_the_picture_looked_at():
     assert "ref e20: file File:Al_Deir_Petra.JPG; vision: NOT looked at" in users[-1] and "Treasury_petra_crop" in users[-1]
     ok, _ = _picture_check("The Monastery (Ad Deir).", [opened, looked], verdict='{"ok": true}')
     assert ok == ""
+
+
+def test_an_opened_picture_says_where_it_is_on_the_page():
+    # server eval 3 Dec (WAQ-98): "the main photo" is picture 1; the answer came from a picture lower on the page
+    from webagent.agent import graph
+    top, low = graph._place_text((1, 40)), graph._place_text((7, 40))
+    assert "picture 1 of 40" in top and "main photo" in top and "picture 7 of 40" in low and "not the first" in low
+    click = {"tool": "click", "ok": True, "args": {"ref": "e33"}, "url": AL_DEIR,
+             "result": "Now at " + AL_DEIR + " " + top}
+    assert graph._picture_evidence({"steps": [click]})[0].startswith(
+        "ref e33: picture 1 of 40 on the page, file File:Al_Deir_Petra.JPG; vision: NOT looked at")

@@ -53,6 +53,7 @@ class AgentState(TypedDict, total=False):
     task: str
     start_url: str
     history: list[dict]       # earlier questions and answers in the same chat
+    chat_page: str            # the page the last message in this chat ended on (this task starts there)
     lessons: list[str]
     plan: list[str]
     notes: list[dict]
@@ -203,6 +204,11 @@ def recall(state: AgentState, config) -> dict:
     return out
 
 
+CHAT_PAGE = ("That is where the last message in this chat ended. Words like search, find, open, add or buy with no "
+             "other site named mean: do it on THIS site (its own search box and links), not with web_search or "
+             "another site. Use web_search only when the task asks about something this site does not have.")
+
+
 def _plan_prompt(state: dict) -> str:
     user = f"TASK: {state['task']}\n{_today_line()}\n"
     if state.get("history"):
@@ -211,6 +217,8 @@ def _plan_prompt(state: dict) -> str:
         user += "LESSONS:\n" + "\n".join(f"- {l}" for l in state["lessons"]) + "\n"
     if state.get("start_url"):
         user += f"The browser is already at {state['start_url']}\n"
+    if state.get("chat_page"):
+        user += CHAT_PAGE + "\n"
     return user
 
 
@@ -480,6 +488,8 @@ def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> 
     if state.get("history"):
         parts.append("EARLIER IN THIS CHAT (for follow-up questions):\n" + "\n".join(
             f"- Q: {h['request']}\n  A: {(h.get('answer') or '')[:600]}" for h in state["history"]))
+    if state.get("chat_page"):
+        parts.append(f"This task started at {state['chat_page']}. " + CHAT_PAGE)
     if state.get("lessons"):
         parts.append("LESSONS FROM EARLIER TASKS:\n" + "\n".join(f"- {l}" for l in state["lessons"]))
     parts.append("PLAN:\n" + "\n".join(f"{i + 1}. {p}" for i, p in enumerate(state.get("plan") or [])))

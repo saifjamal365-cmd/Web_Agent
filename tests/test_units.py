@@ -1578,3 +1578,26 @@ def test_an_opened_picture_says_where_it_is_on_the_page():
              "result": "Now at " + AL_DEIR + " " + top}
     assert graph._picture_evidence({"steps": [click]})[0].startswith(
         "ref e33: picture 1 of 40 on the page, file File:Al_Deir_Petra.JPG; vision: NOT looked at")
+
+
+def test_a_follow_up_in_a_chat_starts_on_the_page_the_last_message_ended_on(monkeypatch):
+    # live 3 Dec: "open amazon", then "search about Iphone 15 pro max" started on a blank page and searched Wikipedia
+    from webagent import runner
+    from webagent.agent import graph
+    earlier = [{"id": "t1", "request": "open amazon", "answer": "Amazon homepage is open."}]
+    monkeypatch.setattr(runner.db, "conversation_history", lambda chat, before: earlier)
+    monkeypatch.setattr(runner.db, "get_steps", lambda tid: [
+        {"tool": "go_to", "url": "https://www.amazon.com/"}, {"tool": "learn", "url": ""}])
+    task = {"conversation_id": "c1", "request": "search about Iphone 15 pro max", "start_url": ""}
+    cmd = runner.start_command(task, "t2")
+    assert cmd["start_url"] == cmd["chat_page"] == "https://www.amazon.com/"
+    assert cmd["history"][0]["url"] == "https://www.amazon.com/"
+    assert "THIS site" in graph._plan_prompt(cmd) and "THIS site" in graph._render(cmd, "")
+    # a request that names its own site, or a task with its own start page, does not
+    other = runner.start_command({**task, "request": "search noon.com for iphone 15"}, "t2")
+    assert not other["start_url"] and "chat_page" not in other
+    own = runner.start_command({**task, "start_url": "https://www.ebay.com/"}, "t2")
+    assert own["start_url"] == "https://www.ebay.com/" and "chat_page" not in own
+    # the first message of a chat starts empty
+    monkeypatch.setattr(runner.db, "conversation_history", lambda chat, before: [])
+    assert runner.start_command(task, "t2")["start_url"] == ""

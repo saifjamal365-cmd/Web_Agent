@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Callable
@@ -25,14 +26,31 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
     out = []
     for h in db.conversation_history(conversation_id, task_id):
         answer = h.get("answer") or ""
+        steps = db.get_steps(h["id"]) if h.get("id") else []
         used = list(dict.fromkeys(str((s.get("args") or {}).get("file") or "").strip()
-                                  for s in db.get_steps(h["id"])
-                                  if s.get("tool") in ("look", "read_file", "upload_file"))) if h.get("id") else []
+                                  for s in steps if s.get("tool") in ("look", "read_file", "upload_file")))
         used = [u for u in used if u]
         if used:
             answer += f"\n  (files used: {', '.join(used[:5])})"
-        out.append({"request": h["request"], "answer": answer})
+        pages = [s.get("url") for s in steps if str(s.get("url") or "").startswith("http")]
+        out.append({"request": h["request"], "answer": answer, "url": pages[-1] if pages else ""})
     return out
+
+
+# A request that names its own site or address does not start on the chat's last page.
+OTHER_PLACE = re.compile(r"https?://|www\.|\b[a-z0-9-]+\.(com|net|org|sa|eg|io|co|gov|edu)\b", re.I)
+
+
+def start_command(task: dict, task_id: str) -> dict:
+    """What a task starts with. A follow-up in a chat starts on the page the last message ended on: each task has its
+    own new browser, so after "open amazon" the next message "search about iPhone 15 pro max" started on a blank page
+    and searched the web, then Wikipedia (live 3 Dec)."""
+    history = earlier_turns(task["conversation_id"], task_id)
+    cmd = {"task_id": task_id, "task": task["request"], "start_url": task.get("start_url") or "", "history": history}
+    last = history[-1].get("url") if history else ""
+    if not cmd["start_url"] and last and not OTHER_PLACE.search(task["request"]):
+        cmd["start_url"] = cmd["chat_page"] = last
+    return cmd
 
 
 def default_browser(task_id: str) -> BrowserSession:
@@ -253,9 +271,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
     if task.get("user_id"):  # the agent sees only its owner's files
         files.use_inbox(task_id, files.inbox(task["user_id"]))
     try:
-        start = None if resume else {"task_id": task_id, "task": task["request"],
-                                     "start_url": task.get("start_url") or "",
-                                     "history": earlier_turns(task["conversation_id"], task_id)}
+        start = None if resume else start_command(task, task_id)
         early = start_plan_early(llm, start) if start else None   # the plan is made while the browser opens
         browser = (browser_factory or default_browser)(task_id)
 
@@ -299,8 +315,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
         else:
             if resume or (saved and saved.values):
                 ctx.early_plan = None   # no early plan for a task that goes on from an old checkpoint
-            cmd = start or {"task_id": task_id, "task": task["request"], "start_url": task.get("start_url") or "",
-                            "history": earlier_turns(task["conversation_id"], task_id)}
+            cmd = start or start_command(task, task_id)
         result: dict = {}
         with tracing.task_trace(task_id, task["request"], source=task.get("source") or "user",
                                 conversation_id=task.get("conversation_id")) as trace:

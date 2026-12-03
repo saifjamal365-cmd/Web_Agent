@@ -282,6 +282,23 @@ STATE_JS = r"""el => {
   const v = el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') : el.getAttribute('aria-selected');
   return v === null ? null : v === 'true';
 }"""
+
+# The biggest loaded picture in view (at least 120x120 px and 4% of the screen), or null: for picture_shot.
+BIGGEST_PICTURE_JS = r"""() => {
+  const vw = innerWidth, vh = innerHeight;
+  let best = null, bestArea = 0;
+  for (const img of document.querySelectorAll('img')) {
+    if (!img.complete || !img.naturalWidth) continue;
+    const st = getComputedStyle(img);
+    if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) continue;
+    const r = img.getBoundingClientRect();
+    const w = Math.min(r.right, vw) - Math.max(r.left, 0), h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+    if (w < 120 || h < 120) continue;
+    const area = w * h;
+    if (area > bestArea) { best = img; bestArea = area; }
+  }
+  return best && bestArea >= 0.04 * vw * vh ? best : null;
+}"""
 READ_JS = READ_JS.replace("MAIN_CONTENT()", MAIN_CONTENT_JS.strip() + "()")
 
 # Real tables (<table>, role=table/grid) as rows of cells, with a caption or the heading above them.
@@ -1240,6 +1257,34 @@ class BrowserSession:
             except Exception:
                 pass
         return self.page.screenshot(type="jpeg", quality=quality, full_page=full_page, timeout=15000)
+
+    def picture_shot(self, ref: str = "", wait_ms: int = 3000) -> bytes | None:
+        """A screenshot of ONE picture, cut out of the page: the element `ref` (or the picture inside it, for a link
+        around a photo), or else the biggest loaded picture in view (an image viewer shows the opened picture
+        biggest). None when there is no such picture: then look uses the whole screen.
+        Host eval 3 Dec (WAQ-98): a screenshot of the whole Petra article sent the link text "Al-Khazneh
+        (Treasury)" back as what the main photo shows; the photo is the Monastery."""
+        if self.live_source is not None:   # a desktop app on screen, not a web page
+            return None
+        try:
+            if ref:
+                loc = self._locator(ref)
+                tag = str(loc.evaluate("el => el.tagName", timeout=3000) or "").upper()
+                inner = loc.locator("img, svg, canvas")
+                target = inner.first if tag not in ("IMG", "SVG", "CANVAS") and inner.count() else loc
+                target.scroll_into_view_if_needed(timeout=5000)
+                return target.screenshot(type="jpeg", quality=85, timeout=10000)
+            deadline = time.time() + wait_ms / 1000
+            while True:   # an image viewer loads the full picture a moment after the click
+                el = self.page.evaluate_handle(BIGGEST_PICTURE_JS).as_element()
+                if el is not None:
+                    return el.screenshot(type="jpeg", quality=85, timeout=10000)
+                if time.time() >= deadline:
+                    return None
+                self.page.wait_for_timeout(300)
+        except Exception as exc:   # a picture shot is a better view, never a reason to fail the look
+            log.info("picture shot failed (%s): %s", ref or "biggest", str(exc).splitlines()[0][:200])
+            return None
 
     def save_live(self) -> Path | None:
         if not self.live_dir:

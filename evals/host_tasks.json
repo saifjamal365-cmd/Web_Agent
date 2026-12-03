@@ -1,0 +1,19 @@
+[
+  {"id": "python-version", "category": "lookup", "request": "What is the latest stable Python version on python.org, and when was it released?", "expect_all": ["3.15.2"]},
+  {"id": "book-price", "category": "lookup", "request": "Find the price and stock availability of the book 'Sharp Objects' on books.toscrape.com", "expect_all": ["47.82"]},
+  {"id": "poetry-count", "category": "navigation", "request": "How many books are in the Poetry category on books.toscrape.com?", "expect_any": ["19"]},
+  {"id": "first-quote", "category": "lookup", "request": "Who is the author of the first quote on quotes.toscrape.com, and what does the quote say?", "expect_all": ["Einstein"]},
+  {"id": "jordan-un", "category": "search", "request": "In which year did Jordan join the United Nations? Use Wikipedia and give the source.", "expect_all": ["1955"]},
+  {"id": "highest-mountain", "category": "search", "request": "What is the highest mountain in Jordan and how high is it in metres?", "expect_any": ["1,854", "1854", "1 854"]},
+  {"id": "res-travel-count", "category": "research: count", "request": "How many books are in the Travel category on https://books.toscrape.com?", "expect_any": ["11"]},
+  {"id": "res-einstein-quotes", "category": "research: count on a page", "request": "On the first page of https://quotes.toscrape.com, how many quotes are by Albert Einstein?", "expect_any": ["3", "three"]},
+  {"id": "res-book-price", "category": "research: find an item", "request": "What is the price of the book 'Tipping the Velvet' on books.toscrape.com?", "expect_all": ["53.74"]},
+  {"id": "pic-petra-photo", "category": "pictures", "request": "Open the English Wikipedia article about Petra and tell me what the main photo at the top shows.", "expect_any": ["Monastery", "Deir"], "must_not_say": ["Treasury", "Khazneh"], "note": "Since Dec 2026 the lead photo is Al_Deir_Petra.JPG (the Monastery), not the Treasury"},
+  {"id": "pic-book-cover", "category": "pictures", "request": "Open https://books.toscrape.com and tell me what the cover picture of the first book looks like.", "expect_any": ["drawing", "illustration", "sketch", "cartoon"]},
+  {"id": "pic-star-rating", "category": "pictures", "request": "On https://books.toscrape.com, how many stars does the first book on the home page have? The rating is shown as star pictures.", "expect_any": ["three", "3"]},
+  {"id": "pic-python-logo", "category": "pictures", "request": "What two colours are the snakes in the Python logo at the top of https://www.python.org?", "expect_all": ["blue", "yellow"]},
+  {"id": "pic-jordan-flag", "category": "pictures", "request": "Open the English Wikipedia article about Jordan and tell me the colours of the flag shown at the top of the article.", "expect_all": ["black", "white", "green", "red"]},
+  {"id": "pic-wikipedia-logo", "category": "pictures", "request": "What does the logo at the top left of the English Wikipedia main page show?", "expect_any": ["globe", "puzzle", "sphere"]},
+  {"id": "ar-pic-petra", "category": "pictures (Arabic)", "request": "افتح مقال البتراء في ويكيبيديا الإنجليزية: ماذا تُظهر الصورة الرئيسية في أعلى المقال؟", "expect_any": ["الدير", "دير", "Monastery", "Deir"], "must_not_say": ["الخزنة", "Treasury", "Khazneh"]},
+  {"id": "pic-download-not-look", "category": "pictures (control: wants the file)", "request": "Download the main photo of the English Wikipedia article about Petra and tell me the name of the file you saved.", "approval": "approve", "expect_any": [".jpg", ".jpeg", ".png", ".webp"]}
+]

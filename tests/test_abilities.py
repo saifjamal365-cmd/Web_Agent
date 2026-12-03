@@ -233,14 +233,29 @@ def test_search_moves_to_the_next_engine_when_one_shows_a_bot_check(monkeypatch)
 def test_search_skips_empty_results_and_ends_with_wikipedia(monkeypatch):
     monkeypatch.setattr(T.settings.__class__, "brave_search_key", property(lambda self: ""), raising=False)
     monkeypatch.setattr(T, "BLOCK_MEMORY", 0)
-    b = _FakeSearchBrowser(["duckduckgo", "brave.com"])
+    b = _FakeSearchBrowser(["duckduckgo", "brave.com", "mojeek"])
     b.empty_hosts = ("bing.com",)
     out = T._search(b, "petra", T.SEARCH_URL)
     assert "wikipedia.org" in b.opened[-1] and "bing.com showed no results" in out
-    b = _FakeSearchBrowser(["duckduckgo", "brave.com", "wikipedia"])
+    assert "lite.duckduckgo.com" in " ".join(b.opened) and "mojeek.com" in " ".join(b.opened)
+    assert "Wikipedia's search only finds" not in out          # an encyclopedia question: no hint
+    b = _FakeSearchBrowser(["duckduckgo", "brave.com", "mojeek", "wikipedia"])
     b.empty_hosts = ("bing.com",)
     with pytest.raises(T.BrowserError, match="Do not call web_search again"):
         T._search(b, "petra", T.SEARCH_URL)
+
+
+def test_a_question_about_now_is_sent_away_from_wikipedia_search(monkeypatch):
+    # server 3 Dec: every engine but Wikipedia blocked; "weather in Riyadh" searched Wikipedia for 29 steps
+    monkeypatch.setattr(T.settings.__class__, "brave_search_key", property(lambda self: ""), raising=False)
+    monkeypatch.setattr(T, "BLOCK_MEMORY", 0)
+    blocked = ["duckduckgo", "bing.com", "brave.com", "mojeek"]
+    out = T._search(_FakeSearchBrowser(blocked), "الطقس في الرياض", T.SEARCH_URL)
+    assert "https://wttr.in/Riyadh" in out
+    out = T._search(_FakeSearchBrowser(blocked), "price.sa أسعار الرياض", T.SEARCH_URL)
+    assert "never today's prices" in out
+    with pytest.raises(T.BrowserError, match="wttr.in"):
+        T._search(_FakeSearchBrowser(blocked + ["wikipedia"]), "weather in Riyadh", T.SEARCH_URL)
 
 
 def test_search_api_is_used_first_when_a_key_is_set(monkeypatch):

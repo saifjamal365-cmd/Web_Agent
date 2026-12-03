@@ -31,11 +31,30 @@ BASE = os.environ.get("WA_URL", "http://127.0.0.1:8020")
 PRICE = float(os.environ.get("WA_COST_PER_MTOK", "0.20"))
 
 
+# Keeps the sign-in cookie when the server has accounts on (WA_EVAL_EMAIL, see sign_in).
+_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+
+
 def call(method, path, body=None):
     req = urllib.request.Request(BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _OPENER.open(req, timeout=30) as r:
         return json.loads(r.read().decode("utf-8") or "null")
+
+
+def sign_in() -> None:
+    """On a server with accounts and email-only sign-in (WA_EMAIL_ONLY=1), sign in as WA_EVAL_EMAIL first.
+    Example: $env:WA_URL='https://ds.t2.sa/web-agent'; $env:WA_EVAL_EMAIL='eval@t2.sa'"""
+    me = call("GET", "/api/auth/me")
+    if not me.get("accounts") or me.get("user"):
+        return
+    email = os.environ.get("WA_EVAL_EMAIL", "").strip()
+    if not email:
+        raise SystemExit(f"{BASE} needs sign-in: set WA_EVAL_EMAIL to an allowed email ({me.get('who_may_sign_up')}).")
+    if not me.get("email_only"):
+        raise SystemExit("This server needs a password; the eval can sign in only in email-only mode.")
+    call("POST", "/api/auth/email", {"email": email})
+    print(f"Signed in to {BASE} as {email}", flush=True)
 
 
 def ensure_test_shop(port=8765):
@@ -135,6 +154,7 @@ def main() -> int:
         keep = set(a.only.split(","))
         specs = [s for s in specs if s["id"] in keep]
     ensure_test_shop()
+    sign_in()
     results = []
     for spec in specs:
         print(f"-> {spec['id']}: {spec['request'][:80]}", flush=True)

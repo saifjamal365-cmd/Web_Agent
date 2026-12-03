@@ -30,8 +30,26 @@ SEARCH_URL = "https://html.duckduckgo.com/html/?q={q}"
 # Search sites often block automated browsers (a bot check, or an empty results page). Each is tried in turn;
 # Wikipedia's own search is last (it still answers automated browsers). With WA_BRAVE_SEARCH_KEY set, the
 # Brave Search API (made for programs) is used first and the sites only when it fails.
+WIKI_SEARCH = "https://en.wikipedia.org/w/index.php?search={q}&fulltext=1&ns0=1"
+# Server 3 Dec: DuckDuckGo, Bing and Brave all showed bot checks to the server, so every search ended on Wikipedia's
+# search ("weather in Riyadh" and "prices in Riyadh" there for 29 steps). Two more general engines come first.
 SEARCH_ENGINES = [SEARCH_URL, "https://www.bing.com/search?q={q}", "https://search.brave.com/search?q={q}",
-                  "https://en.wikipedia.org/w/index.php?search={q}&fulltext=1&ns0=1"]
+                  "https://lite.duckduckgo.com/lite/?q={q}", "https://www.mojeek.com/search?q={q}", WIKI_SEARCH]
+# Questions about now (weather, prices, news, times): an encyclopedia does not have them.
+LIVE_INFO = re.compile(r"\b(weather|forecast|temperature|rain|price|prices|cost|news|today|now|latest|current|"
+                       r"open(ing)? hours|exchange rate|score|traffic)\b|"
+                       r"طقس|الطقس|الجو\b|جوية|حرارة|أمطار|مطر|سعر|أسعار|اسعار|أخبار|اخبار|اليوم|الآن|الان|حالي", re.I)
+WEATHER = re.compile(r"\b(weather|forecast|temperature)\b|طقس|الجو\b|جوية|حرارة|أمطار", re.I)
+WEATHER_SITE = "https://wttr.in/<City>?lang=ar (or ?lang=en), e.g. https://wttr.in/Riyadh"
+
+
+def live_info_hint(query: str) -> str:
+    """Where to go when only Wikipedia's search answered a question about now."""
+    if WEATHER.search(query or ""):
+        return (" Wikipedia has no live weather: go_to " + WEATHER_SITE + " (a weather site that works for this "
+                "browser) and read the forecast there.")
+    return (" Wikipedia's search only finds encyclopedia articles, never today's prices, news or times: go_to a site "
+            "you know has them (the official site, a big shop, a news site) instead of searching here again.")
 BRAVE_API = "https://api.search.brave.com/res/v1/web/search"
 BLOCK_MEMORY = 1800                     # seconds a site that blocked us is skipped (saves ~3 s per site)
 _BLOCKED: dict[str, float] = {}         # search site -> skip it until this time
@@ -145,6 +163,9 @@ class Look(BaseModel):
     question: str
     file: str = Field(default="", description="An image file from list_files (png, jpg, webp...) to look at "
                                               "instead of the page")
+    ref: str = Field(default="", description="To see ONE picture on the page: the ref of that picture or of the link "
+                                             "around it (from the element list). Only that picture is shown to the "
+                                             "vision model, not the captions and links around it.")
     why: str = WHY
 
 
@@ -346,13 +367,20 @@ PICTURE_TASK = re.compile(
     r"\b(photos?|pictures?|images?|screenshots?|covers?|logos?|icons?|charts?|graphs?|diagrams?|banners?)\b"
     r"[^.?!]{0,80}\b(shows?|showing|shown|looks? like|depicts?|colou?rs?)\b|"
     r"\b(describe|what is (in|on))\b[^.?!]{0,40}\b(photos?|pictures?|images?|covers?|logos?|charts?)\b|"
-    r"\bcolou?rs? of\b|ماذا (تظهر|يظهر|في) ال?صورة|شكل ال?(صورة|غلاف|شعار)|\b(لون|ألوان)\b", re.I)
+    r"\bcolou?rs? of\b|ماذا (تظهر|يظهر|في) ال?صورة|شكل ال?(صورة|غلاف|شعار)|\b(لون|ألوان)\b|"
+    # a value drawn as icons (eval 3 Dec: "how many stars ... shown as star pictures": 40 steps of text search)
+    r"\bhow many stars\b|\b(shown|displayed|drawn) as\b[^.?!]{0,30}\b(pictures?|images?|icons?|stars?)\b|كم نجم", re.I)
 WANTS_FILE = re.compile(r"\b(download|save|attach|upload|send)\b|حمّل|تحميل|نزّل|احفظ", re.I)
 
 
+ARABIC_MARKS = re.compile(r"[ً-ْٰـ]")   # short vowels, shadda, sukun, tatweel
+
+
 def picture_task(task: str) -> bool:
-    """The task asks what a picture shows (not for the image file itself)."""
-    return bool(PICTURE_TASK.search(task or "")) and not WANTS_FILE.search(task or "")
+    """The task asks what a picture shows (not for the image file itself). Arabic marks are dropped first: eval
+    3 Dec, "ماذا تُظهر الصورة" (with a damma) was not seen as a picture task (WAQ-98)."""
+    task = ARABIC_MARKS.sub("", task or "")
+    return bool(PICTURE_TASK.search(task)) and not WANTS_FILE.search(task)
 
 
 TASK_WORDS = {
@@ -818,13 +846,15 @@ def _search(browser: BrowserSession, query: str, search_url: str) -> str:
             why = ""
         if not why:
             _BLOCKED.pop(site, None)
-            return text + (f" (Other search engines: {'; '.join(tried)}.)" if tried else "")
+            hint = live_info_hint(query) if url == WIKI_SEARCH and LIVE_INFO.search(query) else ""
+            return text + (f" (Other search engines: {'; '.join(tried)}.)" if tried else "") + hint
         tried.append(f"{site} {why}")
         if BLOCK_MEMORY:
             _BLOCKED[site] = now + BLOCK_MEMORY
     raise BrowserError("Web search is blocked for this browser right now (" + "; ".join(tried) + "). Do not call "
                        "web_search again: use go_to with a website you know (the official website, or "
-                       "https://en.wikipedia.org/wiki/<Topic>).")
+                       "https://en.wikipedia.org/wiki/<Topic>)." +
+                       (" For weather: " + WEATHER_SITE + "." if WEATHER.search(query) else ""))
 
 
 EXTRACT_PROMPT = (
@@ -994,7 +1024,14 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
                 return ToolResult("The browser has no page open (about:blank): there is nothing to look at. To see an "
                                   "image file the person gave you, call look with file=\"<its name>\" (see list_files).",
                                   ok=False)
+            if args.ref:
+                shot = browser.picture_shot(args.ref)
+                if shot:
+                    text, tokens = vision.look(llm, shot, args.question, prompt=vision.PICTURE_PROMPT)
+                    return ToolResult(f"Vision (only the picture {args.ref}): " + text, tokens=tokens)
             text, tokens = vision.look(llm, browser.screenshot(), args.question)
+            if args.ref:
+                text += f"\n(The picture {args.ref} could not be cut out: this answer is about the whole screen.)"
             return ToolResult("Vision: " + text, tokens=tokens)
         if name == "more_tools":
             groups = [g for g in dict.fromkeys(args.groups) if g in GROUPS]

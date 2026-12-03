@@ -1234,7 +1234,7 @@ def test_follow_up_history_names_the_files_used():
     db.update_task(t["id"], status="done", answer="It is a cheat sheet.")
     follow = db.create_task("لا يوجد فيها اي محتوى كلامي؟", conv)
     turns = runner.earlier_turns(conv, follow["id"])
-    assert turns == [{"request": "check this image", "answer": "It is a cheat sheet.\n  (files used: sheet.png)"}]
+    assert turns == [{"request": "check this image", "answer": "It is a cheat sheet.\n  (files used: sheet.png)", "url": ""}]
 
 
 def test_image_words_and_follow_ups_get_the_file_tools():

@@ -576,14 +576,20 @@ $("#say").onsubmit = e => { e.preventDefault(); say($("#saytext").value); };
 $("#pause").onclick = async () => { if (selected) { await api(`api/tasks/${selected}/pause`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
 $("#resume").onclick = async () => { if (selected) { await api(`api/tasks/${selected}/resume`, {method: "POST"}).catch(e => alert(e.message)); refresh(); } };
 
+// The live picture and its address belong to ONE task. Live 3 Dec: a finished task showed the address of another
+// task (amazon.eg on a Merriam-Webster task), because a finished task's picture was not reloaded for 10 minutes.
+let shotFor = "";
 function updateShot(d) {
   if (!d) return;
   const active = ["running", "paused", "waiting_approval", "waiting_user", "queued"].includes(d.status);
+  if (d.id !== shotFor) {   // another task: forget the old picture and address
+    shotFor = d.id; lastShot = 0; $("#shot").hidden = true; $("#ph").hidden = false;
+  }
   if (!active && lastShot && Date.now() - lastShot < 600000) return;
   lastShot = Date.now();
-  const img = $("#shot");
+  const img = $("#shot"), id = d.id;
   const probe = new Image();
-  probe.onload = () => { img.src = probe.src; img.hidden = false; $("#ph").hidden = true; };
+  probe.onload = () => { if (shotFor !== id) return; img.src = probe.src; img.hidden = false; $("#ph").hidden = true; };
   probe.src = `api/tasks/${d.id}/screen?t=${Date.now()}`;
   $("#url").hidden = !d.current_url; $("#url").textContent = d.current_url || "";
 }
@@ -658,6 +664,7 @@ $("#cancel").onclick = async () => { if (selected) { await api(`api/tasks/${sele
 // Empty the right side (no task selected).
 function clearDetail() {
   selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = ""; MSG.edit = MSG.confirm = null;
+  shotFor = ""; $("#url").hidden = true; $("#url").textContent = "";
   $("#shot").hidden = true; $("#ph").hidden = false; $("#now").hidden = true; $("#say").hidden = true; $("#pause").hidden = true; $("#resume").hidden = true; $("#cancel").hidden = true;
   $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#downloads").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none";
 }

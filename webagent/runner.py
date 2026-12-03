@@ -25,7 +25,12 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
     there any text in it?" knows which file "it" is (live 25 Nov: the agent asked for a URL instead)."""
     out = []
     for h in db.conversation_history(conversation_id, task_id):
-        answer = h.get("answer") or ""
+        answer = h.get("answer") or h.get("error") or ""
+        status = h.get("status") or "done"
+        if status == "failed":
+            answer = "[THIS TASK FAILED] " + answer
+        elif status == "cancelled":
+            answer = "[STOPPED by the person before it finished] " + answer
         steps = db.get_steps(h["id"]) if h.get("id") else []
         used = list(dict.fromkeys(str((s.get("args") or {}).get("file") or "").strip()
                                   for s in steps if s.get("tool") in ("look", "read_file", "upload_file")))

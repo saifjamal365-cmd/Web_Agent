@@ -27,9 +27,13 @@ from webagent import files as F
 from webagent import tracing
 from webagent.agent import memory, prompts, safety, vision
 from webagent.agent import tools as T
-from webagent.browser.session import GREW_MARK, HOLLOW, SITE_BLOCKED, BrowserError, BrowserSession, Snapshot, _domain_match
+from webagent.browser.session import (BOT_CHECK_NEXT, GREW_MARK, HOLLOW, SITE_BLOCKED, BrowserError, BrowserSession,
+                                      Snapshot, _domain_match)
 from webagent.config import settings
 from webagent.llm import LLM, LLMError, parse_json, recover_tool_call
+
+# Tools that act on the page (refused on a bot check page).
+ON_PAGE = {"click", "type", "select", "press", "keys", "hover", "drag", "fill_form", "upload_file"}
 
 log = logging.getLogger(__name__)
 
@@ -1010,6 +1014,10 @@ def gate(state: AgentState, config) -> dict:
         return {"decision": {"refused": f"The person's login for {safety.domain_of(args.site)} could not be saved "
                                         "(some sites refuse to sign in in that window). Do not ask again: continue "
                                         "without the login, or finish and say that the task needs it."}}
+    if p["name"] in ON_PAGE and ctx.snap is not None and ctx.snap.captcha:
+        # live 3 Dec: on Amazon's bot check the agent ticked "I am human" itself. Only a person may pass it.
+        return {"decision": {"refused": "This page is a bot check (CAPTCHA): the agent never clicks, ticks or types "
+                                        "in it. " + BOT_CHECK_NEXT}}
     made_up = T.invented_personal(p["name"], args, ctx.snap, _person_text(state))
     if made_up:
         return {"decision": {"refused": made_up}}

@@ -1,10 +1,10 @@
 [
-  {"id": "pic-petra-photo", "category": "pictures", "request": "Open the English Wikipedia article about Petra and tell me what the main photo at the top shows.", "expect_any": ["Treasury", "Khazneh"]},
+  {"id": "pic-petra-photo", "category": "pictures", "request": "Open the English Wikipedia article about Petra and tell me what the main photo at the top shows.", "expect_any": ["Monastery", "Deir"], "must_not_say": ["Treasury", "Khazneh"], "note": "Since Dec 2026 the lead photo is Al_Deir_Petra.JPG (the Monastery), not the Treasury"},
   {"id": "pic-book-cover", "category": "pictures", "request": "Open https://books.toscrape.com and tell me what the cover picture of the first book looks like.", "expect_any": ["drawing", "illustration", "sketch", "cartoon"]},
   {"id": "pic-star-rating", "category": "pictures", "request": "On https://books.toscrape.com, how many stars does the first book on the home page have? The rating is shown as star pictures.", "expect_any": ["three", "3"]},
   {"id": "pic-python-logo", "category": "pictures", "request": "What two colours are the snakes in the Python logo at the top of https://www.python.org?", "expect_all": ["blue", "yellow"]},
   {"id": "pic-jordan-flag", "category": "pictures", "request": "Open the English Wikipedia article about Jordan and tell me the colours of the flag shown at the top of the article.", "expect_all": ["black", "white", "green", "red"]},
   {"id": "pic-wikipedia-logo", "category": "pictures", "request": "What does the logo at the top left of the English Wikipedia main page show?", "expect_any": ["globe", "puzzle", "sphere"]},
-  {"id": "ar-pic-petra", "category": "pictures (Arabic)", "request": "افتح مقال البتراء في ويكيبيديا الإنجليزية: ماذا تُظهر الصورة الرئيسية في أعلى المقال؟", "expect_any": ["الخزنة", "خزنة", "Treasury", "Khazneh"]},
+  {"id": "ar-pic-petra", "category": "pictures (Arabic)", "request": "افتح مقال البتراء في ويكيبيديا الإنجليزية: ماذا تُظهر الصورة الرئيسية في أعلى المقال؟", "expect_any": ["الدير", "دير", "Monastery", "Deir"], "must_not_say": ["الخزنة", "Treasury", "Khazneh"]},
   {"id": "pic-download-not-look", "category": "pictures (control: wants the file)", "request": "Download the main photo of the English Wikipedia article about Petra and tell me the name of the file you saved.", "approval": "approve", "expect_any": [".jpg", ".jpeg", ".png", ".webp"]}
 ]

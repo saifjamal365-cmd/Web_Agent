@@ -1387,3 +1387,174 @@ def test_what_the_person_said_mid_task_changes_the_task_for_the_checker():
     assert text.startswith("Tell me 3 facts about Petra") and "instead of Petra, search Wadi Rum" in text
     assert G._task_with_changes({"task": "Only this"}) == "Only this"
     assert "wadi rum" in G._person_text(st)
+
+
+# ---------------------------------------------------------------- WAQ-98, host eval 3 Dec: the Petra photo was
+# answered "the Treasury" (a link text on the page, and the famous answer); the photo shows the Monastery.
+
+AL_DEIR = "https://en.wikipedia.org/wiki/Petra#/media/File:Al_Deir_Petra.JPG"
+
+
+class _PictureBrowser:
+    """A browser that can cut out one picture (or not, crop=None)."""
+    live_source = None
+
+    def __init__(self, crop=b"crop", url=AL_DEIR):
+        self.crop, self.url, self.asked = crop, url, []
+
+    def picture_shot(self, ref="", wait_ms=3000):
+        self.asked.append(ref)
+        return self.crop
+
+    def screenshot(self):
+        return b"whole"
+
+    def snapshot(self):
+        raise RuntimeError("no page list in this test")
+
+
+def _sent_image(llm):
+    import base64
+    content = llm.sent[-1][0][0]["content"]
+    return content[0]["text"], base64.b64decode(content[1]["image_url"]["url"].split(",", 1)[1])
+
+
+def test_look_with_a_ref_sends_only_that_picture():
+    from webagent.agent import vision
+    llm, br = _VisionLLM("A tall rock-cut facade with an urn on top: the Monastery (Ad Deir)."), _PictureBrowser()
+    res = T.run("look", T.validate("look", {"question": "What does the main photo show?", "ref": "e30"}), br, llm, None,
+                env=T.Env(task_id="t-pic"))
+    prompt, image = _sent_image(llm)
+    assert res.ok and res.text.startswith("Vision (only the picture e30): ") and br.asked == ["e30"]
+    assert prompt.startswith(vision.PICTURE_PROMPT) and image == b"crop"
+
+
+def test_look_with_a_ref_falls_back_to_the_screen_and_says_so():
+    llm, br = _VisionLLM("A page about Petra"), _PictureBrowser(crop=None)
+    res = T.run("look", T.validate("look", {"question": "q", "ref": "e30"}), br, llm, None, env=T.Env(task_id="t-pic"))
+    assert res.ok and res.text.startswith("Vision: ") and "could not be cut out" in res.text
+    assert _sent_image(llm)[1] == b"whole"
+
+
+def test_vision_prompts_say_captions_and_famous_names_are_not_evidence():
+    from webagent.agent import vision
+    for prompt in (vision.PROMPT, vision.PICTURE_PROMPT):
+        assert "famous" in prompt or "what you know" in prompt
+    assert "caption" in vision.PROMPT
+
+
+def test_picture_name_from_a_viewer_or_an_image_address():
+    from webagent.agent import graph
+    assert graph._picture_name(AL_DEIR) == "File:Al_Deir_Petra.JPG"
+    assert graph._picture_name("https://upload.wikimedia.org/a/b/Petra%20Jordan.jpg?width=800") == "Petra Jordan.jpg"
+
+
+def test_a_click_that_opens_a_picture_looks_at_it_in_code():
+    from webagent.agent import graph, vision
+    llm = _VisionLLM("A tall rock-cut facade with an urn on top. It is the Monastery (Ad Deir).")
+    ctx = graph.Ctx(task_id="t-opened", browser=_PictureBrowser(), llm=llm)
+    text, tokens = graph._look_at_opened_picture(ctx, {"task": PHOTO_TASK})
+    assert "File:Al_Deir_Petra.JPG" in text and graph.OPENED_LOOK in text and "Monastery" in text and tokens == 42
+    assert _sent_image(llm) == (vision.PICTURE_PROMPT + PHOTO_TASK, b"crop")
+    # it counts as a look: the "look now" rules stop, and the checker sees it
+    click = {"n": 3, "tool": "click", "ok": True, "args": {"ref": "e30"}, "result": "Now at " + AL_DEIR + text,
+             "url": AL_DEIR}
+    assert graph._looked({"steps": [click]})
+    # no picture to cut out: no look, the old hint is used
+    none = graph.Ctx(task_id="t-opened", browser=_PictureBrowser(crop=None), llm=llm)
+    assert graph._look_at_opened_picture(none, {"task": PHOTO_TASK}) == ("", 0)
+
+
+def test_checker_sees_every_picture_opened_and_every_vision_answer():
+    from webagent.agent import graph
+    opened = {"n": 5, "tool": "click", "ok": True, "url": AL_DEIR,
+              "result": "Now at x. " + graph.OPENED_LOOK + ", looked at for you): the Monastery (Ad Deir)."}
+    bare = {"n": 6, "tool": "click", "ok": True, "url": "https://en.wikipedia.org/wiki/Petra#/media/File:View_of_Petra.jpg",
+            "result": "Now at x. This opened a picture. Call look now"}
+    whole = {"n": 10, "tool": "look", "ok": True, "args": {"question": "q"}, "url": "https://en.wikipedia.org/wiki/Petra",
+             "result": "Vision: Al-Khazneh (Treasury)"}
+    one = {"n": 11, "tool": "look", "ok": True, "args": {"question": "q", "ref": "e30"},
+           "url": "https://en.wikipedia.org/wiki/Petra", "result": "Vision (only the picture e30): a rock-cut facade"}
+    pics = graph._pictures_seen({"steps": [opened, bare, whole, one]})
+    assert "5. opened the picture File:Al_Deir_Petra.JPG" in pics and "Monastery" in pics
+    assert "6. opened the picture File:View_of_Petra.jpg (not looked at)" in pics
+    assert "10. look at the whole screen on https://en.wikipedia.org/wiki/Petra: Vision: Al-Khazneh" in pics
+    assert "11. look at the picture e30 on" in pics
+    assert "none: no picture" in graph._pictures_seen({"steps": []})
+
+
+class _CheckLLM:
+    def __init__(self):
+        self.users = []
+
+    def chat(self, messages, **kw):
+        from webagent.llm import Reply
+        self.users.append(messages[-1]["content"])
+        return Reply(text='{"ok": true}', tokens=3)
+
+
+def _run_check(task):
+    from webagent.agent import graph
+    llm = _CheckLLM()
+    graph.CONTEXTS["t-chk"] = graph.Ctx(task_id="t-chk", browser=_PictureBrowser(), llm=llm)
+    try:
+        steps = [{"n": 1, "tool": "look", "ok": True, "args": {"question": "q"}, "url": "https://en.wikipedia.org/wiki/Petra",
+                  "result": "Vision: Al-Khazneh (Treasury)"}]
+        graph.check({"task": task, "answer": "The Treasury.", "steps": steps, "step_count": 1},
+                    {"configurable": {"thread_id": "t-chk"}})
+    finally:
+        graph.CONTEXTS.pop("t-chk", None)
+    return llm.users[0]
+
+
+def test_checker_gets_the_pictures_list_only_for_picture_tasks():
+    from webagent.agent import prompts
+    assert "PICTURES (every picture opened" in _run_check(PHOTO_TASK)
+    assert "PICTURES (every picture opened" not in _run_check("How many people live in Petra?")
+    assert "PICTURES list" in prompts.CHECK and "famous" in prompts.CHECK
+
+
+def test_picture_tasks_in_arabic_with_marks_and_star_ratings():
+    assert T.picture_task("افتح مقال البتراء في ويكيبيديا الإنجليزية: ماذا تُظهر الصورة الرئيسية في أعلى المقال؟")
+    assert T.picture_task("On https://books.toscrape.com, how many stars does the first book have? The rating is "
+                          "shown as star pictures.")
+    assert not T.picture_task("How many books are in the Travel category?")
+
+
+def _picture_check(answer, steps, verdict='{"ok": false, "problem": "The main photo File:Al_Deir_Petra.JPG shows the '
+                                       'Monastery, the answer says the Treasury."}'):
+    from webagent.agent import graph
+    from webagent.llm import Reply
+
+    class LLM:
+        users = []
+
+        def chat(self, messages, **kw):
+            LLM.users.append(messages[-1]["content"])
+            return Reply(text=verdict, tokens=3)
+
+    ctx = graph.Ctx(task_id="t-pc", browser=_PictureBrowser(), llm=LLM())
+    return graph._picture_problem(ctx, {"task": PHOTO_TASK, "answer": answer, "steps": steps}), LLM.users
+
+
+def test_picture_check_gives_the_file_name_of_the_picture_looked_at():
+    from webagent.agent import graph
+    # the Arabic run 3 Dec: the click opened Al_Deir, then look with ref=e20 on the article
+    opened = {"n": 2, "tool": "click", "ok": True, "args": {"ref": "e20"}, "url": AL_DEIR, "result": "Now at " + AL_DEIR}
+    looked = {"n": 5, "tool": "look", "ok": True, "args": {"question": "q", "ref": "e20"},
+              "url": "https://en.wikipedia.org/wiki/Petra", "result": "Vision (only the picture e20): a rock-cut facade"}
+    assert graph._picture_evidence({"steps": [opened, looked]}) == [
+        "ref e20: file File:Al_Deir_Petra.JPG; vision: NOT looked at",
+        "ref e20: file File:Al_Deir_Petra.JPG; vision: Vision (only the picture e20): a rock-cut facade"]
+    problem, users = _picture_check("The Treasury (Al-Khazneh).", [opened, looked])
+    assert "Monastery" in problem and "famous" in problem and "File:Al_Deir_Petra.JPG" in users[-1]
+    # no picture with a file name was looked at: no extra model call
+    assert _picture_check("The Treasury.", [opened])[0] == ""
+    # 3 Dec, Arabic run: the main photo opened but unseen, the answer from a picture lower on the page
+    lower = {"n": 4, "tool": "click", "ok": True, "args": {"ref": "e39"},
+             "url": "https://en.wikipedia.org/wiki/Petra#/media/File:Treasury_petra_crop.jpeg",
+             "result": "Now at x. " + graph.OPENED_LOOK + ", looked at for you): the Treasury facade"}
+    _, users = _picture_check("الخزنة", [opened, lower])
+    assert "ref e20: file File:Al_Deir_Petra.JPG; vision: NOT looked at" in users[-1] and "Treasury_petra_crop" in users[-1]
+    ok, _ = _picture_check("The Monastery (Ad Deir).", [opened, looked], verdict='{"ok": true}')
+    assert ok == ""

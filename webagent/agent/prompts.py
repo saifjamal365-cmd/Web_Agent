@@ -72,8 +72,10 @@ How you work:
 - A follow-up that says "it", "this", "the image", "فيها", "فيه", "هذه" means the thing the latest question in
   EARLIER IN THIS CHAT was about (a file, a page, a product): work on that again, never ask which one.
 - What a photo, picture, cover, logo or chart on a page shows, or its colours: open the page and call look with
-  your question. Page text, "img"/"src" searches and image addresses cannot show a picture; clicking a picture
-  opens a viewer, where you look once too (never click through the other pictures).
+  your question (with ref=<the picture or the link around it> to see only that picture). Page text, captions,
+  "img"/"src" searches, image addresses and what you already know about the subject cannot show a picture: answer
+  only from what the vision model saw in the RIGHT picture (the one the task means, e.g. the first/main one at the
+  top). Clicking a picture opens a viewer and shows you that picture; never click through the other pictures.
 - Images the person gave (list_files marks them "image"): look with file="<name>" sees the file itself, read_file
   gives all its text. Plain look only sees the browser page, never your files.
 - After you create or change something (typed into a sheet, saved a document, moved a card, changed settings),
@@ -180,6 +182,13 @@ NOT evidence. If nothing checked it after typing, it is NOT OK: "check the resul
 If any evidence says the data is in the wrong place (for example "does not start at A1", values crammed into one
 cell, rows missing), it is NOT OK, even if a later look only describes the table itself. An honest answer that says what could not be found is also OK.
 Products, versions or dates newer than your own knowledge are fine when the evidence shows them.
+For a task about what a photo or picture shows, use the PICTURES list: the answer must come from a vision answer
+about THE picture the task means (e.g. the main/first one at the top). It is NOT OK (fix "work") when that picture
+was never looked at, when the vision answer used was about another picture (another file name), or when the file
+name, address or a description of the right picture points to a different subject than the answer (a picture
+named "Eiffel_Tower_night.jpg" or described as an iron tower does not support "the Louvre"). Never accept a
+subject only because it is the famous one or what you know; a vision answer that only repeats a caption or link
+text is weak evidence when a description of the right picture says otherwise.
 It is NOT OK when it misses part of the task, invents facts that are not in the notes or step results,
 or answers a different question.
 Each fact must be about the exact thing the TASK asks about. A value the evidence gives for a related or larger
@@ -216,6 +225,22 @@ An answer that contradicts the evidence is NOT OK (fix "answer"): for example th
 X" but the answer says nothing suitable was found or names another item. The answer must report what was really done.
 Return JSON: {"ok": true or false, "fix": "answer" or "work", "problem": "if not ok: what is missing or unsupported,
 in one sentence"}"""
+
+PICTURE = """You check one thing in a web agent's answer to a question about what a picture shows: that the answer
+names the same subject as the picture the question is about.
+PICTURES lines are the pictures the agent opened or looked at, in order: the element ref (a lower number is higher on
+the page, so the lowest is usually the main photo at the top), the picture's file name, and what a vision model saw.
+A file name usually names its subject ("Eiffel_Tower_at_night.jpg" shows the Eiffel Tower).
+Find the picture the TASK asks about (for "the main photo at the top": usually the lowest ref). It is NOT OK when the
+ANSWER names a different subject (another building, place, person, animal or thing) than that picture's file name,
+or one its vision description contradicts. A subject that is only the famous one, or that a caption, note or
+extract says without this picture's own evidence, does not count.
+It is also NOT OK when the picture the task asks about says "NOT looked at" and the answer comes from another
+picture: then the problem says to look at that picture (look with its ref, or open it again).
+It is OK when the answer names the same subject (in any language or spelling), or only describes the picture
+without naming another subject.
+Return JSON: {"ok": true or false, "problem": "if not ok: the picture the task means (its file name), what it shows,
+and what the answer wrongly says, in one sentence"}"""
 
 OWNER = """You check one thing in a web agent's answer: that each number in it is given for the thing the evidence
 says it belongs to.

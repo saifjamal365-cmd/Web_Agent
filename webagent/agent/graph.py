@@ -25,7 +25,7 @@ from langgraph.types import Command, interrupt
 
 from webagent import files as F
 from webagent import tracing
-from webagent.agent import memory, prompts, safety
+from webagent.agent import memory, prompts, safety, vision
 from webagent.agent import tools as T
 from webagent.browser.session import GREW_MARK, HOLLOW, SITE_BLOCKED, BrowserError, BrowserSession, Snapshot, _domain_match
 from webagent.config import settings
@@ -375,8 +375,37 @@ LOOK_NOW = ("This task is about what a picture shows: page text and image addres
             "first if it is not on screen.")
 
 
+OPENED_LOOK = "Vision (only this picture"   # in a click result: the opened picture was looked at in code
+
+
 def _looked(state: AgentState) -> bool:
-    return any(s.get("tool") == "look" and s.get("ok", True) for s in state.get("steps") or [])
+    return any(s.get("ok", True) and (s.get("tool") == "look" or (
+        s.get("tool") == "click" and OPENED_LOOK in str(s.get("result") or ""))) for s in state.get("steps") or [])
+
+
+def _picture_name(url: str) -> str:
+    """The file name of an opened picture: 'File:Al_Deir_Petra.JPG' from a Wikipedia viewer address, else the last
+    part of the address."""
+    url = unquote(url or "")
+    m = re.search(r"#/media/([^?#]+)", url)
+    if m:
+        return m.group(1)
+    return url.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1] or url
+
+
+def _look_at_opened_picture(ctx: "Ctx", state: AgentState) -> tuple[str, int]:
+    """After a click opened a picture (an image viewer or an image address) in a task about what a picture shows:
+    look at that picture in code. Host eval 3 Dec (WAQ-98): the click opened Al_Deir_Petra.JPG (the Monastery) and
+    was told to look; the agent went back instead, looked at the whole article and answered "the Treasury"."""
+    shot = ctx.browser.picture_shot(wait_ms=8000)   # eval 3 Dec: Wikipedia's viewer needed more than 3 s
+    if not shot:
+        return "", 0
+    seen, tokens = vision.look(ctx.llm, shot, state.get("task") or "", prompt=vision.PICTURE_PROMPT)
+    return (f" This opened the picture {_picture_name(ctx.browser.url)} (a file name usually names what the picture "
+            f"shows). {OPENED_LOOK}, looked at for you): {seen}\n"
+            "If this is the picture the task asks about, answer from this picture: what is seen here and its file name. "
+            "Do not name another subject (not the famous one, not one from a caption elsewhere), and do not open other "
+            "pictures."), tokens
 
 
 def _picture_reason(state: AgentState, name: str, raw_args: dict | None) -> str | None:
@@ -1196,8 +1225,15 @@ def execute(state: AgentState, config) -> dict:
     if (name == "click" and res.ok and IMAGE_ADDRESS.search(ctx.browser.url or "")
             and T.picture_task(state.get("task") or "") and not _looked(state)):
         # Petra photo run: each click opened Wikipedia's image viewer, the agent went back and clicked the next one.
-        res.text += (" This opened a picture. Call look now with your question to see it; do not go back to open "
-                     "other pictures.")
+        try:
+            seen, tokens = _look_at_opened_picture(ctx, state)
+        except Exception as exc:   # the look is extra help; the click itself worked
+            log.info("look at the opened picture failed: %s", exc)
+            seen, tokens = "", 0
+        if tokens:
+            ctx.on_tokens(tokens)
+        res.text += seen or (" This opened a picture. Call look now with your question to see it; do not go back "
+                             "to open other pictures.")
     if name == "click" and res.ok and REMOVED.search(res.text):
         # Live amazon.eg, 25 Nov: the kettle was removed at step 3; the agent then took the "you may also like" list
         # on the cart page for cart items and looked for their delete buttons for 37 steps.
@@ -1388,6 +1424,71 @@ def _claims_unseen_action(state: AgentState, problem: str) -> bool:
                                                        str(s.get("result") or "")) for s in acts)
 
 
+def _pictures_seen(state: AgentState) -> str:
+    """For the checker of a picture task: every picture opened and every vision answer, from ALL steps, in order.
+    Host eval 3 Dec (WAQ-98): the checker passed "the Treasury" although step 5 had opened Al_Deir_Petra.JPG (the
+    Monastery), and passed a description of View_of_Petra.jpg, another picture, as the main photo."""
+    lines = []
+    for s in state.get("steps") or []:
+        tool, res, url = s.get("tool"), str(s.get("result") or ""), s.get("url") or ""
+        if tool == "click" and s.get("ok", True) and IMAGE_ADDRESS.search(url):
+            seen = res.split(OPENED_LOOK, 1)[1][:600] if OPENED_LOOK in res else " (not looked at)"
+            lines.append(f"{s.get('n')}. opened the picture {_picture_name(url)}{seen}")
+        elif tool == "look" and s.get("ok", True):
+            args = s.get("args") or {}
+            what = (f"the picture {args['ref']}" if args.get("ref") and "(only the picture" in res
+                    else f"the file {args['file']}" if args.get("file") else "the whole screen")
+            where = _picture_name(url) if IMAGE_ADDRESS.search(url) else url
+            lines.append(f"{s.get('n')}. look at {what} on {where}: {res[:600]}")
+    return ("PICTURES (every picture opened and every vision answer in this task, in order):\n" +
+            ("\n".join(lines) if lines else "none: no picture was looked at"))
+
+
+def _picture_evidence(state: AgentState) -> list[str]:
+    """Each picture that was looked at, with its ref and file name: 'ref e20: file File:Al_Deir_Petra.JPG; vision:
+    ...'. A look with ref= on the article gets the file name its ref opened in an earlier or later click."""
+    steps = state.get("steps") or []
+    names = {str((s.get("args") or {}).get("ref")): _picture_name(s.get("url") or "") for s in steps
+             if s.get("tool") == "click" and s.get("ok", True) and IMAGE_ADDRESS.search(s.get("url") or "")}
+    lines = []
+    for s in steps:
+        tool, res, url = s.get("tool"), str(s.get("result") or ""), s.get("url") or ""
+        ref = str((s.get("args") or {}).get("ref") or "")
+        if tool == "click" and s.get("ok", True) and IMAGE_ADDRESS.search(url):
+            # an opened picture nobody looked at is listed too: eval 3 Dec, the main photo (Al_Deir, e20) was opened
+            # but not seen, and the answer came from Treasury_petra_crop (e39), a picture lower on the page
+            seen = res.split(OPENED_LOOK, 1)[1][:500] if OPENED_LOOK in res else "NOT looked at"
+            line = f"ref {ref}: file {_picture_name(url)}; vision: {seen}"
+            if line not in lines:
+                lines.append(line)
+        elif tool == "look" and s.get("ok", True) and not (s.get("args") or {}).get("file"):
+            if IMAGE_ADDRESS.search(url):
+                lines.append(f"file {_picture_name(url)}; vision: {res[:500]}")
+            elif ref and ref in names and "(only the picture" in res:
+                lines.append(f"ref {ref}: file {names[ref]}; vision: {res[:500]}")
+    return lines
+
+
+def _picture_problem(ctx: Ctx, state: AgentState) -> str:
+    """A short, focused second check for a picture task: does the answer name the subject of the picture it was
+    about (its file name and what the vision model saw)? Eval 3 Dec (WAQ-98): the vision model described the right
+    photo (Al_Deir_Petra.JPG, a rock-cut facade), the agent still wrote "the Treasury", and the long check passed it."""
+    if not T.picture_task(state.get("task") or ""):
+        return ""
+    lines = _picture_evidence(state)
+    if not any("vision: NOT looked at" not in line for line in lines):
+        return ""
+    user = (f"TASK: {state.get('task', '')}\n\nANSWER: {state.get('answer') or ''}\n\nPICTURES:\n" +
+            "\n".join(f"- {line}" for line in lines))
+    data = _chat_json(ctx, prompts.PICTURE, user, max_tokens=1200)
+    if data.get("ok") is not False:
+        return ""
+    problem = str(data.get("problem") or "the answer names another subject than the picture shows").strip()
+    log.info("Picture check: %s", problem)
+    return (problem.rstrip(".") + ". Answer from the picture the task asks about: what the vision model saw in it and "
+            "its file name. Do not name a subject only because it is famous or because a caption elsewhere says so.")
+
+
 VIEW_MARK = "Text in view now"
 
 
@@ -1463,6 +1564,8 @@ def check(state: AgentState, config) -> dict:
             f"DONE IN THIS TASK (from all steps, real results): {'; '.join(_done_so_far(state)) or 'nothing recorded'}\n\n"
             f"STEP RESULTS (the last ones):\n{results}\n\n"
             f"CURRENT PAGE (what the browser shows now):\n{page}")
+    if T.picture_task(state.get("task") or ""):
+        user += "\n\n" + _pictures_seen(state)
     if state.get("history"):
         user = "EARLIER IN THIS CHAT:\n" + "\n".join(f"Q: {h['request']} A: {h['answer']}" for h in state["history"]) + "\n\n" + user
     data = _chat_json(ctx, prompts.CHECK, user, max_tokens=1800)
@@ -1474,7 +1577,7 @@ def check(state: AgentState, config) -> dict:
         log.info("Checker claimed an action no step shows; ignored: %s", data.get("problem"))
         data, ok = {"ok": True}, True
     if ok and not unchecked:
-        wrong = _owner_problem(ctx, state)
+        wrong = _owner_problem(ctx, state) or _picture_problem(ctx, state)
         if wrong:
             data, ok = {"ok": False, "fix": "work", "problem": wrong}, False
     checks = state.get("checks", 0) + 1

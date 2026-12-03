@@ -140,3 +140,18 @@ def test_finding_a_product_shows_its_own_add_to_cart_button(browser, site_url):
     ref = line.split("in the same card:")[1].split()[0]
     assert "Add to cart" in line
     assert "model 17" in browser.click(ref)
+
+
+def test_picture_shot_cuts_out_one_picture(browser, site_url):
+    # WAQ-98: a whole-page screenshot let the vision model read a link text ("Treasury") as what the photo shows
+    import io
+    from PIL import Image
+    browser.goto(site_url + "/gallery.html")
+    snap = browser.snapshot()
+    for shot in (browser.picture_shot(), browser.picture_shot(ref_for(snap.text, "Main photo", role="link"))):
+        im = Image.open(io.BytesIO(shot)).convert("RGB")
+        assert im.width >= 390 and abs(im.width / im.height - 4 / 3) < 0.05      # the 400x300 photo, not the page
+        r, g, b = im.getpixel((im.width // 2, im.height // 2))
+        assert r > 200 and g < 80 and b < 80                                       # red: the photo itself
+    browser.goto(site_url + "/index.html")
+    assert browser.picture_shot(wait_ms=0) is None                                 # no big picture: use the screen

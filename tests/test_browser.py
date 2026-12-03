@@ -161,3 +161,12 @@ def test_picture_shot_cuts_out_one_picture(browser, site_url):
     assert browser.picture_index(ref_for(snap.text, "Star book", role="link")) is None
     browser.goto(site_url + "/index.html")
     assert browser.picture_shot(wait_ms=0) is None                                 # no big picture: use the screen
+
+
+def test_amazons_i_am_human_check_is_seen_as_a_bot_check(browser, site_url):
+    # live 3 Dec: Amazon's /checkpoint/ page ("I am human" box) was not seen as a bot check, and the agent ticked it
+    out = browser.goto(site_url + "/checkpoint/continue.html")
+    assert "blocked the browser" in out and "Take over" in out
+    assert browser.snapshot().captcha
+    browser.goto(site_url + "/index.html")
+    assert not browser.snapshot().captcha

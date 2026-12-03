@@ -373,10 +373,12 @@ def take_instructions(task_id: str) -> list[str]:
 
 
 def conversation_history(conversation_id: str, before_task: str, limit: int = 5) -> list[dict]:
-    """Earlier finished tasks in the same chat, oldest first (for follow-up questions)."""
+    """Earlier finished tasks in the same chat, oldest first (for follow-up questions). Failed and stopped ones too:
+    live 3 Dec, "send to Aymen a message" failed, then "what is the issue" had no history and searched the web."""
     with session() as s:
         q = (select(Task).where(Task.conversation_id == conversation_id, Task.id != before_task,
-                                Task.status == "done").order_by(Task.created_at.desc()).limit(limit))
+                                Task.status.in_(("done", "failed", "cancelled")))
+             .order_by(Task.created_at.desc()).limit(limit))
         rows = [task_dict(t) for t in s.scalars(q)]
     return list(reversed(rows))
 

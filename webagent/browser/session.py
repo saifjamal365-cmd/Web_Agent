@@ -195,10 +195,12 @@ SNAPSHOT_JS = r"""
     if (!tail || text.includes(tail)) view = '';   // already in the start of the page text
   }
   const captcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')
-      || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
+      || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
       // block pages by title (25 Nov: Lulu's "Attention Required! | Cloudflare" was not seen as a bot check)
-      || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check)/i.test(clean(document.title));
-  const se = document.scrollingElement || document.documentElement;
+      || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check)/i.test(clean(document.title))
+      // Amazon's bot check (live 3 Dec: the agent ticked its "I am human" box)
+      || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);
+  const se =document.scrollingElement || document.documentElement;
   const tables = Array.from(document.querySelectorAll('table,[role=table],[role=grid]')).filter(visible)
       .filter(t => t.querySelectorAll('tr,[role=row]').length >= 2 && t.querySelectorAll('td,th,[role=cell],[role=gridcell]').length >= 4).length;
   return {
@@ -503,8 +505,12 @@ def _hollow(text: str) -> bool:
     ads = len(re.findall(r"\badvertisement\b", text or "", re.I))
     words = len(re.findall(r"\w+", re.sub(r"\badvertisement\b", " ", text or "", flags=re.I)))
     return ads >= 5 and words < 200
-BLOCK_HINT = ("Do not try to solve or get around it, and do not open this site again in this task: get the same "
-              "information from another website, and say in your answer that this site blocked the browser.")
+# What to do at a bot check: never pass it yourself (live 3 Dec: the agent ticked Amazon's "I am human" box).
+BOT_CHECK_NEXT = ("If the task needs THIS site (the person named it, or it is about their account or cart here), call "
+                  "ask_user: \"The site shows a check that only a person may pass. Press 'Take over', pass it "
+                  "yourself, then press 'Done' - or reply 'skip'.\" Otherwise get the same information from another "
+                  "website, and say in your answer that this site blocked the browser.")
+BLOCK_HINT = ("Do not try to solve or get around it, and do not open this site again in this task. " + BOT_CHECK_NEXT)
 # The server dropped the connection before any page (25 Nov: noon.com, ERR_HTTP2_PROTOCOL_ERROR in Chromium and no
 # reply at all to curl): what bot protection does to automated browsers. Not ERR_CONNECTION_REFUSED (a site that is down).
 _DROPPED = re.compile(r"ERR_(HTTP2_PROTOCOL_ERROR|CONNECTION_RESET|EMPTY_RESPONSE|CONNECTION_CLOSED|BLOCKED_BY_RESPONSE)")
@@ -512,8 +518,9 @@ _DROPPED = re.compile(r"ERR_(HTTP2_PROTOCOL_ERROR|CONNECTION_RESET|EMPTY_RESPONS
 BOT_CHECK_JS = r"""() => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
   return !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')
-    || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
-    || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check)/i.test(clean(document.title));
+    || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
+    || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check)/i.test(clean(document.title))
+    || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);
 }"""
 
 
@@ -563,8 +570,8 @@ def format_snapshot(raw: dict) -> Snapshot:
         pct = int(100 * sc["y"] / sc["max"]) if sc["max"] else 0
         lines.append(f"Scroll: {pct}% down the page")
     if raw.get("captcha"):
-        lines.append("WARNING: this page shows a CAPTCHA / bot check or a block page. Do not try to solve or get around "
-                     "it: use another website, or finish and say the site blocked the browser.")
+        lines.append("WARNING: this page shows a CAPTCHA / bot check or a block page. Do not click, tick or type in it, "
+                     "and do not try to get around it. " + BOT_CHECK_NEXT)
     if raw.get("dialog"):
         lines.append(f"A POP-UP IS OPEN and blocks the page: \"{raw['dialog']}\". Deal with it first: its buttons "
                      "are listed first (or keys {Escape} closes it).")

@@ -14,7 +14,11 @@ TASK = {"id": "task-old", "conversation_id": CHAT, "request": "open amazon", "st
         "answer": "Amazon is open.", "steps": [{"n": 1, "tool": "go_to", "why": "open it", "args": {},
                                                  "result": "Opened https://www.amazon.com/", "ok": True,
                                                  "url": "https://www.amazon.com/"}],
-        "plan": ["Open Amazon"], "created_at": "2026-12-03T12:00:00", "updated_at": "2026-12-03T12:00:00"}
+        "plan": ["Open Amazon"], "created_at": "2026-12-03T12:00:00", "updated_at": "2026-12-03T12:00:00",
+        "current_url": "https://www.amazon.eg/"}
+CHAT_B = "chat-b"
+TASK_B = {**TASK, "id": "task-b", "conversation_id": CHAT_B, "request": "what is the issue",
+          "current_url": "https://www.merriam-webster.com/"}
 
 
 def fake_api(route):
@@ -24,9 +28,11 @@ def fake_api(route):
     path = url.split("dash.test/", 1)[1]
     if path.startswith("api/tasks?conversation_id="):
         time.sleep(0.8)   # a slow server: "New chat" is pressed while this answer is on its way
-        body = [TASK] if CHAT in path else []
+        body = [TASK] if CHAT in path else [TASK_B] if CHAT_B in path else []
     elif path.startswith("api/tasks/"):
-        body = TASK
+        if path.endswith("/screen") or "/screen?" in path:
+            return route.fulfill(status=404, body="")
+        body = TASK_B if path.startswith("api/tasks/task-b") else TASK
     elif path.startswith("api/tasks") or path.startswith("api/watches") or path.startswith("api/files"):
         body = []
     elif path.startswith("api/chats"):
@@ -62,3 +68,16 @@ def test_new_chat_stays_empty_while_an_old_refresh_comes_back(page):
         page.wait_for_timeout(2500)
         state = page.evaluate("({conv, selected, steps: document.querySelector('#steps').innerText.trim()})")
         assert state == {"conv": "", "selected": None, "steps": ""}
+
+
+def test_the_live_view_shows_only_the_open_tasks_address(page):
+    # live 3 Dec: a finished Merriam-Webster task showed "amazon.eg", the address of another task
+    page.evaluate(f"openChat('{CHAT}')")
+    page.wait_for_timeout(2500)
+    assert page.inner_text("#url") == "https://www.amazon.eg/"
+    page.evaluate(f"openChat('{CHAT_B}')")
+    page.wait_for_timeout(2500)
+    assert page.inner_text("#url") == "https://www.merriam-webster.com/"
+    page.click("#newchat")
+    page.wait_for_timeout(1500)
+    assert page.locator("#url").is_hidden()

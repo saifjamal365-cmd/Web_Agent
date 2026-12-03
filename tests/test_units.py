@@ -140,6 +140,24 @@ def test_conversation_history():
     assert [h["answer"] for h in hist] == ["A1"]
 
 
+def test_a_failed_message_is_in_the_history_and_marked(monkeypatch):
+    # live 3 Dec: "sned to Aymen a message" failed; "what is the issue" then had no history and searched the web
+    from webagent import runner
+    conv = uuid.uuid4().hex[:12]
+    a = db.create_task("sned to Aymen a message", conv, None)
+    db.update_task(a["id"], status="failed", answer="No platform or address was given for Aymen.")
+    s = db.create_task("search laptops", conv, None)
+    db.update_task(s["id"], status="cancelled", answer="")
+    b = db.create_task("what is the issue", conv, None)
+    hist = db.conversation_history(conv, b["id"])
+    assert [h["id"] for h in hist] == [a["id"], s["id"]]
+    turns = runner.earlier_turns(conv, b["id"])
+    assert turns[0]["answer"] == "[THIS TASK FAILED] No platform or address was given for Aymen."
+    assert turns[1]["answer"].startswith("[STOPPED by the person")
+    from webagent.agent import prompts
+    assert "what is the issue?" in prompts.PLAN and "what is the issue?" in prompts.CHECK
+
+
 def test_find_passages_returns_matching_paragraphs_in_page_order():
     from webagent.browser.session import find_passages
     text = "\n".join(["Intro line", "History of the country.", "It was admitted to the United Nations in 1955.",
@@ -1601,3 +1619,22 @@ def test_a_follow_up_in_a_chat_starts_on_the_page_the_last_message_ended_on(monk
     # the first message of a chat starts empty
     monkeypatch.setattr(runner.db, "conversation_history", lambda chat, before: [])
     assert runner.start_command(task, "t2")["start_url"] == ""
+
+
+def test_the_agent_never_clicks_or_types_on_a_bot_check_page():
+    # live 3 Dec: on Amazon's bot check the agent ticked "I am human" itself
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    for name, args in (("click", {"ref": "e1"}), ("type", {"ref": "e2", "text": "abc"}), ("press", {"key": "Enter"})):
+        ctx = graph.Ctx(task_id="t-bot", browser=None, llm=None)
+        ctx.snap = Snapshot(url="https://www.amazon.com/checkpoint/continue", title="Amazon.com", text="",
+                            captcha=True)
+        graph.CONTEXTS["t-bot"] = ctx
+        try:
+            state = {"task": "open amazon", "steps": [], "step_count": 0,
+                     "pending": {"name": name, "args": {**args, "why": "test"}, "url": ctx.snap.url,
+                                 "tools": sorted(T.available(groups=set()))}}
+            refused = str(graph.gate(state, {"configurable": {"thread_id": "t-bot"}})["decision"].get("refused"))
+            assert "bot check" in refused and "Take over" in refused and "ask_user" in refused
+        finally:
+            graph.CONTEXTS.pop("t-bot", None)

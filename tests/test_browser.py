@@ -153,5 +153,11 @@ def test_picture_shot_cuts_out_one_picture(browser, site_url):
         assert im.width >= 390 and abs(im.width / im.height - 4 / 3) < 0.05      # the 400x300 photo, not the page
         r, g, b = im.getpixel((im.width // 2, im.height // 2))
         assert r > 200 and g < 80 and b < 80                                       # red: the photo itself
+    # a text link (a product title): its small card is cut out, so its star picture is seen big (server eval 3 Dec)
+    card = Image.open(io.BytesIO(browser.picture_shot(ref_for(snap.text, "Star book", role="link"))))
+    assert 200 <= card.width <= 260 and card.height >= 90
+    # where a picture is: the main photo is picture 1 (the header icon does not count), the card picture is 2
+    assert browser.picture_index(ref_for(snap.text, "Main photo", role="link")) == (1, 2)
+    assert browser.picture_index(ref_for(snap.text, "Star book", role="link")) is None
     browser.goto(site_url + "/index.html")
     assert browser.picture_shot(wait_ms=0) is None                                 # no big picture: use the screen

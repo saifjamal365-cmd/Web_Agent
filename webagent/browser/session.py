@@ -299,7 +299,31 @@ BIGGEST_PICTURE_JS = r"""() => {
   }
   return best && bestArea >= 0.04 * vw * vh ? best : null;
 }"""
-READ_JS = READ_JS.replace("MAIN_CONTENT()", MAIN_CONTENT_JS.strip() + "()")
+
+# The small card around a text link (the nearest parent with a picture in it, under half the screen), or the link.
+CARD_JS = r"""el => {
+  const screen = innerWidth * innerHeight;
+  let n = el;
+  for (let k = 0; k < 6 && n.parentElement; k++) {
+    n = n.parentElement;
+    const r = n.getBoundingClientRect();
+    if (r.width * r.height > 0.5 * screen) break;
+    if (n.querySelector('img, svg, canvas') && r.height >= 60) return n;
+  }
+  return el;
+}"""
+
+# Where a picture is on the page: [its number, how many] among the content pictures (at least 50x50 px), top first.
+PICTURE_INDEX_JS = r"""el => {
+  const img = el.matches('img') ? el : el.querySelector('img');
+  if (!img) return null;
+  const all = [...document.querySelectorAll('img')].filter(i => {   // not the site's logo or menu pictures
+    if (i.closest('header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]')) return false;
+    const r = i.getBoundingClientRect(); return r.width >= 50 && r.height >= 50; });
+  const n = all.indexOf(img);
+  return n < 0 ? null : [n + 1, all.length];
+}"""
+READ_JS =READ_JS.replace("MAIN_CONTENT()", MAIN_CONTENT_JS.strip() + "()")
 
 # Real tables (<table>, role=table/grid) as rows of cells, with a caption or the heading above them.
 TABLES_JS = r"""
@@ -1271,9 +1295,15 @@ class BrowserSession:
                 loc = self._locator(ref)
                 tag = str(loc.evaluate("el => el.tagName", timeout=3000) or "").upper()
                 inner = loc.locator("img, svg, canvas")
-                target = inner.first if tag not in ("IMG", "SVG", "CANVAS") and inner.count() else loc
-                target.scroll_into_view_if_needed(timeout=5000)
-                return target.screenshot(type="jpeg", quality=85, timeout=10000)
+                if tag in ("IMG", "SVG", "CANVAS") or inner.count():
+                    target = loc if tag in ("IMG", "SVG", "CANVAS") else inner.first
+                    target.scroll_into_view_if_needed(timeout=5000)
+                    return target.screenshot(type="jpeg", quality=85, timeout=10000)
+                # a text link (a product title): cut out its small card, so small pictures in it (star ratings,
+                # badges) are seen big. Server eval 3 Dec: a look at the whole books page counted 5 stars, not 3.
+                loc.scroll_into_view_if_needed(timeout=5000)
+                card = loc.evaluate_handle(CARD_JS, timeout=3000).as_element()
+                return (card or loc.element_handle(timeout=3000)).screenshot(type="jpeg", quality=85, timeout=10000)
             deadline = time.time() + wait_ms / 1000
             while True:   # an image viewer loads the full picture a moment after the click
                 el = self.page.evaluate_handle(BIGGEST_PICTURE_JS).as_element()
@@ -1284,6 +1314,17 @@ class BrowserSession:
                 self.page.wait_for_timeout(300)
         except Exception as exc:   # a picture shot is a better view, never a reason to fail the look
             log.info("picture shot failed (%s): %s", ref or "biggest", str(exc).splitlines()[0][:200])
+            return None
+
+    def picture_index(self, ref: str) -> tuple[int, int] | None:
+        """(number, how many) of the picture in element `ref` among the page's pictures, top first; None if none.
+        Server eval 3 Dec (WAQ-98): "the main photo" is picture 1, but the agent answered from a lower one."""
+        if self.live_source is not None or not ref:
+            return None
+        try:
+            got = self._locator(ref).evaluate(PICTURE_INDEX_JS, timeout=3000)
+            return (int(got[0]), int(got[1])) if got else None
+        except Exception:
             return None
 
     def save_live(self) -> Path | None:

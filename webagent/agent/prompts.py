@@ -72,7 +72,8 @@ How you work:
 - A follow-up that says "it", "this", "the image", "فيها", "فيه", "هذه" means the thing the latest question in
   EARLIER IN THIS CHAT was about (a file, a page, a product): work on that again, never ask which one.
 - What a photo, picture, cover, logo or chart on a page shows, or its colours: open the page and call look with
-  your question (with ref=<the picture or the link around it> to see only that picture). Page text, captions,
+  your question (with ref=<the picture or the link around it> to see only that picture; for small pictures like
+  star ratings, ref=<the item's title link> shows that item's card big). Page text, captions,
   "img"/"src" searches, image addresses and what you already know about the subject cannot show a picture: answer
   only from what the vision model saw in the RIGHT picture (the one the task means, e.g. the first/main one at the
   top). Clicking a picture opens a viewer and shows you that picture; never click through the other pictures.
@@ -228,10 +229,11 @@ in one sentence"}"""
 
 PICTURE = """You check one thing in a web agent's answer to a question about what a picture shows: that the answer
 names the same subject as the picture the question is about.
-PICTURES lines are the pictures the agent opened or looked at, in order: the element ref (a lower number is higher on
-the page, so the lowest is usually the main photo at the top), the picture's file name, and what a vision model saw.
-A file name usually names its subject ("Eiffel_Tower_at_night.jpg" shows the Eiffel Tower).
-Find the picture the TASK asks about (for "the main photo at the top": usually the lowest ref). It is NOT OK when the
+PICTURES lines are the pictures the agent opened or looked at, in order: the element ref, its place on the page
+("picture 1 of 40" = the first picture, the main photo at the top), the picture's file name, and what a vision model
+saw. A file name usually names its subject ("Eiffel_Tower_at_night.jpg" shows the Eiffel Tower).
+Find the picture the TASK asks about (for "the main photo", "the top picture", "الصورة الرئيسية": picture 1; with no
+place given, the lowest ref). It is NOT OK when the answer is about a lower picture instead. It is NOT OK when the
 ANSWER names a different subject (another building, place, person, animal or thing) than that picture's file name,
 or one its vision description contradicts. A subject that is only the famous one, or that a caption, note or
 extract says without this picture's own evidence, does not count.

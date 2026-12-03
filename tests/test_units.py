@@ -1234,7 +1234,7 @@ def test_follow_up_history_names_the_files_used():
     db.update_task(t["id"], status="done", answer="It is a cheat sheet.")
     follow = db.create_task("لا يوجد فيها اي محتوى كلامي؟", conv)
     turns = runner.earlier_turns(conv, follow["id"])
-    assert turns == [{"request": "check this image", "answer": "It is a cheat sheet.\n  (files used: sheet.png)"}]
+    assert turns == [{"request": "check this image", "answer": "It is a cheat sheet.\n  (files used: sheet.png)", "url": ""}]
 
 
 def test_image_words_and_follow_ups_get_the_file_tools():
@@ -1460,7 +1460,11 @@ def test_a_click_that_opens_a_picture_looks_at_it_in_code():
     ctx = graph.Ctx(task_id="t-opened", browser=_PictureBrowser(), llm=llm)
     text, tokens = graph._look_at_opened_picture(ctx, {"task": PHOTO_TASK})
     assert "File:Al_Deir_Petra.JPG" in text and graph.OPENED_LOOK in text and "Monastery" in text and tokens == 42
-    assert _sent_image(llm) == (vision.PICTURE_PROMPT + PHOTO_TASK, b"crop")
+    # only "describe", never the task: its place name made the model write "the Treasury" (server eval 3 Dec)
+    assert _sent_image(llm) == (vision.DESCRIBE_PROMPT + "English", b"crop")
+    assert "Petra" not in _sent_image(llm)[0] and "file name" in text
+    graph._look_at_opened_picture(ctx, {"task": "ماذا تُظهر الصورة الرئيسية في مقال البتراء؟"})
+    assert _sent_image(llm)[0] == vision.DESCRIBE_PROMPT + "Arabic"
     # it counts as a look: the "look now" rules stop, and the checker sees it
     click = {"n": 3, "tool": "click", "ok": True, "args": {"ref": "e30"}, "result": "Now at " + AL_DEIR + text,
              "url": AL_DEIR}
@@ -1563,3 +1567,37 @@ def test_picture_check_gives_the_file_name_of_the_picture_looked_at():
     assert "ref e20: file File:Al_Deir_Petra.JPG; vision: NOT looked at" in users[-1] and "Treasury_petra_crop" in users[-1]
     ok, _ = _picture_check("The Monastery (Ad Deir).", [opened, looked], verdict='{"ok": true}')
     assert ok == ""
+
+
+def test_an_opened_picture_says_where_it_is_on_the_page():
+    # server eval 3 Dec (WAQ-98): "the main photo" is picture 1; the answer came from a picture lower on the page
+    from webagent.agent import graph
+    top, low = graph._place_text((1, 40)), graph._place_text((7, 40))
+    assert "picture 1 of 40" in top and "main photo" in top and "picture 7 of 40" in low and "not the first" in low
+    click = {"tool": "click", "ok": True, "args": {"ref": "e33"}, "url": AL_DEIR,
+             "result": "Now at " + AL_DEIR + " " + top}
+    assert graph._picture_evidence({"steps": [click]})[0].startswith(
+        "ref e33: picture 1 of 40 on the page, file File:Al_Deir_Petra.JPG; vision: NOT looked at")
+
+
+def test_a_follow_up_in_a_chat_starts_on_the_page_the_last_message_ended_on(monkeypatch):
+    # live 3 Dec: "open amazon", then "search about Iphone 15 pro max" started on a blank page and searched Wikipedia
+    from webagent import runner
+    from webagent.agent import graph
+    earlier = [{"id": "t1", "request": "open amazon", "answer": "Amazon homepage is open."}]
+    monkeypatch.setattr(runner.db, "conversation_history", lambda chat, before: earlier)
+    monkeypatch.setattr(runner.db, "get_steps", lambda tid: [
+        {"tool": "go_to", "url": "https://www.amazon.com/"}, {"tool": "learn", "url": ""}])
+    task = {"conversation_id": "c1", "request": "search about Iphone 15 pro max", "start_url": ""}
+    cmd = runner.start_command(task, "t2")
+    assert cmd["start_url"] == cmd["chat_page"] == "https://www.amazon.com/"
+    assert cmd["history"][0]["url"] == "https://www.amazon.com/"
+    assert "THIS site" in graph._plan_prompt(cmd) and "THIS site" in graph._render(cmd, "")
+    # a request that names its own site, or a task with its own start page, does not
+    other = runner.start_command({**task, "request": "search noon.com for iphone 15"}, "t2")
+    assert not other["start_url"] and "chat_page" not in other
+    own = runner.start_command({**task, "start_url": "https://www.ebay.com/"}, "t2")
+    assert own["start_url"] == "https://www.ebay.com/" and "chat_page" not in own
+    # the first message of a chat starts empty
+    monkeypatch.setattr(runner.db, "conversation_history", lambda chat, before: [])
+    assert runner.start_command(task, "t2")["start_url"] == ""

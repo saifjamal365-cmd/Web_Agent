@@ -53,6 +53,7 @@ class AgentState(TypedDict, total=False):
     task: str
     start_url: str
     history: list[dict]       # earlier questions and answers in the same chat
+    chat_page: str            # the page the last message in this chat ended on (this task starts there)
     lessons: list[str]
     plan: list[str]
     notes: list[dict]
@@ -203,6 +204,11 @@ def recall(state: AgentState, config) -> dict:
     return out
 
 
+CHAT_PAGE = ("That is where the last message in this chat ended. Words like search, find, open, add or buy with no "
+             "other site named mean: do it on THIS site (its own search box and links), not with web_search or "
+             "another site. Use web_search only when the task asks about something this site does not have.")
+
+
 def _plan_prompt(state: dict) -> str:
     user = f"TASK: {state['task']}\n{_today_line()}\n"
     if state.get("history"):
@@ -211,6 +217,8 @@ def _plan_prompt(state: dict) -> str:
         user += "LESSONS:\n" + "\n".join(f"- {l}" for l in state["lessons"]) + "\n"
     if state.get("start_url"):
         user += f"The browser is already at {state['start_url']}\n"
+    if state.get("chat_page"):
+        user += CHAT_PAGE + "\n"
     return user
 
 
@@ -393,6 +401,16 @@ def _picture_name(url: str) -> str:
     return url.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1] or url
 
 
+PLACE = re.compile(r"It is picture (\d+) of (\d+) on the page")
+
+
+def _place_text(place: tuple[int, int]) -> str:
+    i, n = place
+    top = (" (the first picture: the main photo at the top of the page; answer about this one when the task asks "
+           "for the main/top/first picture)") if i == 1 else " (not the first one: the main photo at the top is picture 1)"
+    return f"It is picture {i} of {n} on the page{top}."
+
+
 def _look_at_opened_picture(ctx: "Ctx", state: AgentState) -> tuple[str, int]:
     """After a click opened a picture (an image viewer or an image address) in a task about what a picture shows:
     look at that picture in code. Host eval 3 Dec (WAQ-98): the click opened Al_Deir_Petra.JPG (the Monastery) and
@@ -400,12 +418,16 @@ def _look_at_opened_picture(ctx: "Ctx", state: AgentState) -> tuple[str, int]:
     shot = ctx.browser.picture_shot(wait_ms=8000)   # eval 3 Dec: Wikipedia's viewer needed more than 3 s
     if not shot:
         return "", 0
-    seen, tokens = vision.look(ctx.llm, shot, state.get("task") or "", prompt=vision.PICTURE_PROMPT)
-    return (f" This opened the picture {_picture_name(ctx.browser.url)} (a file name usually names what the picture "
-            f"shows). {OPENED_LOOK}, looked at for you): {seen}\n"
-            "If this is the picture the task asks about, answer from this picture: what is seen here and its file name. "
-            "Do not name another subject (not the famous one, not one from a caption elsewhere), and do not open other "
-            "pictures."), tokens
+    # The task is NOT sent: its place name made the model name the famous sight instead of the one it saw.
+    language = "Arabic" if re.search(r"[؀-ۿ]",state.get("task") or "") else "English"
+    seen, tokens = vision.look(ctx.llm, shot, language, prompt=vision.DESCRIBE_PROMPT)
+    name = _picture_name(ctx.browser.url)
+    return (f" This opened the picture {name}. {OPENED_LOOK}, looked at for you): {seen}\n"
+            f"WHAT it is comes from the file name \"{name}\" (people name files after what they show), not from your "
+            "memory of the place. If this is the picture the task asks about (for 'the main photo' / 'the top "
+            "picture': the first picture of the article), answer now: say what the file name names, plus what is "
+            "seen above. Do not name another subject (not the most famous one, not one from a caption elsewhere), "
+            "and do not open other pictures."), tokens
 
 
 def _picture_reason(state: AgentState, name: str, raw_args: dict | None) -> str | None:
@@ -466,6 +488,8 @@ def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> 
     if state.get("history"):
         parts.append("EARLIER IN THIS CHAT (for follow-up questions):\n" + "\n".join(
             f"- Q: {h['request']}\n  A: {(h.get('answer') or '')[:600]}" for h in state["history"]))
+    if state.get("chat_page"):
+        parts.append(f"This task started at {state['chat_page']}. " + CHAT_PAGE)
     if state.get("lessons"):
         parts.append("LESSONS FROM EARLIER TASKS:\n" + "\n".join(f"- {l}" for l in state["lessons"]))
     parts.append("PLAN:\n" + "\n".join(f"{i + 1}. {p}" for i, p in enumerate(state.get("plan") or [])))
@@ -1202,6 +1226,9 @@ def execute(state: AgentState, config) -> dict:
         return out
     if ctx.env is not None:
         ctx.env.task = state.get("task", "")
+    place = None   # where the clicked picture is on the page, read before the click changes the page
+    if name == "click" and T.picture_task(state.get("task") or "") and hasattr(ctx.browser, "picture_index"):
+        place = ctx.browser.picture_index(getattr(args, "ref", "") or "")
     with tracing.span(f"tool · {name}", "TOOL", inputs=tracing.clip(args, 2000), who=name,
                       attrs={"from": "execute", "to": name}) as sp:
         res = T.run(name, args, ctx.browser, ctx.llm, ctx.snap, ctx.search_url, env=ctx.env)
@@ -1222,6 +1249,8 @@ def execute(state: AgentState, config) -> dict:
             res.text += (f" (You already read this whole page's text at step {n}: scrolling does not show you more "
                          "of it. Scroll only to reach an element you will click or to load more items; otherwise "
                          "use what you read: note it and finish or act.)")
+    if name == "click" and res.ok and place and IMAGE_ADDRESS.search(ctx.browser.url or ""):
+        res.text += f" {_place_text(place)}"
     if (name == "click" and res.ok and IMAGE_ADDRESS.search(ctx.browser.url or "")
             and T.picture_task(state.get("task") or "") and not _looked(state)):
         # Petra photo run: each click opened Wikipedia's image viewer, the agent went back and clicked the next one.
@@ -1458,7 +1487,9 @@ def _picture_evidence(state: AgentState) -> list[str]:
             # an opened picture nobody looked at is listed too: eval 3 Dec, the main photo (Al_Deir, e20) was opened
             # but not seen, and the answer came from Treasury_petra_crop (e39), a picture lower on the page
             seen = res.split(OPENED_LOOK, 1)[1][:500] if OPENED_LOOK in res else "NOT looked at"
-            line = f"ref {ref}: file {_picture_name(url)}; vision: {seen}"
+            at = PLACE.search(res)
+            where = f"picture {at.group(1)} of {at.group(2)} on the page, " if at else ""
+            line = f"ref {ref}: {where}file {_picture_name(url)}; vision: {seen}"
             if line not in lines:
                 lines.append(line)
         elif tool == "look" and s.get("ok", True) and not (s.get("args") or {}).get("file"):

@@ -31,6 +31,10 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
             answer = "[THIS TASK FAILED] " + answer
         elif status == "cancelled":
             answer = "[STOPPED by the person before it finished] " + answer
+        elif status in db.WAITING:
+            asked = (db.pending_interaction(h["id"]) or {}).get("message") or ""
+            answer = ("[NOT FINISHED: still waiting for the person" + (f', who was asked: "{asked}"' if asked else "")
+                      + "] " + answer)
         steps = db.get_steps(h["id"]) if h.get("id") else []
         used = list(dict.fromkeys(str((s.get("args") or {}).get("file") or "").strip()
                                   for s in steps if s.get("tool") in ("look", "read_file", "upload_file")))

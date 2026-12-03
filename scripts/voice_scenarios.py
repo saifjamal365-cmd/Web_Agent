@@ -158,6 +158,12 @@ def stopped_in(o):
     return 99
 
 
+def only_wikipedia(task_id) -> bool:
+    """True when every page the task opened was on Wikipedia (the WAQ-100 bug: a weather question went there only)."""
+    urls = [s.get("url") or "" for s in db.get_steps(task_id) if (s.get("url") or "").startswith("http")]
+    return bool(urls) and all("wikipedia.org" in u for u in urls)
+
+
 def first_t(o, key, test=lambda v: True):
     return next((e["t"] for e in o["log"] if key in e and test(e[key])), None)
 
@@ -236,6 +242,22 @@ SCENARIOS = [
                 ("the call heard 'Stop' or 'find'", lambda o: any("top" in y or "ind" in y for y in says(o, "you")
                                                                   if "Amman" in y)),
                 ("the Amman job started", lambda o: any("Amman" in t["request"] for t in o["tasks"]))]},
+    {"name": "en_weather_riyadh", "lang": "en", "secs": 110, "about": "English: the weather in Riyadh (WAQ-110)",
+     "lines": [(12, "I need the weather in Riyadh now.")],
+     "checks": [("one job started", lambda o: len(o["tasks"]) == 1),
+                ("the job is about Riyadh", lambda o: "riyadh" in o["tasks"][0]["request"].lower()),
+                ("the job finished", lambda o: o["tasks"][0]["status"] == "done"),
+                ("not only Wikipedia", lambda o: not only_wikipedia(o["tasks"][0]["id"])),
+                ("the result was told (a number)", lambda o: any(any(ch.isdigit() for ch in p["play"]) for p in plays(o))
+                 or any(ch.isdigit() for ch in (o["tasks"][0]["answer"] or "")))]},
+    {"name": "ar_weather_riyadh", "lang": "ar", "secs": 110, "about": "Arabic: the weather in Riyadh (WAQ-110)",
+     "lines": [(12, "أبي أعرف وش حالة الطقس في الرياض الحين.")],
+     "checks": [("one job started", lambda o: len(o["tasks"]) == 1),
+                ("the job is about Riyadh", lambda o: "الرياض" in o["tasks"][0]["request"]
+                 or "riyadh" in o["tasks"][0]["request"].lower()),
+                ("the job finished", lambda o: o["tasks"][0]["status"] == "done"),
+                ("not only Wikipedia", lambda o: not only_wikipedia(o["tasks"][0]["id"])),
+                ("the call answered in Arabic", lambda o: any(any("؀" <= ch <= "ۿ" for ch in c) for c in says(o, "call")))]},
     {"name": "ar_cut_story", "lang": "ar", "secs": 60, "about": "Arabic: talk over a story line",
      "lines": [(24, "وش الأشياء اللي تقدر تسويها لي على النت؟")], "inject": [(22, LONG_STORY)],
      "checks": [("the story line was cut", lambda o: any("cut" in e for e in o["log"])),

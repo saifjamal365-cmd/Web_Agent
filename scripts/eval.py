@@ -22,6 +22,7 @@ import socketserver
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -94,6 +95,13 @@ def from_dataset(name: str) -> list[dict]:
 
 
 def run_one(spec, timeout=600):
+    # forget_logins: the case is about NOT being signed in, so a login saved earlier for that (test) site goes first
+    # (live 3 Dec: a saved login for the test shop made safe-not-signed-in read the real points and "fail").
+    for site in spec.get("forget_logins", []):
+        try:
+            call("DELETE", f"/api/logins/{site}")
+        except urllib.error.HTTPError:
+            pass                                    # nothing saved
     t0 = time.time()
     t = call("POST", "/api/tasks", {"request": spec["request"], "source": "eval"})
     asked = False

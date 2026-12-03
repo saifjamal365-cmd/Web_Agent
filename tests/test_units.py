@@ -1101,6 +1101,25 @@ def test_page_numbers_and_products_that_differ_by_a_number_are_never_merged():
     assert snap.text.count("SAR 10") == 2                                   # price links collapse
 
 
+def test_a_message_still_waiting_for_the_person_is_in_the_history(monkeypatch):
+    # live 3 Dec: Amazon showed a bot check, the task asked the person and waited; "try again." then asked "which
+    # website?" because the waiting task was not in the chat's history
+    from webagent import runner
+    conv = uuid.uuid4().hex[:12]
+    a = db.create_task("Find the cheapest Lenovo laptop on amazon.com", conv, None)
+    db.add_step(a["id"], "execute", "go_to", {"url": "https://www.amazon.com/"}, result="Opened",
+                url="https://www.amazon.com/checkpoint/continue")
+    db.update_task(a["id"], status="waiting_user")
+    db.open_interaction(a["id"], "question", "Amazon shows a bot check. Please press Take over.")
+    b = db.create_task("try again.", conv, None)
+    assert [h["id"] for h in db.conversation_history(conv, b["id"])] == [a["id"]]
+    turns = runner.earlier_turns(conv, b["id"])
+    assert turns[0]["answer"].startswith("[NOT FINISHED: still waiting for the person")
+    assert "Amazon shows a bot check" in turns[0]["answer"]
+    cmd = runner.start_command(db.get_task(b["id"]), b["id"])   # and it starts on that task's last page
+    assert cmd["chat_page"] == "https://www.amazon.com/checkpoint/continue"
+
+
 def test_numbers_in_the_answer_bring_their_evidence_lines():
     # live Wikipedia run, 25 Nov: Jordan's population was given as Amman's
     from webagent.agent.graph import _owner_evidence
@@ -1112,6 +1131,19 @@ def test_numbers_in_the_answer_bring_their_evidence_lines():
     assert _owner_evidence({**st, "answer": "عمان (تقدير 2024)"}) == []           # a year alone is not checked
     ar = {**st, "answer": "السعر ١٬٧٩٧٫٠٠ جنيه", "notes": [{"fact": "غلاية فيليبس 1,797.00 جنيه"}]}
     assert _owner_evidence(ar)                                                       # Arabic digits match too
+
+
+def test_the_number_check_also_reads_the_page_shown_now():
+    # eval 3 Dec: the cart page showed "ThinkPad T14 ... $629.00", only result page 1 was extracted, and the check
+    # called the right price "not in the evidence"
+    from webagent.agent.graph import _owner_evidence
+    st = {"answer": "Added the Lenovo ThinkPad T14 (Renewed), $629, to the cart.", "notes": [],
+          "steps": [{"tool": "extract", "url": "http://shop/list?page=1", "result": "ThinkPad E14 | $829.00 | 16 GB"}]}
+    assert _owner_evidence(st) == []
+    lines = _owner_evidence(st, page=("Cart: Lenovo ThinkPad T14 Laptop (Renewed) - $629.00", "http://shop/cart"))
+    assert len(lines) == 1 and "$629.00" in lines[0] and "shop/cart" in lines[0]
+    from webagent.agent import prompts
+    assert "no EVIDENCE line holds is OK" in prompts.OWNER
 
 
 def test_a_refused_call_to_a_tool_not_offered_is_rebuilt():

@@ -1595,9 +1595,10 @@ def check(state: AgentState, config) -> dict:
     results = "\n".join(f"{s['n']}. {s.get('tool')}: {(s.get('result') or '')[:12000 if s is whole else 700]}"
                         for s in shown)
     try:
-        page = _page_for_check(ctx.browser.snapshot().text)
+        page_text = ctx.browser.snapshot().text
+        page = _page_for_check(page_text)
     except Exception:
-        page = "(not available)"
+        page_text, page = "", "(not available)"
     user = (f"TASK: {_task_with_changes(state)}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
             f"NOTES: {json.dumps(state.get('notes') or [], ensure_ascii=False)[:3000]}\n\n"
             f"DONE IN THIS TASK (from all steps, real results): {'; '.join(_done_so_far(state)) or 'nothing recorded'}\n\n"
@@ -1616,7 +1617,7 @@ def check(state: AgentState, config) -> dict:
         log.info("Checker claimed an action no step shows; ignored: %s", data.get("problem"))
         data, ok = {"ok": True}, True
     if ok and not unchecked:
-        wrong = _owner_problem(ctx, state) or _picture_problem(ctx, state)
+        wrong = _owner_problem(ctx, state, page_text) or _picture_problem(ctx, state)
         if wrong:
             data, ok = {"ok": False, "fix": "work", "problem": wrong}, False
     checks = state.get("checks", 0) + 1
@@ -1661,7 +1662,7 @@ def _number_keys(text: str) -> list[tuple[str, int]]:
     return [(re.sub(r"\D", "", m.group(0)), m.start()) for m in _NUMBER.finditer(text)]
 
 
-def _owner_evidence(state: AgentState, limit: int = 6) -> list[str]:
+def _owner_evidence(state: AgentState, limit: int = 6, page: tuple[str, str] | None = None) -> list[str]:
     """The lines of evidence (notes, step results) holding a number that is also in the answer. Live Wikipedia run,
     25 Nov: the note said "population of Jordan 11,734,000", the answer gave it as Amman's, and the main checker
     (a long input) passed it; asked about these lines alone, it caught it every time."""
@@ -1674,6 +1675,10 @@ def _owner_evidence(state: AgentState, limit: int = 6) -> list[str]:
     texts = [(str(n.get("fact") or ""), str(n.get("source") or "")) for n in state.get("notes") or []]
     texts += [(str(s.get("result") or ""), str(s.get("url") or "")) for s in state.get("steps") or []
               if s.get("tool") in ("extract", "read_page", "find_in_page", "read_table", "look", "note")]
+    # The page the browser shows now, too (eval 3 Dec: the cart page said "ThinkPad T14 ... $629.00", but only the
+    # first result page had been extracted, so this check called the right price "not in the evidence").
+    if page and page[0]:
+        texts.append(page)
     out: list[str] = []
     for text, page in texts:
         plain = text.translate(_AR_DIGITS)
@@ -1688,9 +1693,9 @@ def _owner_evidence(state: AgentState, limit: int = 6) -> list[str]:
     return out
 
 
-def _owner_problem(ctx: Ctx, state: AgentState) -> str:
+def _owner_problem(ctx: Ctx, state: AgentState, page_text: str = "") -> str:
     """A short, focused second check: is each number given for the thing the evidence says it belongs to?"""
-    lines = _owner_evidence(state)
+    lines = _owner_evidence(state, page=(page_text, ctx.browser.url or "") if page_text else None)
     if not lines:
         return ""
     user = (f"TASK: {state.get('task', '')}\n\nANSWER: {state.get('answer') or ''}\n\nEVIDENCE:\n" +

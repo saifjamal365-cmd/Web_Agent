@@ -146,6 +146,10 @@ Do not assume where things are on a website you have not seen; plan to find them
 Never plan to ask the person for something the agent can find or create itself (for example a link to a new
 spreadsheet or document: plan to open the app and create a blank one). Ask only for facts only the person knows.
 For a task that creates or changes something, the last step before finishing is to check the result on the page.
+To compare or choose among many items (products, offers, results), plan to read the results LIST with extract, one
+call per page (name, price and every spec the task asks for), then the next page; open only the chosen item's page.
+Never plan to open each item's page one by one (eval 3 Dec: "read the details of each laptop" made the agent open
+product pages back and forth for 40 steps, and nothing was added to the cart).
 Never plan to type the person's credentials: if the site needs their account, the step is "use the login tool for
 <site> (the person logs in themselves)".
 Use what you know from LESSONS if they apply.
@@ -264,6 +268,9 @@ names. Each EVIDENCE line starts with the page it was read on: a number on a pag
 article, a product's page) belongs to that thing unless the line itself names another owner. So a population read
 on the article about Jordan is Jordan's, not its capital's.
 Prices of the product the answer names, and numbers whose owner neither the line nor its page says, are OK.
+A number of the ANSWER that no EVIDENCE line holds is OK here: another check looks for missing evidence. Judge only
+the numbers you can see in the EVIDENCE (eval 3 Dec: "$629 for the ThinkPad T14" was called wrong because the lines
+showed only other laptops' prices).
 Return JSON: {"ok": true or false, "problem": "if not ok: the number, whose it is in the evidence and whose the
 answer makes it, in one sentence"}"""
 

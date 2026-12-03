@@ -372,12 +372,18 @@ def take_instructions(task_id: str) -> list[str]:
         return [r.text for r in rows]
 
 
+# A task that stopped to wait for the person: it is part of the chat even though it has not finished.
+WAITING = ("waiting_user", "waiting_approval", "paused")
+
+
 def conversation_history(conversation_id: str, before_task: str, limit: int = 5) -> list[dict]:
-    """Earlier finished tasks in the same chat, oldest first (for follow-up questions). Failed and stopped ones too:
-    live 3 Dec, "send to Aymen a message" failed, then "what is the issue" had no history and searched the web."""
+    """Earlier tasks in the same chat, oldest first (for follow-up questions). Failed and stopped ones too:
+    live 3 Dec, "send to Aymen a message" failed, then "what is the issue" had no history and searched the web.
+    Tasks still waiting for the person (a question, an approval, a pause) too: live 3 Dec, Amazon showed a bot check,
+    the task asked the person, and the next message "try again." asked "which website?"."""
     with session() as s:
         q = (select(Task).where(Task.conversation_id == conversation_id, Task.id != before_task,
-                                Task.status.in_(("done", "failed", "cancelled")))
+                                Task.status.in_(("done", "failed", "cancelled") + WAITING))
              .order_by(Task.created_at.desc()).limit(limit))
         rows = [task_dict(t) for t in s.scalars(q)]
     return list(reversed(rows))

@@ -170,3 +170,10 @@ def test_amazons_i_am_human_check_is_seen_as_a_bot_check(browser, site_url):
     assert browser.snapshot().captcha
     browser.goto(site_url + "/index.html")
     assert not browser.snapshot().captcha
+
+
+def test_a_web_firewall_block_page_is_seen_as_blocked(browser, site_url):
+    # live 3 Dec, from the server: a government site showed "Web Page Blocked! ... Attack ID: 20000051"
+    out = browser.goto(site_url + "/blocked.html")
+    assert "blocked the browser" in out
+    assert browser.snapshot().captcha

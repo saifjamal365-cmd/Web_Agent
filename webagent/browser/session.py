@@ -195,9 +195,9 @@ SNAPSHOT_JS = r"""
     if (!tail || text.includes(tail)) view = '';   // already in the start of the page text
   }
   const captcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')
-      || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
+      || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification|web page blocked|attack id: ?\d+|the page cannot be displayed\. please contact the administrator/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
       // block pages by title (25 Nov: Lulu's "Attention Required! | Cloudflare" was not seen as a bot check)
-      || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check)/i.test(clean(document.title))
+      || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check|web page blocked)/i.test(clean(document.title))
       // Amazon's bot check (live 3 Dec: the agent ticked its "I am human" box)
       || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);
   const se =document.scrollingElement || document.documentElement;
@@ -518,8 +518,8 @@ _DROPPED = re.compile(r"ERR_(HTTP2_PROTOCOL_ERROR|CONNECTION_RESET|EMPTY_RESPONS
 BOT_CHECK_JS = r"""() => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
   return !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')
-    || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
-    || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check)/i.test(clean(document.title))
+    || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification|web page blocked|attack id: ?\d+|the page cannot be displayed\. please contact the administrator/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
+    || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check|web page blocked)/i.test(clean(document.title))
     || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);
 }"""
 

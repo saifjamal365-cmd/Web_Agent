@@ -1027,6 +1027,40 @@ def test_a_site_that_blocked_the_browser_is_not_opened_again():
     assert _repeat_reason(st, "go_to", {"url": "https://www.extra.com/ar-sa/"}, "") is None
 
 
+def test_a_site_whose_check_the_person_passed_can_be_used_again():
+    # server 3 Dec (chess task): the person wants to pass CAPTCHAs themselves (Take over), then the agent carries on
+    from webagent.agent.graph import _repeat_reason
+    u = "https://www.crazygames.com/game/master-chess"
+    check = _n(_step("go_to", {"url": u}, f"Opened {u} WARNING: this page is a bot check or a block page: the site "
+                     "blocked the browser.", url=u), 1)
+    done = _n(_step("ask_user", {"question": "Press Take over"}, "The person answered: done", url=u), 2)
+    skip = _n(_step("ask_user", {"question": "Press Take over"}, "The person answered: skip", url=u), 2)
+    assert _repeat_reason({"steps": [check, done]}, "go_to", {"url": u}, u) is None
+    assert "blocked the browser" in _repeat_reason({"steps": [check, skip]}, "go_to", {"url": u}, u)
+    assert "blocked the browser" in _repeat_reason({"steps": [check]}, "go_to", {"url": u}, u)
+
+
+def test_the_bot_check_hint_asks_the_person_to_take_over_for_any_captcha():
+    from webagent.browser.session import BLOCK_HINT, BOT_CHECK_NEXT
+    assert "Take over" in BOT_CHECK_NEXT and "If the task needs THIS site" not in BOT_CHECK_NEXT
+    assert "skip" in BOT_CHECK_NEXT and "do not open this site again" not in BLOCK_HINT
+
+
+def test_opening_and_closing_the_same_dialog_again_is_stopped():
+    # live 3 Dec (lichess): "play" (e34) then "close" (e1) 36 times; the results differed only in a live player count
+    from webagent.agent.graph import _repeat_reason
+    u = "https://lichess.org/"
+    click = lambda i, ref: _n(_step("click", {"ref": ref}, f"New text on the page: {136000 + i} players", url=u), i)
+    swing = [click(1, "e34"), click(2, "e1"), click(3, "e34")]
+    r = _repeat_reason({"steps": swing}, "click", {"ref": "e1"}, u)
+    assert r and "Do not close it again" in r
+    assert _repeat_reason({"steps": swing}, "click", {"ref": "e34"}, u) is None      # opening it is fine
+    assert _repeat_reason({"steps": swing}, "click", {"ref": "e40"}, u) is None      # a button in the dialog is fine
+    assert _repeat_reason({"steps": swing[:2]}, "click", {"ref": "e34"}, u) is None  # once is normal
+    other = [click(1, "e34"), click(2, "e1"), click(3, "e5")]
+    assert _repeat_reason({"steps": other}, "click", {"ref": "e1"}, u) is None
+
+
 def test_scrolling_a_page_read_whole_is_stopped_after_two_tries():
     # live amazon.eg, 25 Nov: told twice that scrolling shows nothing new, the agent scrolled 9 more times
     from webagent.agent.graph import _repeat_reason
@@ -1670,3 +1704,45 @@ def test_the_agent_never_clicks_or_types_on_a_bot_check_page():
             assert "bot check" in refused and "Take over" in refused and "ask_user" in refused
         finally:
             graph.CONTEXTS.pop("t-bot", None)
+
+
+def test_at_a_captcha_the_agent_asks_the_person_before_it_gives_up(monkeypatch):
+    # live 4 Dec (chess): at chess.com's CAPTCHA the agent gave up; the person wants to pass checks themselves
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    u = "https://www.chess.com/play/computer"
+
+    def gate(name, args, steps, step_count=0):
+        ctx = graph.Ctx(task_id="t-cap", browser=None, llm=None)
+        ctx.snap = Snapshot(url=u, title="Just a moment...", text="", captcha=True)
+        graph.CONTEXTS["t-cap"] = ctx
+        try:
+            state = {"task": "play chess", "steps": steps, "step_count": step_count,
+                     "pending": {"name": name, "args": {**args, "why": "test"}, "url": u,
+                                 "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-cap"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-cap", None)
+
+    refused = str(gate("give_up", {"reason": "CAPTCHA"}, []).get("refused"))
+    assert "Take over" in refused and "ask_user" in refused
+    # a finish with a real answer is fine (live 4 Dec: chess.com showed its list and a check widget together)
+    assert "bot check" not in str(gate("finish", {"answer": "Grook, Beginner, Master"}, []).get("refused"))
+    asked = [{"n": 1, "tool": "ask_user", "args": {}, "result": "The person answered: skip", "ok": True, "url": u}]
+    assert not gate("give_up", {"reason": "CAPTCHA, the person skipped"}, asked).get("refused")
+    # in the last steps the agent may still ask the person to pass the check
+    monkeypatch.setattr(graph, "interrupt", lambda q: {"text": "done"})   # the person passes it and says done
+    late = gate("ask_user", {"question": "Press Take over"}, [], step_count=39)
+    assert not late.get("refused") and late.get("reply") == "done"
+
+
+def test_after_a_warning_the_same_open_close_swing_is_stopped_even_with_reads_between():
+    # live 4 Dec (lichess): after one warning and a find_in_page, "play" then "close" started again
+    from webagent.agent.graph import _repeat_reason
+    u = "https://lichess.org/"
+    click = lambda i, ref, res="New text": _n(_step("click", {"ref": ref}, res, url=u), i)
+    warn = "Refused: You clicked e35, then e1, then e35 again on this page: e35 opens something"
+    steps = [click(1, "e35"), click(2, "e1"), click(3, "e35"), _n(_step("click", {"ref": "e1"}, warn, url=u, ok=False), 4),
+             _n(_step("find_in_page", {"words": "Start"}, "Paragraphs that match", url=u), 5), click(6, "e35")]
+    assert "Do not close it again" in _repeat_reason({"steps": steps}, "click", {"ref": "e1"}, u)
+    assert _repeat_reason({"steps": steps}, "click", {"ref": "e16"}, u) is None

@@ -506,11 +506,15 @@ def _hollow(text: str) -> bool:
     words = len(re.findall(r"\w+", re.sub(r"\badvertisement\b", " ", text or "", flags=re.I)))
     return ads >= 5 and words < 200
 # What to do at a bot check: never pass it yourself (live 3 Dec: the agent ticked Amazon's "I am human" box).
-BOT_CHECK_NEXT = ("If the task needs THIS site (the person named it, or it is about their account or cart here), call "
-                  "ask_user: \"The site shows a check that only a person may pass. Press 'Take over', pass it "
-                  "yourself, then press 'Done' - or reply 'skip'.\" Otherwise get the same information from another "
+# Server 3 Dec (a chess task): the agent met CAPTCHAs, hopped to other sites for 37 steps and gave up; the person
+# wants to be asked to pass a CAPTCHA themselves (Take over), then the agent carries on.
+BOT_CHECK_NEXT = ("If a person can pass this check (a CAPTCHA, 'I am human', 'press and hold', a puzzle, 'verify you "
+                  "are human'), call ask_user once for this site: \"The site shows a check that only a person may pass. "
+                  "Press 'Take over', pass it yourself, then press 'Done' - or reply 'skip'.\" After 'Done', go on on "
+                  "this site. After 'skip', or when it is a hard block nobody can pass ('Access denied', 'Web Page "
+                  "Blocked', 'you have been blocked', 'request blocked'), get the same information from another "
                   "website, and say in your answer that this site blocked the browser.")
-BLOCK_HINT = ("Do not try to solve or get around it, and do not open this site again in this task. " + BOT_CHECK_NEXT)
+BLOCK_HINT = ("Do not try to solve or get around it yourself. " + BOT_CHECK_NEXT)
 # The server dropped the connection before any page (25 Nov: noon.com, ERR_HTTP2_PROTOCOL_ERROR in Chromium and no
 # reply at all to curl): what bot protection does to automated browsers. Not ERR_CONNECTION_REFUSED (a site that is down).
 _DROPPED = re.compile(r"ERR_(HTTP2_PROTOCOL_ERROR|CONNECTION_RESET|EMPTY_RESPONSE|CONNECTION_CLOSED|BLOCKED_BY_RESPONSE)")

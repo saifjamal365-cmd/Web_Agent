@@ -1004,7 +1004,13 @@ def gate(state: AgentState, config) -> dict:
     group = next((g for g, names in T.GROUPS.items() if p["name"] in names), "")
     if p["name"] not in offered and group in T.FREE_GROUPS:
         offered.add(p["name"])   # harmless tools from a group: no extra step for more_tools
-    if _final_stretch(state, ctx.max_steps) and p["name"] not in FINAL_TOOLS:   # first: the real reason
+    on_check = ctx.snap is not None and ctx.snap.captcha
+    if on_check and p["name"] == "give_up" and not _asked_at_check(state, ctx.snap.url or ""):
+        # live 4 Dec (chess): at a CAPTCHA the agent gave up; the person wants to pass checks themselves. Only give_up:
+        # a finish with a real answer is fine (live 4 Dec: chess.com showed its list and a check widget together)
+        return {"decision": {"refused": "This page is a bot check a person can pass. Before you stop, " + BOT_CHECK_NEXT}}
+    if (_final_stretch(state, ctx.max_steps) and p["name"] not in FINAL_TOOLS
+            and not (p["name"] == "ask_user" and on_check)):   # first: the real reason
         return {"decision": {"refused": "You are out of browsing steps. Call note for facts you saw, then finish "
                                         "with the best answer from what you found (say what is missing)."}}
     if p["name"] not in offered and p["name"] not in FINAL_TOOLS:
@@ -1088,6 +1094,42 @@ def _ping_pong(recent: list[dict]) -> bool:
     return moves and len(set(urls)) == 2 and urls[0] == urls[2] and urls[1] == urls[3] and urls[0] != urls[1]
 
 
+def _passed_by_person(steps: list[dict], blocked: dict) -> bool:
+    """After a bot check the person was asked to pass it (Take over) and answered other than "skip": the site may be
+    used again (server 3 Dec: the person wants to pass CAPTCHAs themselves, then the agent carries on)."""
+    for s in steps:
+        if (s.get("n") or 0) > (blocked.get("n") or 0) and s.get("tool") == "ask_user":
+            said = str(s.get("result") or "")
+            if said.startswith("The person answered:") and not re.search(r"\bskip\b|تخط|تجاوز", said, re.I):
+                return True
+    return False
+
+
+def _asked_at_check(state: AgentState, url: str) -> bool:
+    """The person was already asked (ask_user) while on this site, so a bot check here was offered to them."""
+    site = safety.domain_of(url)
+    return any(s.get("tool") == "ask_user" and site and safety.domain_of(str(s.get("url") or "")) == site
+               for s in state.get("steps") or [])
+
+
+def _swinging_clicks(recent: list[dict], ref: str | None, url: str,
+                     warned: tuple[str, str] | None = None) -> tuple[str, str] | None:
+    """The last 3 page steps were clicks on this page that went A, B, A (open a dialog, close it, open it again), and
+    the next click is B: closing it again. Live 3 Dec (lichess): "play" then "close" 36 times; the results differed
+    only in a live player count, so the same-action guard never fired, and the page never changed, so the ping-pong
+    guard did not. A stays allowed (the dialog may need opening again); only the close is refused."""
+    clicks = [s for s in recent if s.get("tool") == "click" and s.get("url") == url]
+    if warned and clicks and ref == warned[1] and (clicks[-1].get("args") or {}).get("ref") == warned[0]:
+        return warned   # live 4 Dec: after a find_in_page in between, the same open/close swing started again
+    last = recent[-3:]
+    if len(last) < 3 or not ref or not all(s.get("tool") == "click" and s.get("url") == url for s in last):
+        return None
+    a, b, a2 = ((s.get("args") or {}).get("ref") for s in last)
+    if a and b and a != b and a2 == a and ref == b:
+        return a, b
+    return None
+
+
 def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str) -> str | None:
     """In code, not only in the prompt: the same action on the same page a 3rd time, after it already gave the
     same result twice, cannot help. Refuse it so the model must try something else."""
@@ -1105,8 +1147,11 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
     args = {k: v for k, v in (raw_args or {}).items() if k != "why"}
     if name == "go_to" and args.get("url"):
         site = safety.domain_of(str(args["url"]))
-        for s in state.get("steps") or []:
+        steps_all = state.get("steps") or []
+        for s in steps_all:
             if SITE_BLOCKED not in str(s.get("result") or ""):
+                continue
+            if _passed_by_person(steps_all, s):
                 continue
             where = str((s.get("args") or {}).get("url") or "") if s.get("tool") == "go_to" else str(s.get("url") or "")
             if site and _domain_match(safety.domain_of(where), site):
@@ -1129,6 +1174,20 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
         return (f"You went back and forth between {a} and {b} four times without reading them. Stop moving: "
                 "extract what you need from the page you are on (or use PAGES YOU ALREADY READ), note it, then "
                 "finish or act.")
+    if name == "click":
+        page_steps = [s for s in (state.get("steps") or []) if s.get("tool") not in META_TOOLS
+                      and not str(s.get("result") or "").startswith("Refused")]
+        warned_pair = None
+        for s in state.get("steps") or []:
+            m = re.match(r"Refused: You clicked (e\d+), then (e\d+), then", str(s.get("result") or ""))
+            if m and s.get("url") == url:
+                warned_pair = (m.group(1), m.group(2))
+        swing = _swinging_clicks(page_steps, args.get("ref"), url, warned_pair)
+        if swing:
+            a, b = swing
+            return (f"You clicked {a}, then {b}, then {a} again on this page: {a} opens something (a dialog, a menu, "
+                    f"a form) and {b} only closes it. Do not close it again: read what {a} opened (find_in_page or "
+                    "read_page) and use it: choose its options and press its start / create / play / OK button.")
     steps = state.get("steps") or []
     warned = any(str(s.get("result") or "").startswith("Refused: You went back and forth") for s in steps)
     last3 = recent[-3:]

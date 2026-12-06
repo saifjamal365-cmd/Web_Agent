@@ -12,7 +12,7 @@ from langgraph.types import Command
 from webagent import control, files, tracing
 from webagent.agent import safety
 from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer, start_plan_early
-from webagent.browser.session import BrowserSession
+from webagent.browser.session import DISPLAY_SIZES, BrowserSession, display_viewport
 from webagent.config import settings
 from webagent.llm import LLM, GroqLLM, LLMError
 from webagent.store import db
@@ -63,7 +63,8 @@ def start_command(task: dict, task_id: str) -> dict:
 
 
 def default_browser(task_id: str) -> BrowserSession:
-    owner = (db.get_task(task_id) or {}).get("user_id")
+    task = db.get_task(task_id) or {}
+    owner = task.get("user_id")
     cdp = None
     if settings.agent_edge:
         from webagent.browser import agent_edge
@@ -72,7 +73,19 @@ def default_browser(task_id: str) -> BrowserSession:
         cdp = agent_edge.endpoint()
     return BrowserSession(task_id, headless=settings.headless, channel=settings.browser_channel,
                           live_dir=settings.live_dir, downloads_dir=files.downloads_dir(task_id),
-                          sessions_dir=files.sessions_dir(owner), cdp=cdp).start()
+                          sessions_dir=files.sessions_dir(owner), cdp=cdp,
+                          viewport=display_viewport(task.get("display"))).start()
+
+
+def apply_display(task_id: str, browser: BrowserSession) -> bool:
+    """The person picked another size for the live browser: resize it now and show the new picture.
+    True when the size changed. A missing choice keeps the size the browser has."""
+    name = db.task_display(task_id)
+    if name not in DISPLAY_SIZES or not browser.set_viewport(display_viewport(name)):
+        return False
+    log.info("Task %s: live browser resized to %s", task_id, name)
+    browser.save_live()
+    return True
 
 
 UNATTENDED_APPROVAL = {"approved": False, "note": "This is a scheduled run and nobody is here to approve. "
@@ -108,9 +121,14 @@ class Takeover:
         self.used = False
         self.login_site = ""   # the site of the login question the person is answering, if any
         self._shot = 0.0
+        self._sized = 0.0
 
     def tick(self) -> bool:
         """Play what the person did since the last tick. True while they are in control."""
+        now = time.time()
+        if now - self._sized > 0.5:   # a new display size while the agent waits or the person drives
+            self._sized = now
+            apply_display(self.task_id, self.browser)
         state = db.takeover_state(self.task_id)
         if not state:
             self.finish()
@@ -288,7 +306,8 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
             db.add_step(task_id, node="act" if step.get("tool") not in ("recall", "check", "reflect", "learn", "person") else step["tool"],
                         tool=step.get("tool"), args=step.get("args"), why=step.get("why"), result=step.get("result"),
                         ok=step.get("ok", True), url=step.get("url") or None)
-            browser.save_live()
+            if not apply_display(task_id, browser):   # a new size is used from the next step on
+                browser.save_live()
 
         ctx = Ctx(task_id=task_id, browser=browser, llm=llm, on_step=on_step,
                   on_tokens=lambda n: db.add_tokens(task_id, n),

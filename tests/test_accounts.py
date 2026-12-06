@@ -396,3 +396,28 @@ def test_logins_and_inbox_follow_the_task_owner(site_url):
     assert "mine.txt" in listed and "shared.txt" not in listed
     from webagent import runner
     assert runner.files.sessions_dir(uid).name == uid
+
+
+def test_a_new_display_size_is_used_while_the_agent_waits():
+    """The person picks 1440p while the agent waits for their answer: the browser changes at once."""
+    from webagent import runner
+
+    class Sized(_FakeBrowser):
+        def __init__(self):
+            super().__init__()
+            self.viewport = (1280, 860)
+
+        def set_viewport(self, size):
+            changed = tuple(size) != self.viewport
+            self.viewport = tuple(size)
+            return changed
+
+    t = db.create_task("Compare two laptops", None, None)
+    db.update_task(t["id"], status="waiting_user")
+    b = Sized()
+    assert runner.apply_display(t["id"], b) is False and b.viewport == (1280, 860)   # nothing picked
+    db.update_task(t["id"], display="1440p")
+    take = runner.Takeover(t["id"], b)
+    assert take.tick() is False                       # nobody drives, but the size still changes
+    assert b.viewport == (2560, 1440) and b.shots == 1   # and the new picture is shown
+    assert runner.apply_display(t["id"], b) is False and b.shots == 1   # the same size: nothing to do

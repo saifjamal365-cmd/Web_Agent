@@ -54,11 +54,16 @@ if voice_call.available():
 _voice_started = False
 
 
+# The live browser's sizes (webagent/browser/session.py DISPLAY_SIZES): 720p 1280x720 ... 1440p 2560x1440.
+Display = Literal["720p", "900p", "1080p", "1440p"]
+
+
 class NewTask(BaseModel):
     request: str = Field(min_length=3, max_length=2000)
     conversation_id: str | None = Field(default=None, max_length=36)
     start_url: str | None = Field(default=None, max_length=2000)
     source: Literal["user", "eval"] = "user"     # eval: from the eval scripts (traced in "web-agent-eval")
+    display: Display | None = None               # the live browser's size; None: the default (1280x860)
 
     @field_validator("request")
     @classmethod
@@ -167,7 +172,7 @@ async def _hear(audio: bytes, name: str, task: dict | None) -> str:
 def create_task(body: NewTask) -> dict:
     _own_chat(body.conversation_id)
     task = db.create_task(body.request, body.conversation_id, body.start_url, source=body.source,
-                          user_id=auth.user_id())
+                          user_id=auth.user_id(), display=body.display)
     try:
         dispatch.submit(task["id"])
     except Exception as exc:
@@ -829,6 +834,23 @@ def forget_login(site: str) -> dict:
         raise HTTPException(404, "No saved login for that site.")
     path.unlink()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- display size of the live browser
+
+class DisplayIn(BaseModel):
+    size: Display
+
+
+@app.post("/api/tasks/{task_id}/display")
+def set_display(task_id: str, body: DisplayIn) -> dict:
+    """The person picks the live browser's size (720p to 1440p). A running task changes it before its next step,
+    or at once while it waits or the person drives; a queued task opens its browser at that size."""
+    t = _task_or_404(task_id)
+    if t["status"] in db.FINAL:
+        raise HTTPException(409, "This task has ended.")
+    db.update_task(task_id, display=body.size)
+    return {"ok": True, "display": body.size}
 
 
 # ---------------------------------------------------------------- take over (the person drives the browser)

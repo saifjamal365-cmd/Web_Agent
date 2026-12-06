@@ -21,8 +21,13 @@ TASK_B = {**TASK, "id": "task-b", "conversation_id": CHAT_B, "request": "what is
           "current_url": "https://www.merriam-webster.com/"}
 
 
+POSTS = []   # (path, body) of every POST the page sends
+
+
 def fake_api(route):
     url = route.request.url
+    if route.request.method == "POST":
+        POSTS.append((url.split("dash.test/", 1)[1], json.loads(route.request.post_data or "null")))
     if url.rstrip("/").endswith("dash.test"):
         return route.fulfill(body=PAGE, content_type="text/html")
     path = url.split("dash.test/", 1)[1]
@@ -81,3 +86,28 @@ def test_the_live_view_shows_only_the_open_tasks_address(page):
     page.click("#newchat")
     page.wait_for_timeout(1500)
     assert page.locator("#url").is_hidden()
+
+
+def test_display_size_buttons_resize_the_running_task_and_set_the_next_ones(page):
+    page.click("#newchat")
+    page.wait_for_timeout(500)
+    assert page.inner_text("#sizecur") in ("Default: 1280×860", "Next task: 1600×900")
+    page.click('#sizebar [data-size="1080p"]')
+    assert page.get_attribute('#sizebar [data-size="1080p"]', "class") == "on"
+    assert page.evaluate("localStorage.getItem('wa.display')") == "1080p"
+    assert page.inner_text("#sizecur") == "Next task: 1920×1080"
+    # A running task: the click asks the server to resize its browser.
+    POSTS.clear()
+    page.evaluate("selected = 'task-run'; detail = {id: 'task-run', status: 'running', display: null}")
+    page.click('#sizebar [data-size="900p"]')
+    page.wait_for_timeout(300)
+    assert ("api/tasks/task-run/display", {"size": "900p"}) in POSTS
+    # A new task is sent with the size you picked last.
+    page.click("#newchat")
+    page.wait_for_timeout(500)
+    POSTS.clear()
+    page.fill("#q", "open the test shop")
+    page.click("#send")
+    page.wait_for_timeout(500)
+    sent = [b for p, b in POSTS if p == "api/tasks"]
+    assert sent and sent[0]["display"] == "900p"

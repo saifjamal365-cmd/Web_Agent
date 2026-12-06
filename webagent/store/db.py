@@ -68,6 +68,8 @@ class Task(Base):
     # The person controls the browser themselves (to sign in): None, "requested" (the agent stops at its next
     # step), "active" (the worker plays their clicks and keys; the agent is stopped).
     takeover: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    # The live browser's size the person picked ("900p", see browser.session.DISPLAY_SIZES). None: the default.
+    display: Mapped[str | None] = mapped_column(String(12), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -249,7 +251,7 @@ def task_dict(t: Task) -> dict:
         "status": t.status, "answer": t.answer, "sources": t.sources or [], "plan": t.plan or [],
         "error": t.error, "paused": bool(t.pause_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
         "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
-        "user_id": t.user_id, "takeover": t.takeover,
+        "user_id": t.user_id, "takeover": t.takeover, "display": t.display,
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -257,11 +259,12 @@ def task_dict(t: Task) -> dict:
 
 
 def create_task(request: str, conversation_id: str | None = None, start_url: str | None = None,
-                watch_id: str | None = None, source: str | None = None, user_id: str | None = None) -> dict:
+                watch_id: str | None = None, source: str | None = None, user_id: str | None = None,
+                display: str | None = None) -> dict:
     with session() as s:
         t = Task(request=request, conversation_id=conversation_id or uuid.uuid4().hex[:12], start_url=start_url,
                  sources=[], plan=[], watch_id=watch_id, source=source or ("watch" if watch_id else "user"),
-                 user_id=user_id)
+                 user_id=user_id, display=display)
         s.add(t)
         _touch(s, t.conversation_id, user_id)
         s.flush()
@@ -318,6 +321,12 @@ def conversation_owners(conversation_id: str) -> set:
 def takeover_state(task_id: str) -> str | None:
     with session() as s:
         return s.scalar(select(Task.takeover).where(Task.id == task_id))
+
+
+def task_display(task_id: str) -> str | None:
+    """The display size the person picked for this task's browser (read often while it runs: one column only)."""
+    with session() as s:
+        return s.scalar(select(Task.display).where(Task.id == task_id))
 
 
 def update_task(task_id: str, **fields) -> None:

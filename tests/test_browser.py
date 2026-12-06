@@ -177,3 +177,27 @@ def test_a_web_firewall_block_page_is_seen_as_blocked(browser, site_url):
     out = browser.goto(site_url + "/blocked.html")
     assert "blocked the browser" in out
     assert browser.snapshot().captcha
+
+
+def test_a_new_display_size_changes_open_and_new_tabs(tmp_path, site_url):
+    """The person picks 900p on the live view: the open tab and tabs opened later get 1600x900."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from webagent.browser.session import DEFAULT_VIEWPORT, DISPLAY_SIZES, display_viewport
+    assert display_viewport(None) == DEFAULT_VIEWPORT and display_viewport("bad") == DEFAULT_VIEWPORT
+    b = BrowserSession("t-size", headless=True, channel=settings.browser_channel, live_dir=tmp_path,
+                       viewport=display_viewport("720p")).start()
+    try:
+        b.goto(site_url + "/index.html")
+        assert Image.open(BytesIO(b.screenshot())).size == DISPLAY_SIZES["720p"]
+        assert b.set_viewport(DISPLAY_SIZES["900p"]) is True
+        assert b.set_viewport(DISPLAY_SIZES["900p"]) is False            # the same size again: nothing to do
+        assert Image.open(BytesIO(b.screenshot())).size == (1600, 900)
+        assert b.page.evaluate("[innerWidth, innerHeight]") == [1600, 900]
+        b._on_page(b._context.new_page())                                 # a tab opened later (a pop-up)
+        b.goto(site_url + "/index.html")
+        assert b.page.evaluate("[innerWidth, innerHeight]") == [1600, 900]
+    finally:
+        b.close()

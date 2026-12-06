@@ -48,6 +48,17 @@
   .tobar.active { background: var(--sky-soft); border-color: #8CC0EA; color: var(--sky-ink); font-weight: 500; }
   .tobar.wait { background: var(--sun); border-color: var(--sun-line); color: var(--sun-ink); }
   .tobar input { flex: 1 1 180px; min-width: 0; border: 1px solid #8CC0EA; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; }
+  /* Display size: the live browser's size, picked by the person */
+  .sizebar { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: var(--radius-s);
+             background: var(--card); border: 1px solid var(--line); font-size: 13px; }
+  .sizebar .lbl { font-weight: 600; }
+  .sizebar .sizes { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sizebar .sizes button { font: inherit; font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 999px; cursor: pointer;
+                           border: 1.5px solid var(--green); background: transparent; color: var(--green-dark); }
+  .sizebar .sizes button:hover { background: var(--green-soft); }
+  .sizebar .sizes button.on { background: var(--green); color: #fff; }
+  .sizebar .sizes button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+  .sizebar .cur { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .screen.control { outline: 3px solid #2F8FE0; outline-offset: 2px; cursor: crosshair; }
   .screen.control .now { display: none; }
   .screen:focus { outline: none; } .screen.control:focus { outline: 3px solid #2F8FE0; }
@@ -291,6 +302,16 @@
   </section>
   <section class="col">
     <div id="askcard" class="ask-card"></div>
+    <div class="sizebar" id="sizebar">
+      <span class="lbl" id="sizelbl">Display size</span>
+      <div class="sizes" role="group" aria-labelledby="sizelbl">
+        <button type="button" data-size="720p" title="1280 × 720">720p</button>
+        <button type="button" data-size="900p" title="1600 × 900">900p</button>
+        <button type="button" data-size="1080p" title="1920 × 1080">1080p</button>
+        <button type="button" data-size="1440p" title="2560 × 1440">1440p</button>
+      </div>
+      <span class="cur" id="sizecur"></span>
+    </div>
     <div class="screen" id="screen" tabindex="-1"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div>
       <div class="now" id="now" hidden><span class="pulse"></span><span class="tx" id="nowtx"></span><span class="tl" id="nowtool"></span></div></div>
     <div class="tobar" id="tobar" hidden>
@@ -619,6 +640,7 @@ async function refresh() {
       detail = d; renderDetail(detail); updateShot(detail); voiceWatch(detail);
     }
     renderTakeover(selected ? detail : null);
+    renderSizes(selected ? detail : null);
   } catch (e) { console.warn(e); }
 }
 
@@ -633,7 +655,7 @@ $("#ask").onsubmit = async e => {
       conv = w.conversation_id; if (w.started_task) selected = w.started_task;
       $("#every").value = "0";
     } else {
-      const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
+      const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null, display: sizePref() || null})});
       conv = t.conversation_id; selected = t.id;
     }
     view++; saveConv();
@@ -1448,6 +1470,40 @@ tt.addEventListener("keydown", e => {
   if (k && (e.key !== "Backspace" || !tt.value)) { e.preventDefault(); flushText(); TO.q.push({type: "key", key: k}); kick(); }
 });
 tt.addEventListener("input", () => { if (tt.value) { TO.text += tt.value; tt.value = ""; kick(); } });
+
+// ---------------------------------------------------------------- display size of the live browser
+// Your choice is kept in this browser and used for your next tasks. On a task that runs, the agent's browser
+// changes size before its next step (at once while it waits for you or you drive it).
+const SIZES = {"720p": [1280, 720], "900p": [1600, 900], "1080p": [1920, 1080], "1440p": [2560, 1440]};
+function sizePref() { try { const v = localStorage.getItem("wa.display") || ""; return SIZES[v] ? v : ""; } catch { return ""; } }
+function setSizePref(v) { try { localStorage.setItem("wa.display", v); } catch {} }
+const liveTask = d => !!d && ["running", "paused", "waiting_approval", "waiting_user", "queued"].includes(d.status);
+function renderSizes(d) {
+  const on = liveTask(d) ? (d.display || "") : sizePref();
+  document.querySelectorAll("#sizebar [data-size]").forEach(b => {
+    b.classList.toggle("on", b.dataset.size === on); b.setAttribute("aria-pressed", b.dataset.size === on ? "true" : "false");
+  });
+  const img = $("#shot");
+  const cur = !img.hidden && img.naturalWidth ? `Current: ${img.naturalWidth}×${img.naturalHeight}`
+            : on ? `Next task: ${SIZES[on][0]}×${SIZES[on][1]}` : "Default: 1280×860";
+  if ($("#sizecur").textContent !== cur) $("#sizecur").textContent = cur;
+}
+document.querySelectorAll("#sizebar [data-size]").forEach(b => b.onclick = async () => {
+  const size = b.dataset.size;
+  setSizePref(size);
+  if (liveTask(detail) && detail.id === selected) {
+    try { await api(`api/tasks/${detail.id}/display`, {method: "POST", body: JSON.stringify({size})}); detail.display = size; }
+    catch (e) { alert(e.message); }
+  }
+  renderSizes(selected ? detail : null);
+});
+// The picture keeps its own shape (a 1440p page is wider than the default one), and the size label follows it.
+$("#shot").addEventListener("load", () => {
+  const img = $("#shot");
+  if (img.naturalWidth && img.naturalHeight) $("#screen").style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+  renderSizes(selected ? detail : null);
+});
+renderSizes(null);
 
 var waitingAll = [], chatSig = "", agentEdge = false;
 const signedIn = () => $("#authbox").hidden;

@@ -673,9 +673,19 @@ def format_snapshot(raw: dict) -> Snapshot:
                     captcha=bool(raw.get("captcha")), tables=int(raw.get("tables") or 0))
 
 
+DEFAULT_VIEWPORT = (1280, 860)
+# Display sizes the person can pick for the live browser (the page's size in CSS pixels).
+DISPLAY_SIZES = {"720p": (1280, 720), "900p": (1600, 900), "1080p": (1920, 1080), "1440p": (2560, 1440)}
+
+
+def display_viewport(name: str | None) -> tuple[int, int]:
+    """The browser size for a display name ("900p"); the default size for none or an unknown name."""
+    return DISPLAY_SIZES.get(name or "", DEFAULT_VIEWPORT)
+
+
 class BrowserSession:
     def __init__(self, task_id: str = "local", *, headless: bool = True, channel: str | None = None,
-                 live_dir: Path | None = None, viewport=(1280, 860), downloads_dir: Path | None = None,
+                 live_dir: Path | None = None, viewport=DEFAULT_VIEWPORT, downloads_dir: Path | None = None,
                  sessions_dir: Path | None = None, cdp: str | None = None):
         self.task_id = task_id
         # cdp: work in tabs of an Edge window that is already open (the agent's Edge, where the person signed in
@@ -690,7 +700,8 @@ class BrowserSession:
         self.headless = headless
         self.channel = channel
         self.live_dir = Path(live_dir) / task_id if live_dir else None
-        self.viewport = viewport
+        self.viewport = tuple(viewport)
+        self._resized = False   # the person picked another size while it ran: new tabs get it too
         self._pw = self._browser = self._context = None
         self.pages: list = []
         self._frames: list = []   # embedded frames listed in the last page list
@@ -765,8 +776,28 @@ class BrowserSession:
         page.on("download", self._on_download)
         if self.cdp:  # shared window: follow only pop-ups of our own tabs
             page.on("popup", self._on_page)
+        if self._resized:
+            try:
+                page.set_viewport_size({"width": self.viewport[0], "height": self.viewport[1]})
+            except Exception as exc:
+                log.debug("new tab not resized: %s", type(exc).__name__)
         self.pages.append(page)
         self.active = len(self.pages) - 1
+
+    def set_viewport(self, size: tuple[int, int]) -> bool:
+        """The person picked another display size: every open tab gets it (and tabs opened later).
+        True when the size changed."""
+        size = (int(size[0]), int(size[1]))
+        if size == tuple(self.viewport):
+            return False
+        self.viewport, self._resized = size, True
+        for p in self.pages:
+            try:
+                if not p.is_closed():
+                    p.set_viewport_size({"width": size[0], "height": size[1]})
+            except Exception as exc:  # a closing tab: the others still change
+                log.debug("tab not resized: %s", type(exc).__name__)
+        return True
 
     def _on_download(self, download) -> None:
         self._pending_downloads.append(download)  # saved (or blocked) after the action, in _save_downloads

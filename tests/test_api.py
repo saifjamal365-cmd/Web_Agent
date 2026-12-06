@@ -119,3 +119,17 @@ def test_say_and_pause_refuse_a_finished_task(client):
     db.update_task(t["id"], status="done")
     assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "more"}).status_code == 409
     assert client.post(f"/api/tasks/{t['id']}/pause").status_code == 409
+
+
+def test_display_size_is_kept_and_can_change_while_the_task_runs(client):
+    t = client.post("/api/tasks", json={"request": "Open the shop", "display": "1080p"}).json()
+    assert t["display"] == "1080p"
+    assert client.post("/api/tasks", json={"request": "Open the shop", "display": "4k"}).status_code == 422
+    assert client.post("/api/tasks", json={"request": "Open the shop"}).json()["display"] is None
+    r = client.post(f"/api/tasks/{t['id']}/display", json={"size": "900p"})
+    assert r.status_code == 200 and r.json()["display"] == "900p"
+    assert client.get(f"/api/tasks/{t['id']}").json()["display"] == "900p"
+    assert client.post(f"/api/tasks/{t['id']}/display", json={"size": "800x600"}).status_code == 422
+    db.update_task(t["id"], status="done")
+    assert client.post(f"/api/tasks/{t['id']}/display", json={"size": "720p"}).status_code == 409
+    assert client.post("/api/tasks/nope/display", json={"size": "720p"}).status_code == 404

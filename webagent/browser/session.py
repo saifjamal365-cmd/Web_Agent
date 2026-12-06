@@ -86,6 +86,7 @@ SNAPSHOT_JS = r"""
     if (tag === 'canvas') return 'canvas';
     if (el.getAttribute('draggable') === 'true') return 'draggable';
     if (el.hasAttribute('data-wa-drop')) return 'drop area';
+    if (el.hasAttribute('data-wa-hover')) return 'hover area';
     return tag === 'button' ? 'button' : 'clickable';
   };
   // Which question a radio button / checkbox answers ("yes" alone means nothing on a survey page).
@@ -119,7 +120,40 @@ SNAPSHOT_JS = r"""
     .filter(d => { const r = d.getBoundingClientRect(); return r.bottom > 0 && r.top < vh; })
     .filter(d => d.getAttribute('role') === 'alertdialog' || d.getAttribute('aria-modal') === 'true'
       || (d.tagName === 'DIALOG' && d.matches(':modal')) || /modal/i.test(String(d.className || ''))).pop() || null;
-  const all = deepAll(document, SEL + ',[data-wa-drop]').filter(visible)
+  // Pictures and boxes that show more when the mouse is over them: a CSS ":hover" rule that shows something inside
+  // or next to them, or an onmouseover handler. hover needs a ref for them (capability check 7 Dec, the-internet
+  // /hovers: the user pictures had no ref, so the agent scrolled 12 times and never hovered).
+  deepAll(document, '[data-wa-hover]').forEach(e => e.removeAttribute('data-wa-hover'));
+  const hoverSel = new Set(['[onmouseover]', '[onmouseenter]']);
+  const SHOWS = ['display', 'visibility', 'opacity', 'max-height', 'height', 'clip', 'clip-path'];
+  let ruleCount = 0;
+  const scanRules = rules => {
+    for (const rule of rules) {
+      if (++ruleCount > 6000 || hoverSel.size >= 40) return;
+      if (!rule.selectorText) { if (rule.cssRules) { try { scanRules(rule.cssRules); } catch (e) {} } continue; }
+      if (!rule.selectorText.includes(':hover') || !SHOWS.some(p => rule.style && rule.style.getPropertyValue(p))) continue;
+      for (const part of rule.selectorText.split(',')) {
+        const i = part.indexOf(':hover');
+        // "box:hover .caption" / "box:hover > ul" / "box:hover + div": the rule shows another element
+        if (i <= 0 || !/^(\s+|\s*[>+~]\s*)\S/.test(part.slice(i + 6))) continue;
+        hoverSel.add(part.slice(0, i).trim());
+      }
+    }
+  };
+  for (const sheet of document.styleSheets) { try { scanRules(sheet.cssRules); } catch (e) {} }  // other sites' CSS can't be read
+  let hoverCount = 0;
+  for (const s of hoverSel) {
+    let found; try { found = document.querySelectorAll(s); } catch (e) { continue; }
+    for (const el of found) {
+      if (hoverCount >= 30) break;
+      if (el === document.body || el === document.documentElement || el.matches(SEL) || !visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height > vw * vh * 0.6) continue;               // a whole part of the page, not one box
+      if ([...el.querySelectorAll(SEL)].some(visible)) continue;    // a link inside already takes the mouse there
+      el.setAttribute('data-wa-hover', '1'); hoverCount += 1;
+    }
+  }
+  const all = deepAll(document, SEL + ',[data-wa-drop],[data-wa-hover]').filter(visible)
     .filter(el => el.tagName !== 'CANVAS' || (el.getBoundingClientRect().width >= 120 && el.getBoundingClientRect().height >= 60));
   const seen = new Set();
   // In view first, then below (up to 2 screens), then above.
@@ -137,7 +171,8 @@ SNAPSHOT_JS = r"""
     if (seen.has(el)) continue;
     const role = roleOf(el);
     const fullName = role === 'drop area' ? (dropName(el) || 'drop area') : role === 'canvas'
-      ? (clean(el.getAttribute('aria-label') || '') || `drawing ${Math.round(r.width)}x${Math.round(r.height)}`) : nameOf(el);
+      ? (clean(el.getAttribute('aria-label') || '') || `drawing ${Math.round(r.width)}x${Math.round(r.height)}`)
+      : role === 'hover area' ? (nameOf(el) || (el.querySelector('img,svg,picture') ? 'picture' : 'box')) : nameOf(el);
     let name = fullName.length > 90 ? fullName.slice(0, 89) + '…' : fullName;
     if (!name && role === 'clickable') continue;
     n += 1;
@@ -156,6 +191,8 @@ SNAPSHOT_JS = r"""
       autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
       field: ((el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase(),
       form: form ? clean((form.getAttribute('action') || '') + ' ' + (form.getAttribute('id') || '') + ' ' + (form.getAttribute('name') || '')).toLowerCase() : '',
+      // only a method the page writes itself: a form with none may still be sent by the page's script (POST)
+      method: form ? (form.getAttribute('method') || '').trim().toLowerCase() : '',
       disabled: !!el.disabled,
       // native boxes, and custom ones (Google Forms, Material, ...) that say it with aria-checked
       checked: (el.type === 'checkbox' || el.type === 'radio') ? !!el.checked
@@ -224,6 +261,95 @@ READ_JS = r"""
   }
   if (t.trim().length < 200 && document.body && (document.body.innerText || '').length > t.length) t = document.body.innerText;
   return t.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+"""
+
+# Facts that are in the page code but not in its text: full names behind shortened ones ("A Light in the ..."),
+# star ratings kept in class names ("star-rating Three"), picture descriptions (alt) and pictures that did not
+# load. Capability check 7 Dec (books.toscrape.com): 40 steps and no answer, because read_page and extract only
+# read the text; /broken_images took 41 steps of clicking pictures.
+PAGE_FACTS_JS = r"""
+() => {
+  const root = MAIN_CONTENT() || document.body;
+  if (!root) return '';
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const pageText = clean(root.innerText).toLowerCase();
+  const shown = el => { const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(el); return st.visibility !== 'hidden' && st.display !== 'none'; };
+  const menu = el => !!el.closest('header,nav,footer,[role=banner],[role=navigation],[role=contentinfo]');
+  const named = new Set();
+  // 1. Shortened names: the text ends with "..." and the whole name is in the title (or aria-label).
+  const short = [];
+  let looked = 0;
+  for (const el of root.querySelectorAll('[title],[aria-label]')) {
+    if (short.length >= 40 || ++looked > 4000) break;
+    const t = clean(el.innerText);
+    if (!/(\.\.\.|…)$/.test(t)) continue;
+    const full = clean(el.getAttribute('title') || el.getAttribute('aria-label'));
+    const stem = t.replace(/(\.\.\.|…)$/, '').trim().toLowerCase();
+    if (!stem || full.length <= stem.length + 1 || !full.toLowerCase().startsWith(stem) || !shown(el)) continue;
+    if (named.has(full.toLowerCase())) continue;
+    named.add(full.toLowerCase());
+    short.push(`"${t}" is "${full}"`);
+  }
+  // 2. Star ratings kept in the page code: class "star-rating Three", "rating-4", "stars-4-5", data-rating="4".
+  const WORDS = {zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5};
+  const ratingOf = el => {
+    const d = (el.getAttribute('data-rating') || el.getAttribute('data-score') || '').trim();
+    if (/^\d+(\.\d+)?$/.test(d)) return d;
+    const cls = String(typeof el.className === 'string' ? el.className : (el.getAttribute('class') || ''));
+    if (!/rating|stars?\b|stars?[-_]/i.test(cls)) return null;
+    for (const tok of cls.split(/\s+/)) {
+      if (tok.toLowerCase() in WORDS) return String(WORDS[tok.toLowerCase()]);
+      const m = /^(?:star-?rating|rating|stars?|score)[-_]?(\d(?:[-_.]\d)?)$/i.exec(tok);
+      if (m) return m[1].replace(/[-_]/, '.');
+    }
+    return null;
+  };
+  const itemName = el => {
+    let p = el;
+    for (let i = 0; i < 5 && p && p !== document.body; i++, p = p.parentElement) {
+      const a = p.querySelector('a[title],[itemprop=name]');
+      if (a && a !== el) { const n = clean(a.getAttribute('title') || a.innerText); if (n) return n.slice(0, 100); }
+      const h = p.querySelector('h1,h2,h3,h4,h5,h6');
+      if (h && h !== el) { const n = clean(h.innerText); if (n) return n.slice(0, 100); }
+    }
+    return '';
+  };
+  const ratings = [];
+  looked = 0;
+  for (const el of root.querySelectorAll('[class*=rating],[class*=star],[class*=Rating],[class*=Star],[data-rating],[data-score]')) {
+    if (ratings.length >= 40 || ++looked > 3000) break;
+    // empty star boxes drawn by CSS can have no size: only skip the ones the page hides
+    if (menu(el) || ['none'].includes(getComputedStyle(el).display) || getComputedStyle(el).visibility === 'hidden') continue;
+    const n = ratingOf(el);
+    if (n === null || clean(el.innerText).includes(n)) continue;          // the number is already in the text
+    if (el.parentElement && el.parentElement.closest('[data-rating],[data-score]')) continue;
+    ratings.push(`${itemName(el) || 'item ' + (ratings.length + 1)}: ${n}`);
+  }
+  // 3. Pictures (not the site's header, menu and footer): how many, which did not load, descriptions not in the text.
+  const pics = [...root.querySelectorAll('img')].filter(i => !menu(i) && getComputedStyle(i).display !== 'none'
+    && getComputedStyle(i).visibility !== 'hidden'
+    && !(i.complete && i.naturalWidth > 0 && i.getBoundingClientRect().width <= 2 && i.getBoundingClientRect().height <= 2));  // not tracking pixels
+  const broken = pics.filter(i => i.complete && i.naturalWidth === 0 && (i.getAttribute('src') || '').trim()
+    && !/^data:/.test(i.getAttribute('src')));
+  const file = i => { const s = i.getAttribute('src') || ''; return s.split(/[?#]/)[0].split('/').pop() || s.slice(0, 60); };
+  const alts = [];
+  for (const i of pics) {
+    const a = clean(i.getAttribute('alt'));
+    if (alts.length >= 20 || !a || a.length < 3 || named.has(a.toLowerCase()) || pageText.includes(a.toLowerCase())) continue;
+    if (/^(image|picture|photo|logo|icon|img|banner|thumbnail)$/i.test(a)) continue;
+    named.add(a.toLowerCase());
+    alts.push(a.slice(0, 120));
+  }
+  if (!short.length && !ratings.length && !broken.length && !alts.length) return '';
+  const lines = ['Facts from the page code (not in the page text below):'];
+  if (short.length) lines.push('- Shortened names on the page, in full: ' + short.join('; '));
+  if (ratings.length) lines.push('- Star ratings (from the page code, in page order): ' + ratings.join('; '));
+  lines.push(`- Pictures in the main part of the page: ${pics.length}` + (broken.length
+    ? `; ${broken.length} did not load (broken): ${broken.map(file).slice(0, 20).join(', ')}` : '; all loaded'));
+  if (alts.length) lines.push('- Picture descriptions (alt text): ' + alts.join('; '));
+  return lines.join('\n').slice(0, 3500);
 }
 """
 
@@ -328,6 +454,7 @@ PICTURE_INDEX_JS = r"""el => {
   return n < 0 ? null : [n + 1, all.length];
 }"""
 READ_JS =READ_JS.replace("MAIN_CONTENT()", MAIN_CONTENT_JS.strip() + "()")
+PAGE_FACTS_JS = PAGE_FACTS_JS.replace("MAIN_CONTENT()", MAIN_CONTENT_JS.strip() + "()")
 
 # Real tables (<table>, role=table/grid) as rows of cells, with a caption or the heading above them.
 TABLES_JS = r"""
@@ -892,6 +1019,8 @@ def format_snapshot(raw: dict) -> Snapshot:
             line += " (a drawing: read it with look; use it with click and keys)"
         elif it["role"] == "draggable":
             line += " (drag it onto a drop area)"
+        elif it["role"] == "hover area":
+            line += " (shows more when the mouse is over it: use hover)"
         if it.get("disabled"):
             line += " (disabled)"
         href = _short_href(it.get("href", ""), raw["url"])
@@ -1349,7 +1478,13 @@ class BrowserSession:
         """The page text, with a Google Sheet's cells first (the grid itself is a drawing)."""
         text = self.page.evaluate(READ_JS) or ""
         cells = self.sheet_cells()
-        return f"{cells}\n\nPage text around the grid:\n{text}" if cells else text
+        if cells:
+            return f"{cells}\n\nPage text around the grid:\n{text}"
+        try:
+            facts = self.page.evaluate(PAGE_FACTS_JS) or ""
+        except Exception:  # a page that changes while it is read: the text alone is still right
+            facts = ""
+        return f"{facts}\n\nPage text:\n{text}" if facts and text.strip() else (text or facts)
 
     def read_text(self, part: int = 1, size: int = 6000) -> str:
         text = self._text_with_cells()

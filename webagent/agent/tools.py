@@ -107,7 +107,7 @@ class Keys(BaseModel):
 
 class Hover(BaseModel):
     """Move the mouse over an element. Menus that open on hover (marked "opens a menu" or with ▾) then show their
-    links in the next page list."""
+    links in the next page list; a [hover area] (a picture or box) shows its hidden text."""
     ref: str
     why: str = WHY
 
@@ -426,7 +426,7 @@ def page_groups(snap: Snapshot | None) -> set[str]:
     if "input:password" in roles:
         out.add("login")
     # drawn apps, rich editors, drag boards and hover menus need the keyboard / mouse gestures
-    if any(r in ("canvas", "draggable", "drop area", "textbox") for r in roles) or any(
+    if any(r in ("canvas", "draggable", "drop area", "textbox", "hover area") for r in roles) or any(
             el.get("popup") for el in snap.refs.values()):
         out.add("gestures")
     return out
@@ -736,7 +736,9 @@ def _gate_form(args: FillForm, snap: Snapshot | None) -> Gate:
                         " The agent never types passwords, card numbers or codes. Leave it for the person.")
         if el.get("role") in ("input:checkbox", "input:radio", "checkbox", "radio", "switch"):
             on = f.value.strip().lower() not in ("false", "no", "0", "off", "uncheck", "")
-            m = on and safety.risky_reason({**el, "role": "button"})
+            # Only the box's own words count: ticking sends nothing (capability check 7 Dec: httpbin's pizza
+            # toppings "Bacon", "Onion" asked for approval because the form's address is "/post").
+            m = on and safety.risky_reason({**el, "role": "button", "form": ""})
             if m:  # "I agree to the terms", "Subscribe to the newsletter"
                 risky.append(f'tick "{el.get("name")}"')
     if risky:

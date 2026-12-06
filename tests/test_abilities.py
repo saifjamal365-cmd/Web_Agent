@@ -345,3 +345,52 @@ def test_custom_checkboxes_show_if_they_are_ticked_and_long_links_are_whole(brow
     assert out.ok and '[radio] "No" (checked)' in browser.snapshot().text
     link = "https://forms.example.test/forms/d/e/1FAIpQLSfwwY5tfEZ5xrqfN6ynYRX4l0liCjjwWTy3LQOvEmV5XeN1og/viewform"
     assert f'value="{link}"' in snap.text
+
+
+# ---------------------------------------------------------------- facts in the page code, hover areas
+
+def test_read_page_gives_facts_that_are_only_in_the_page_code(browser, site_url):
+    """Capability check 7 Dec: books.toscrape.com keeps whole titles in title="" and stars in class names, and
+    /broken_images says nothing in its text: the agent clicked around for 40 steps."""
+    browser.goto(site_url + "/shelf.html")
+    text = browser.read_text(1)
+    assert text.index("Facts from the page code") < text.index("All books")   # first, so part 1 always has them
+    assert '"A Light in the ..." is "A Light in the Attic"' in text
+    assert '"Sharp Objects: A ..." is "Sharp Objects: A Novel of Suspense"' in text
+    assert "Tipping the Velvet\" is" not in text                    # a whole title is not repeated
+    assert "Star ratings (from the page code, in page order): A Light in the Attic: 3; Tipping the Velvet: 1; " \
+           "Sharp Objects: A Novel of Suspense: 5" in text
+    assert "Pictures in the main part of the page: 5; 2 did not load (broken): missing-one.jpg, missing-two.jpg" in text
+    assert "A small black square" in text and "Shelf shop logo" not in text   # the header's logo is not counted
+    # extract and find_in_page read the same facts
+    assert "A Light in the Attic: 3" in browser.full_text()
+    assert "A Light in the Attic" in browser.find_text("Attic")
+    # a page with nothing hidden gets no facts block
+    browser.goto(site_url + "/about.html")
+    assert "Facts from the page code" not in browser.read_text(1)
+
+
+def test_pictures_that_show_text_under_the_mouse_get_a_ref_for_hover(browser, site_url):
+    """Capability check 7 Dec, the-internet /hovers: the pictures had no ref, so the agent scrolled 12 times."""
+    browser.goto(site_url + "/shelf.html")
+    snap = browser.snapshot()
+    areas = [l for l in snap.text.splitlines() if "[hover area]" in l]
+    assert len(areas) == 2 and all('"User Avatar" (shows more when the mouse is over it: use hover)' in l for l in areas)
+    assert "gestures" in T.page_groups(snap)                    # so the hover tool is offered
+    assert "row one" not in "\n".join(areas)                    # a row that only changes colour is no hover area
+    assert "name: user2" not in browser.read_text(1)
+    out = T.run("hover", T.validate("hover", {"ref": areas[1].split()[0]}), browser=browser, llm=None, snap=snap)
+    assert out.ok
+    assert "name: user2" in out.text or "name: user2" in browser.read_text(1)
+    assert "name: user1" not in browser.read_text(1)
+
+
+def test_enter_in_a_form_the_page_marks_get_needs_no_approval(browser, site_url):
+    """Capability check 7 Dec: Enter in OpenStreetMap's directions form (method="GET") asked for approval."""
+    browser.goto(site_url + "/shelf.html")
+    snap = browser.snapshot()
+    get_box, plain_box = (snap.element(ref_for(snap.text, n)) for n in ("Price from", "Price to"))
+    assert get_box["method"] == "get" and plain_box["method"] == ""
+    enter = T.validate("press", {"key": "Enter"})
+    assert T.gate("press", enter, snap, last_typed=get_box).kind == "ok"
+    assert T.gate("press", enter, snap, last_typed=plain_box).kind == "approval"   # its script may still send it

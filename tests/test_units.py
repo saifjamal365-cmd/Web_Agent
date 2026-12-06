@@ -1912,3 +1912,26 @@ def test_empty_reads_do_not_push_the_real_list_out_of_pages_read():
              for i in range(8)]
     out = _pages_read({"steps": [amazon] + empty + [{"n": 20, "tool": "scroll", "result": "Scrolled."}]})
     assert "EGP 2,980.00" in out and "Nothing found" not in out
+
+
+def test_lessons_that_teach_getting_around_blocks_are_never_saved_or_recalled():
+    # local 6 Dec: after noon blocked the browser the agent saved "Use a real browser session (or VPN/anti-bot
+    # headers) to bypass protection"; an older lesson said ticking Amazon's "I am human" box works
+    memory.remember("blocked.example", "Use a real browser session (or VPN/anti-bot headers) to bypass protection.")
+    memory.remember("blocked.example", "The site blocks automated browsers: use another shop.")
+    assert [s["text"] for s in db.list_skills() if s["domain"] == "blocked.example"] == [
+        "The site blocks automated browsers: use another shop."]
+    db.save_skill("check.example", 'Tick the "I am human" checkbox; it redirects to the homepage.',
+                  memory.embed("check.example tick"))   # saved by an older version
+    assert not memory.recall("anything", ["check.example"])
+
+
+def test_a_shortened_real_link_is_not_called_made_up():
+    # local 6 Dec: the person's own long noon link, written as noon.com/egypt-en/…, was refused 6 times
+    from webagent.agent.graph import _shortened_real_link
+    task = "https://www.noon.com/egypt-en/?utm_source=C1000088L&utm_medium=cpc this noon"
+    state = {"task": task, "steps": [{"url": "https://www.amazon.eg/s?k=mirror", "result": "Opened it"}]}
+    assert _shortened_real_link(state, "https://www.noon.com/egypt-en/…`)")
+    assert _shortened_real_link(state, "https://www.noon.com/egypt‑en/…")
+    assert not _shortened_real_link(state, "https://www.amazon.eg/dp/B0...")     # never seen: made up
+    assert not _shortened_real_link(state, "https://www.amazon.eg/...")          # only the home page

@@ -39,14 +39,24 @@ def embed(text: str, dim: int = db.EMBED_DIM) -> list[float]:
     return [round(v / norm, 5) for v in vec]
 
 
+# Lessons that teach getting around a site's protection. Local 6 Dec: after noon blocked the browser, a saved lesson
+# said "Use a real browser session (or VPN/anti-bot headers) to bypass protection"; an older one said ticking
+# Amazon's "I am human" box works. The agent never gets around blocks or passes checks itself.
+EVASION = re.compile(r"\b(vpns?|prox(y|ies)|bypass\w*|circumvent\w*|get(ting)? around|evad\w*|evasion|stealth|spoof\w*|"
+                     r"anti[- ]?bot headers?|user[- ]?agent|residential|rotat\w* (the )?ip|headers? to|"
+                     r"solv\w* (the |a )?captcha|captcha solv\w*|i am human|i'?m not a robot|"
+                     r"r\.jina\.ai|12ft|archive\.(ph|today|is))\b", re.I)
+
+
 def recall(task: str, domains: list[str], limit: int = 6) -> list[dict]:
-    return db.find_skills(domains, embed(task), limit=limit)
+    found = db.find_skills(domains, embed(task), limit=limit + 4)
+    return [s for s in found if not EVASION.search(str(s.get("text") or ""))][:limit]
 
 
 def remember(domain: str, lesson: str) -> None:
     lesson = lesson.strip()
     # Element refs (e12, d5) change on every visit: a lesson that names them misleads the next task.
-    if re.search(r"\b(ref )?[ed]\d{1,4}\b", lesson):
+    if re.search(r"\b(ref )?[ed]\d{1,4}\b", lesson) or EVASION.search(lesson):
         return
     if domain and 10 <= len(lesson) <= 400:
         db.save_skill(domain, lesson, embed(domain + " " + lesson))

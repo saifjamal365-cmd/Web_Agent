@@ -312,6 +312,21 @@ READ_TOOLS = ("extract", "read_table")
 LIST_GOES_ON = "This list goes on"
 
 
+def _shortened_real_link(state: AgentState, url: str) -> bool:
+    """A long real link cut with "..." or "…" (local 6 Dec: the person's own noon link with its utm_ part, written as
+    noon.com/egypt-en/…, was refused 6 times as made up). Real when the part before the dots starts a link from the
+    task or the steps, and it is longer than the site's home page."""
+    m = re.match(r"(https?://[^\s…]+?)(?:\.{3}|…)", url.replace("‑", "-"))
+    if not m:
+        return False
+    head = m.group(1)
+    if urlparse(head).path.strip("/") == "":
+        return False
+    seen = " ".join([state.get("task") or ""] + [f"{s.get('url') or ''} {s.get('result') or ''}"
+                                                  for s in state.get("steps") or []])
+    return any(u.startswith(head) for u in re.findall(r"https?://[^\s'\"<>)`]+", seen))
+
+
 def _has_data(step: dict) -> bool:
     """A read that found something. Local 6 Dec (mirrors): 8 empty "Nothing found" reads of Wikipedia pushed the real
     amazon.eg list out of PAGES YOU ALREADY READ, and the answer listed 2 mirrors the page never showed."""
@@ -1082,7 +1097,8 @@ def gate(state: AgentState, config) -> dict:
         return {"decision": {"refused": "This page is a bot check (CAPTCHA): the agent never clicks, ticks or types "
                                         "in it. " + BOT_CHECK_NEXT}}
     if p["name"] == "finish":
-        fake = [u for u in re.findall(r"https?://\S+", str(args.answer)) if PLACEHOLDER_URL.search(u)]
+        fake = [u for u in re.findall(r"https?://\S+", str(args.answer))
+                if PLACEHOLDER_URL.search(u) and not _shortened_real_link(state, u)]
         if fake:   # local 6 Dec (mirrors): amazon.eg/dp/B0XXXXXXXX, B0YYYYYYYY... in the answer
             return {"decision": {"refused": f"Your answer has made-up links ({fake[0]}). Never invent a link: give "
                                             "only addresses you saw in step results (or the search page you used), "

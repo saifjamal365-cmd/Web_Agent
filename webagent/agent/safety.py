@@ -109,6 +109,12 @@ def submit_reason(element: dict) -> str | None:
     if role in ("input:search", "searchbox") or re.search(r"search|query|\bq\b|find|filter|lookup|بحث|ابحث|تصفية",
                                                            name + " " + form + " " + _norm(element.get("field", ""))):
         return None
+    # A form the page itself marks method="get" only asks for a page (directions, filters, a search): it sends and
+    # changes nothing (capability check 7 Dec: Enter in OpenStreetMap's directions form asked for approval). Not when
+    # its words say it sends something.
+    if element.get("method") == "get" and form and not _risky_re.search(ar_plain(f"{form} {name}")) and not \
+            GET_BUT_SENDS.search(f"{form} {name} {_norm(element.get('field', ''))}"):
+        return None
     if not form:
         # Chat and comment boxes have no <form>: Enter sends the message (live run: Google Chat's box was not
         # gated at all). In a document or a mail body Enter only starts a new line.
@@ -122,6 +128,9 @@ def submit_reason(element: dict) -> str | None:
     return f'Pressing Enter submits the form "{form[:60]}".'
 
 
+# Words that mean a GET form still sends or changes something (a newsletter box, "unsubscribe?email=").
+GET_BUT_SENDS = re.compile(r"contact|message|comment|subscribe|newsletter|e-?mail|login|log-?in|sign|password|"
+                           r"account|delete|remove|pay|checkout|order|cart|vote|rate|review|feedback", re.I)
 # Boxes where Enter starts a new line instead of sending (Gmail's "Message Body", a document editor).
 NEW_LINE_BOX = re.compile(r"\b(body|document|editor|notes?|description|content|bio|draft|article|code|"
                           r"نص الرسالة|مستند|ملاحظات|ملاحظة|وصف|المحتوى|مسودة|مقال)\b")

@@ -78,7 +78,10 @@ How you work:
   survey or a form with several questions: read the questions in the list (scroll for more), then answer ALL of
   them with ONE fill_form call. A click on a box tells you if it is now checked: never click it again to check.
 - Pages that are not plain forms:
-  * Menus that open on hover ("opens a menu", ▾): hover the menu, then click the link that appears.
+  * Menus that open on hover ("opens a menu", ▾): hover the menu, then click the link that appears. A [hover area]
+    (a picture or box) shows hidden text when you hover it: hover the right one (count them in page order).
+  * "Facts from the page code" at the start of read_page / extract (full names of shortened titles, star ratings,
+    pictures that did not load) are real facts of the page: use them.
   * Custom dropdowns (closed: click to open): click to open, then click the option. Sliders: type the number.
   * Elements "inside the embedded frame" are used like any other element.
   * Drag and drop boards: drag the card onto the column.

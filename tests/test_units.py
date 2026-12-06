@@ -61,6 +61,36 @@ def test_enter_in_search_is_fine_but_in_a_form_needs_approval():
     assert safety.submit_reason(el("Message", role="textarea", form="contact-send contact")) is not None
 
 
+def test_enter_in_a_get_form_that_only_asks_for_a_page_needs_no_approval():
+    """Capability check 7 Dec: Enter in OpenStreetMap's directions form (method="get") asked for approval."""
+    assert safety.submit_reason(el("To", role="input:text", form="/directions", method="get")) is None
+    assert safety.submit_reason(el("Price from", role="input:number", form="/catalogue", method="get")) is None
+    # no method written by the page (its script may send it), or POST: still asks
+    assert safety.submit_reason(el("To", role="input:text", form="/directions")) is not None
+    assert safety.submit_reason(el("To", role="input:text", form="/directions", method="post")) is not None
+    # a GET form whose words say it sends something still asks
+    assert safety.submit_reason(el("Your email", role="input:email", form="/newsletter", method="get")) is not None
+    assert safety.submit_reason(el("Comment", role="input:text", form="/post-comment", method="get")) is not None
+    assert safety.submit_reason(el("Email", role="input:text", form="/unsubscribe", method="get")) is not None
+    assert safety.submit_reason(el("Amount", role="input:text", form="/pay", method="get")) is not None
+    # and a send shortcut still asks anywhere
+    assert safety.keys_reason("{Ctrl+Enter}", el("To", role="input:text", form="/directions", method="get"))
+
+
+def test_ticking_a_plain_option_in_a_post_form_needs_no_approval():
+    """Capability check 7 Dec: httpbin's pizza form (action "/post") asked for approval to tick "Bacon", "Onion"."""
+    from webagent.browser.session import Snapshot
+    refs = {r: {**el(n, role=role, form="/post"), "ref": r} for r, n, role in [
+        ("e1", "Bacon", "input:checkbox"), ("e2", "Medium", "input:radio"),
+        ("e3", "I agree to the terms", "input:checkbox"), ("e4", "Submit order", "button")]}
+    snap = Snapshot(url="https://httpbin.org/forms/post", title="", text="", refs=refs)
+    form = lambda *refs_: T.validate("fill_form", {"fields": [{"ref": r, "value": "true"} for r in refs_]})
+    assert T.gate("fill_form", form("e1", "e2"), snap).kind == "ok"
+    g = T.gate("fill_form", form("e1", "e3"), snap)
+    assert g.kind == "approval" and "agree" in g.reason and "Bacon" not in g.reason
+    assert T.gate("click", T.validate("click", {"ref": "e4"}), snap).kind == "approval"   # sending still asks
+
+
 def test_domains(monkeypatch):
     from types import SimpleNamespace
     assert safety.domain_of("https://www.Amazon.com/x") == "amazon.com"

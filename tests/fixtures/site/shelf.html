@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Book shelf</title>
+<style>
+  .pod { display: inline-block; width: 180px; margin: 8px; vertical-align: top; }
+  .star-rating i { display: inline-block; width: 10px; height: 10px; background: #ccc; }
+  .figure { display: inline-block; margin: 10px; }
+  .figure .figcaption { display: none; }
+  .figure:hover .figcaption { display: block; }
+  tr:hover td { background: #eee; }
+</style></head>
+<body>
+<header><img src="files/logo.png" alt="Shelf shop logo"></header>
+<main>
+  <h1>All books</h1>
+  <form method="GET" action="/catalogue"><input name="price_from" aria-label="Price from"></form>
+  <form action="/catalogue"><input name="price_to" aria-label="Price to"></form>
+  <article class="pod">
+    <p class="star-rating Three"><i></i><i></i><i></i><i></i><i></i></p>
+    <h3><a href="#a" title="A Light in the Attic">A Light in the ...</a></h3>
+    <p class="price">£51.77</p>
+  </article>
+  <article class="pod">
+    <p class="star-rating One"><i></i><i></i><i></i><i></i><i></i></p>
+    <h3><a href="#b" title="Tipping the Velvet">Tipping the Velvet</a></h3>
+    <p class="price">£53.74</p>
+  </article>
+  <article class="pod">
+    <div class="rating-5"></div>
+    <h3><a href="#c" title="Sharp Objects: A Novel of Suspense">Sharp Objects: A ...</a></h3>
+    <p class="price">£47.82</p>
+  </article>
+  <h2>Pictures</h2>
+  <img src="files/missing-one.jpg" alt="">
+  <img src="files/missing-two.jpg">
+  <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="40" height="40" alt="A small black square">
+  <h2>Team</h2>
+  <div class="figure"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="60" height="60" alt="User Avatar">
+    <div class="figcaption"><h5>name: user1</h5><a href="#u1">View profile</a></div></div>
+  <div class="figure"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="60" height="60" alt="User Avatar">
+    <div class="figcaption"><h5>name: user2</h5><a href="#u2">View profile</a></div></div>
+  <table><tr><td>row one</td><td>1</td></tr><tr><td>row two</td><td>2</td></tr></table>
+</main>
+</body></html>

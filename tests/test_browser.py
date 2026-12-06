@@ -179,6 +179,16 @@ def test_a_web_firewall_block_page_is_seen_as_blocked(browser, site_url):
     assert browser.snapshot().captcha
 
 
+def test_a_hidden_recaptcha_badge_is_not_a_captcha_but_a_visible_one_is(browser, site_url):
+    # server 6 Dec: aljazeera.com has only the hidden reCAPTCHA badge ("protected by reCAPTCHA"), bbc.com/news the 0x0
+    # frame of Google's ad code; both times the agent asked the person to pass a CAPTCHA that was not there.
+    out = browser.goto(site_url + "/news-badge.html")
+    assert "blocked the browser" not in out
+    assert not browser.snapshot().captcha
+    out = browser.goto(site_url + "/form-captcha.html")
+    assert "blocked the browser" in out
+    assert browser.snapshot().captcha
+
 def test_a_new_display_size_changes_open_and_new_tabs(browser, site_url):
     """The person picks 900p on the live view: the open tab and tabs opened later get 1600x900."""
     from io import BytesIO

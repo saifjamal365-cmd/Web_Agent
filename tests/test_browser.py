@@ -189,6 +189,19 @@ def test_a_hidden_recaptcha_badge_is_not_a_captcha_but_a_visible_one_is(browser,
     assert "blocked the browser" in out
     assert browser.snapshot().captcha
 
+
+def test_amazons_503_page_is_a_block_page(browser, site_url):
+    # local 6 Dec: amazon.eg answered searches with its "something went wrong" page (ref=cs_503_link) and the agent
+    # searched 5 more times instead of saying the site blocked the browser
+    out = browser.goto(site_url + "/amazon-503.html")
+    assert "blocked the browser" in out
+    assert browser.snapshot().captcha
+    # the same page reached by a search (typed + Enter) is seen too, not only after go_to
+    browser.goto(site_url + "/search-to-503.html")
+    ref = next(r for r, e in browser.snapshot().refs.items() if "Search" in str(e))
+    out = browser.type(ref, "mirror 170 cm", submit=True)
+    assert "amazon-503.html" in out and "blocked the browser" in out
+
 def test_a_new_display_size_changes_open_and_new_tabs(browser, site_url):
     """The person picks 900p on the live view: the open tab and tabs opened later get 1600x900."""
     from io import BytesIO

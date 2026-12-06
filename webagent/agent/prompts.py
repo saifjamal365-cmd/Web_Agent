@@ -331,5 +331,7 @@ websites: where things are, what worked, what did not (for example "The search b
 show the price under the title" or "Prices are only visible after choosing a size").
 Only general lessons about how the website works, never facts that change (prices, stock, dates), never
 personal data, and never element refs like e12 (they change every time; describe the element by its label).
+If a site blocked the browser, the lesson is only that it blocks it; never a way around a block or a check
+(no VPN, proxy, headers, other addresses), and never that ticking a CAPTCHA or "I am human" box works.
 Each lesson max 200 characters.
 Return JSON: {"lessons": [{"domain": "example.com", "lesson": "..."}]}  (an empty list if nothing useful)"""

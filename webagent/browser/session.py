@@ -199,7 +199,9 @@ SNAPSHOT_JS = r"""
       // block pages by title (25 Nov: Lulu's "Attention Required! | Cloudflare" was not seen as a bot check)
       || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check|web page blocked)/i.test(clean(document.title))
       // Amazon's bot check (live 3 Dec: the agent ticked its "I am human" box)
-      || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);
+      || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname)
+      // Amazon's "503 something went wrong" page when it limits a robot browser (local 6 Dec: amazon.eg 5 times)
+      || !!document.querySelector('a[href*="cs_503_"]');
   const se =document.scrollingElement || document.documentElement;
   const tables = Array.from(document.querySelectorAll('table,[role=table],[role=grid]')).filter(visible)
       .filter(t => t.querySelectorAll('tr,[role=row]').length >= 2 && t.querySelectorAll('td,th,[role=cell],[role=gridcell]').length >= 4).length;
@@ -526,7 +528,8 @@ BOT_CHECK_JS = r"""() => {
   return [...document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')].some(e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width >= 30 && r.height >= 30 && r.right > 0 && r.bottom > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity || '1') > 0.1 && !/[?&]size=invisible/.test(e.src || ''); })
     || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification|web page blocked|attack id: ?\d+|the page cannot be displayed\. please contact the administrator/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
     || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check|web page blocked)/i.test(clean(document.title))
-    || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);
+    || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname)
+    || !!document.querySelector('a[href*="cs_503_"]');
 }"""
 
 
@@ -925,7 +928,15 @@ class BrowserSession:
             notes.append(f"A new tab opened and is now active ({len(self.pages)} tabs).")
             self.settle()
         if self.url != before_url:
-            notes.append(f"Now at {self.url}" + (f" {HOLLOW}" if self._is_hollow() else ""))
+            try:   # local 6 Dec: a search on amazon.eg landed on its 503 block page and the agent did not see it
+                blocked = bool(self.page.evaluate(BOT_CHECK_JS))
+            except Exception:
+                blocked = False
+            if blocked:
+                notes.append(f"Now at {self.url} WARNING: this page is a bot check or a block page: the site "
+                             f"{SITE_BLOCKED}. {BLOCK_HINT}")
+            else:
+                notes.append(f"Now at {self.url}" + (f" {HOLLOW}" if self._is_hollow() else ""))
         elif before_lines is not None:
             # Same page: show the text that appeared (confirmations, errors, opened menus).
             old = set(before_lines)

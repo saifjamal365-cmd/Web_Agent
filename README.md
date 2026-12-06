@@ -407,7 +407,7 @@ With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) pa
 ## Configuration
 
 See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`, `DATABASE_URL`, `REDIS_URL`,
-`WA_INLINE`, `WA_BROWSER_CHANNEL`, `WA_HEADLESS`, `WA_MAX_STEPS`, `WA_MAX_SECONDS`, `WA_APPROVAL_TIMEOUT`,
+`WA_INLINE`, `WA_WORKERS` (tasks at once), `WA_PER_USER` (tasks at once per account), `WA_BROWSER_CHANNEL`, `WA_HEADLESS`, `WA_MAX_STEPS`, `WA_MAX_SECONDS`, `WA_APPROVAL_TIMEOUT`,
 `WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
 `WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30),
 accounts: `WA_ACCOUNTS`, `WA_SESSION_DAYS`,

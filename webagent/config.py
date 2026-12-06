@@ -75,6 +75,11 @@ class Settings:
     database_url: str = field(default_factory=lambda: _env("DATABASE_URL", f"sqlite:///{(DATA / 'webagent.db').as_posix()}"))
     redis_url: str = field(default_factory=lambda: _env("REDIS_URL", "redis://localhost:6379/0"))
     inline: bool = field(default_factory=lambda: _env("WA_INLINE", "0") == "1")
+    # Tasks that run at the same time (each in its own browser). In inline mode: worker threads in the API process;
+    # with Celery: the worker's --concurrency. Each browser needs about 300-500 MB of memory.
+    workers: int = field(default_factory=lambda: max(1, int(_env("WA_WORKERS", "4"))))
+    # Tasks one account may run at the same time, so one person never takes every browser (accounts on only).
+    per_user: int = field(default_factory=lambda: max(1, int(_env("WA_PER_USER", "2"))))
     browser_channel: str = field(default_factory=lambda: _env("WA_BROWSER_CHANNEL", "msedge" if sys.platform == "win32" else "chromium"))
     headless: bool = field(default_factory=lambda: _env("WA_HEADLESS", "1") != "0")
     max_steps: int = field(default_factory=lambda: int(_env("WA_MAX_STEPS", "40")))
@@ -132,7 +137,8 @@ class Settings:
             "voice": {"hear": self.stt_model, "talk": self.talk_model, "speak": [self.tts_model_ar, self.tts_model_en]},
             "groq_key": f"set ({len(self.groq_api_key)} chars)" if self.groq_api_key else "not set",
             "db_engine": "postgresql" if self.is_postgres else "sqlite",
-            "queue_mode": "inline thread" if self.inline else "redis + celery",
+            "queue_mode": f"inline ({self.workers} at once)" if self.inline else "redis + celery",
+            "parallel": {"workers": self.workers, "per_account": self.per_user},
             "browser": "the agent's Edge window (your sign-ins)" if self.agent_edge else
                        f"{self.browser_channel} ({'headless' if self.headless else 'window'})",
             "agent_edge": self.agent_edge,

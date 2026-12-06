@@ -30,8 +30,8 @@ services:
 
   worker:
     <<: *app
-    command: ["celery", "-A", "webagent.worker.celery_app", "worker", "--concurrency=1", "-l", "info", "-Q", "webagent"]
-    shm_size: 1gb        # Chromium needs shared memory
+    command: ["celery", "-A", "webagent.worker.celery_app", "worker", "--concurrency=${WA_WORKERS:-4}", "-l", "info", "-Q", "webagent"]
+    shm_size: 2gb        # Chromium needs shared memory (about 0.5 GB per browser running at once)
     healthcheck: { disable: true }
 
   beat:                # starts the watches (repeated tasks) every minute

@@ -98,6 +98,8 @@ WA_HEADLESS=1
 WA_DESKTOP=0
 WA_AGENT_EDGE=0
 WA_INLINE=0
+WA_WORKERS=4          # browsers at the same time (about 0.5 GB RAM each)
+WA_PER_USER=2         # at most 2 tasks of one account at once
 # accounts: only t2 emails
 WA_ACCOUNTS=1
 WA_SIGNUP_DOMAINS=t2.sa
@@ -256,3 +258,20 @@ over on purpose.
 | Login button: "No screen on this server" | expected on a server: press **Take over** and sign in in the live browser (step 8) |
 | Everyone gets "Please sign in" after the update | expected: accounts are on. Create an account on the sign-in page |
 | Eval scripts get 401 | accounts are on: run the eval scripts locally, or set `WA_ACCOUNTS=0` for that test server |
+
+
+## Many people at the same time
+
+Each running task has its own browser. `WA_WORKERS` says how many run at once; more tasks wait in line and the
+chat shows "Waiting for a free browser (2nd in line)…". One account never runs more than `WA_PER_USER` tasks at
+once, so one person cannot fill every browser.
+
+| People at once | Setup | RAM for browsers |
+|---|---|---|
+| up to 4 | one server, `WA_WORKERS=4` | about 2 GB |
+| about 10 | one server, `WA_WORKERS=10`, `shm_size: 4gb` | about 5 GB |
+| about 20 | `WA_WORKERS=10` on two worker servers (same Redis and Postgres), or `WA_WORKERS=20` on one 16 GB server | about 10 GB |
+
+Use Postgres + Redis + Celery (this file's setup) for many people. SQLite and `WA_INLINE=1` are for one PC or
+a small test: SQLite lets only one task write at a time, so with many browsers the tasks wait for each other.
+Check the load with `/api/health` (`parallel`).

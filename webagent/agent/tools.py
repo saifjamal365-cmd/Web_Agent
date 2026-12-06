@@ -35,21 +35,20 @@ WIKI_SEARCH = "https://en.wikipedia.org/w/index.php?search={q}&fulltext=1&ns0=1"
 # search ("weather in Riyadh" and "prices in Riyadh" there for 29 steps). Two more general engines come first.
 SEARCH_ENGINES = [SEARCH_URL, "https://www.bing.com/search?q={q}", "https://search.brave.com/search?q={q}",
                   "https://lite.duckduckgo.com/lite/?q={q}", "https://www.mojeek.com/search?q={q}", WIKI_SEARCH]
-# Questions about now (weather, prices, news, times): an encyclopedia does not have them.
+# Arabic words in the query: Wikipedia's search in Arabic (local 6 Dec: Arabic questions went to English Wikipedia).
+WIKI_SEARCH_AR = "https://ar.wikipedia.org/w/index.php?search={q}&fulltext=1&ns0=1"
+ARABIC = re.compile(r"[؀-ۿ]")
+# Questions about now (weather, prices, news, times, the latest match): an encyclopedia does not have them.
 LIVE_INFO = re.compile(r"\b(weather|forecast|temperature|rain|price|prices|cost|news|today|now|latest|current|"
-                       r"open(ing)? hours|exchange rate|score|traffic)\b|"
-                       r"طقس|الطقس|الجو\b|جوية|حرارة|أمطار|مطر|سعر|أسعار|اسعار|أخبار|اخبار|اليوم|الآن|الان|حالي", re.I)
+                       r"open(ing)? hours|exchange rate|score|scores|match|matches|fixtures?|traffic)\b|"
+                       r"طقس|الطقس|الجو\b|جوية|حرارة|أمطار|مطر|سعر|أسعار|اسعار|أخبار|اخبار|اليوم|الآن|الان|حالي|"
+                       r"\bآخر\b|\bاخر\b|مباراة|مباريات|نتيجة|نتائج", re.I)
 WEATHER = re.compile(r"\b(weather|forecast|temperature)\b|طقس|الجو\b|جوية|حرارة|أمطار", re.I)
 WEATHER_SITE = "https://wttr.in/<City>?lang=ar (or ?lang=en), e.g. https://wttr.in/Riyadh"
-
-
-def live_info_hint(query: str) -> str:
-    """Where to go when only Wikipedia's search answered a question about now."""
-    if WEATHER.search(query or ""):
-        return (" Wikipedia has no live weather: go_to " + WEATHER_SITE + " (a weather site that works for this "
-                "browser) and read the forecast there.")
-    return (" Wikipedia's search only finds encyclopedia articles, never today's prices, news or times: go_to a site "
-            "you know has them (the official site, a big shop, a news site) instead of searching here again.")
+SEARCH_BLOCKED = "Web search is blocked for this browser right now"
+# Sites with today's news and sport for a question about now when every search engine is blocked.
+LIVE_SITES = ("news: https://www.aljazeera.net or https://www.bbc.com/arabic (English: https://www.bbc.com/news); "
+              "sport: https://www.kooora.com or https://www.espn.com")
 BRAVE_API = "https://api.search.brave.com/res/v1/web/search"
 BLOCK_MEMORY = 1800                     # seconds a site that blocked us is skipped (saves ~3 s per site)
 _BLOCKED: dict[str, float] = {}         # search site -> skip it until this time
@@ -832,9 +831,18 @@ def _search(browser: BrowserSession, query: str, search_url: str) -> str:
         except Exception as exc:  # no key details in the message
             tried.append(f"Brave Search API failed ({type(exc).__name__})")
     now = time.time()
+    live = bool(LIVE_INFO.search(query))
     for url in SEARCH_ENGINES:
         site = safety.domain_of(url)
-        if url != SEARCH_ENGINES[-1] and _BLOCKED.get(site, 0) > now:
+        if url == WIKI_SEARCH:
+            if live:   # local 6 Dec: "latest tennis news" searched Wikipedia 6 times; it never has today's news
+                raise BrowserError(
+                    f"{SEARCH_BLOCKED} ({'; '.join(tried)}), and Wikipedia has no news, prices, scores or "
+                    "weather for today. Do not call web_search again: go_to a site that has it, for example " +
+                    (WEATHER_SITE if WEATHER.search(query) else LIVE_SITES) + ".")
+            if ARABIC.search(query):
+                url = WIKI_SEARCH_AR
+        elif _BLOCKED.get(site, 0) > now:
             tried.append(f"{site} blocked earlier")
             continue
         try:
@@ -848,12 +856,11 @@ def _search(browser: BrowserSession, query: str, search_url: str) -> str:
             why = ""
         if not why:
             _BLOCKED.pop(site, None)
-            hint = live_info_hint(query) if url == WIKI_SEARCH and LIVE_INFO.search(query) else ""
-            return text + (f" (Other search engines: {'; '.join(tried)}.)" if tried else "") + hint
+            return text + (f" (Other search engines: {'; '.join(tried)}.)" if tried else "")
         tried.append(f"{site} {why}")
-        if BLOCK_MEMORY:
+        if BLOCK_MEMORY and site != "wikipedia.org" and not site.endswith(".wikipedia.org"):
             _BLOCKED[site] = now + BLOCK_MEMORY
-    raise BrowserError("Web search is blocked for this browser right now (" + "; ".join(tried) + "). Do not call "
+    raise BrowserError(f"{SEARCH_BLOCKED} (" + "; ".join(tried) + "). Do not call "
                        "web_search again: use go_to with a website you know (the official website, or "
                        "https://en.wikipedia.org/wiki/<Topic>)." +
                        (" For weather: " + WEATHER_SITE + "." if WEATHER.search(query) else ""))

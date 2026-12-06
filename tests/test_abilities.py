@@ -249,13 +249,22 @@ def test_a_question_about_now_is_sent_away_from_wikipedia_search(monkeypatch):
     # server 3 Dec: every engine but Wikipedia blocked; "weather in Riyadh" searched Wikipedia for 29 steps
     monkeypatch.setattr(T.settings.__class__, "brave_search_key", property(lambda self: ""), raising=False)
     monkeypatch.setattr(T, "BLOCK_MEMORY", 0)
+    # local 6 Dec: "latest tennis news" and "Barcelona's last match" searched Wikipedia 6 times: never open it then
     blocked = ["duckduckgo", "bing.com", "brave.com", "mojeek"]
-    out = T._search(_FakeSearchBrowser(blocked), "الطقس في الرياض", T.SEARCH_URL)
-    assert "https://wttr.in/Riyadh" in out
-    out = T._search(_FakeSearchBrowser(blocked), "price.sa أسعار الرياض", T.SEARCH_URL)
-    assert "never today's prices" in out
-    with pytest.raises(T.BrowserError, match="wttr.in"):
-        T._search(_FakeSearchBrowser(blocked + ["wikipedia"]), "weather in Riyadh", T.SEARCH_URL)
+    for query, site in [("الطقس في الرياض", "https://wttr.in/Riyadh"), ("price.sa أسعار الرياض", "aljazeera"),
+                        ("آخر أخبار التنس", "aljazeera"), ("آخر مباراة برشلونة", "kooora"),
+                        ("FC Barcelona latest match", "espn"), ("weather in Riyadh", "wttr.in")]:
+        b = _FakeSearchBrowser(blocked)
+        with pytest.raises(T.BrowserError, match="Do not call web_search again") as err:
+            T._search(b, query, T.SEARCH_URL)
+        assert site in str(err.value) and not any("wikipedia" in u for u in b.opened), query
+    # An encyclopedia question in Arabic goes to Arabic Wikipedia, not English.
+    b = _FakeSearchBrowser(blocked)
+    T._search(b, "تاريخ مدينة البتراء", T.SEARCH_URL)
+    assert b.opened[-1].startswith("https://ar.wikipedia.org/")
+    b = _FakeSearchBrowser(blocked)
+    T._search(b, "history of Petra", T.SEARCH_URL)
+    assert b.opened[-1].startswith("https://en.wikipedia.org/")
 
 
 def test_search_api_is_used_first_when_a_key_is_set(monkeypatch):

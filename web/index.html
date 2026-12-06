@@ -105,6 +105,14 @@
   .msg.agent.sel { border-color: var(--green); box-shadow: 0 0 0 2px var(--green-soft); }
   .msg .meta { font-size: 12px; color: var(--muted); margin-top: 6px; white-space: normal; }
   .msg a { color: var(--green-dark); }
+  /* The answer, drawn: tables, bold words, lists (local 6 Dec: a news table showed as raw "| 1 | ..." lines) */
+  .ans { display: block; }
+  .ans .tbl { overflow-x: auto; margin: 6px 0; white-space: normal; }
+  .ans table { border-collapse: collapse; font-size: 14px; line-height: 1.45; min-width: 60%; }
+  .ans th, .ans td { border: 1px solid var(--line2); padding: 5px 10px; text-align: start; vertical-align: top; }
+  .ans th { background: var(--cream2); font-weight: 600; white-space: nowrap; }
+  .ans tr:nth-child(even) td { background: rgba(255,255,255,.55); }
+  .ans .h { font-weight: 700; display: inline-block; margin-top: 4px; }
   /* Chats: the list of conversations (left), and actions under each message */
   main.withlist { grid-template-columns: 270px minmax(320px, 1fr) minmax(400px, 1.2fr); }
   .chats { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
@@ -380,6 +388,30 @@ async function api(path, opts = {}) {
 }
 const esc = s => (s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const linkify = s => esc(s).replace(/(https?:\/\/[^\s<)\]]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+// An answer as the agent wrote it (Markdown-like) drawn safely: every piece of text is escaped first.
+// Tables (| a | b | with a |---| line), **bold**, # headings and - / * bullets. Everything else stays as text.
+const inline = s => linkify(s).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+const cells = line => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+const isRule = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+function richText(text) {
+  const lines = String(text || "").replace(/\r/g, "").split("\n"), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes("|") && i + 1 < lines.length && isRule(lines[i + 1])) {   // a table: header, rule, rows
+      const head = cells(line), rows = [];
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) { if (!isRule(lines[i])) rows.push(cells(lines[i])); i++; }
+      i--;
+      out.push(`<div class="tbl"><table dir="auto"><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>` +
+               rows.map(r => `<tr>${head.map((_, k) => `<td>${inline(r[k] || "")}</td>`).join("")}</tr>`).join("") + "</tbody></table></div>");
+      continue;
+    }
+    const h = line.match(/^\s*#{1,4}\s+(.*)$/);
+    if (h) { out.push(`<span class="h">${inline(h[1])}</span>`); continue; }
+    out.push(inline(line.replace(/^(\s*)[-*]\s+/, "$1• ")));
+  }
+  return out.join("\n").replace(/<\/div>\n/g, "</div>");
+}
 const LABEL = {queued: "Queued", running: "Working", paused: "Paused", waiting_approval: "Needs your OK", waiting_user: "Needs your reply", done: "Done", failed: "Failed", cancelled: "Stopped"};
 const badge = st => `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
 
@@ -402,7 +434,7 @@ function renderChat() {
   }
   const html = tasks.slice().reverse().map(t => {
     const body = t.status === "done" || t.status === "failed" || t.status === "cancelled"
-      ? linkify(t.answer || t.error || "")
+      ? `<span class="ans" dir="auto">${richText(t.answer || t.error || "")}</span>`
       : t.status === "queued" ? "Waiting for a free browser…"
       : t.status === "waiting_user" ? "<b>Needs your reply.</b> Click here and answer on the right."
       : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Click here and decide on the right."

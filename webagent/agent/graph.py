@@ -1000,6 +1000,13 @@ def gate(state: AgentState, config) -> dict:
     wrong = _breaks_rules(ctx, state, p["name"], args, ctx.snap)
     if wrong:
         return {"decision": {"refused": wrong}}
+    if p["name"] == "web_search":
+        n = next((s.get("n") for s in state.get("steps") or []
+                  if s.get("tool") == "web_search" and T.SEARCH_BLOCKED in str(s.get("result") or "")), None)
+        if n:   # local 6 Dec: after "search is blocked" the agent searched 5 more times with other words
+            return {"decision": {"refused": f"Web search is blocked in this browser (step {n}): other words do not "
+                                            "help. go_to a site you know has the answer and use its own pages and "
+                                            "search box, for example " + T.LIVE_SITES + "."}}
     offered =set(p.get("tools") or ctx.tools_now(state))
     group = next((g for g, names in T.GROUPS.items() if p["name"] in names), "")
     if p["name"] not in offered and group in T.FREE_GROUPS:
@@ -1031,6 +1038,11 @@ def gate(state: AgentState, config) -> dict:
         again = _asked_before(state, args.question)
         if again:
             return {"decision": {"refused": again}}
+        if CHECK_WORDS.search(args.question) and ctx.snap is not None and not ctx.snap.captcha:
+            # local 6 Dec: on a normal Al Jazeera page the agent asked the person to pass a CAPTCHA; there was none
+            return {"decision": {"refused": "This page shows no CAPTCHA or bot check (the browser checked it), so "
+                                            "there is nothing for the person to pass. Do not ask about one: go on "
+                                            "with the task on this page."}}
     if p["name"] == "extract":
         n = _read_before(state, ctx.browser.url, args.question)
         if n:
@@ -1075,6 +1087,9 @@ def gate(state: AgentState, config) -> dict:
 
 
 REPEAT_OK = {"scroll", "press", "back", "finish", "give_up", "ask_user"}  # repeating these can be normal
+# A question that asks the person to pass a bot check (only allowed when the page really shows one).
+CHECK_WORDS = re.compile(r"captcha|recaptcha|bot[- ]check|verify (that )?you are|i'?m not a robot|press and hold|"
+                         r"كابتشا|التحقق البشري|لست روبوت|لست برنامج", re.I)
 META_TOOLS = {"recall", "check", "reflect", "learn", "model"}
 
 

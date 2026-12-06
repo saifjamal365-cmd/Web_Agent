@@ -111,3 +111,15 @@ def test_display_size_buttons_resize_the_running_task_and_set_the_next_ones(page
     page.wait_for_timeout(500)
     sent = [b for p, b in POSTS if p == "api/tasks"]
     assert sent and sent[0]["display"] == "900p"
+
+
+def test_an_answer_with_a_table_is_drawn_as_a_table(page):
+    # local 6 Dec: Al Jazeera headlines came as a Markdown table and showed as raw "| 1 | ..." lines
+    answer = ("أحدث العناوين على موقع الجزيرة نت:\n\n| رقم | العنوان |\n|-----|----------|\n"
+              "| 1 | تغطية مباشرة: منتدى الدوحة |\n| 2 | **إيران** <script>x</script> |\n\n"
+              "- first point\nالمصدر: https://www.aljazeera.net/")
+    html = page.evaluate("t => richText(t)", answer)
+    assert "<table" in html and html.count("<tr>") == 3 and "<th>رقم</th>" in html
+    assert "<b>إيران</b>" in html and "<script>" not in html and "&lt;script&gt;" in html
+    assert "• first point" in html and 'href="https://www.aljazeera.net/"' in html
+    assert "| 1 |" not in html

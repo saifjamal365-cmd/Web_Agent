@@ -1746,3 +1746,53 @@ def test_after_a_warning_the_same_open_close_swing_is_stopped_even_with_reads_be
              _n(_step("find_in_page", {"words": "Start"}, "Paragraphs that match", url=u), 5), click(6, "e35")]
     assert "Do not close it again" in _repeat_reason({"steps": steps}, "click", {"ref": "e1"}, u)
     assert _repeat_reason({"steps": steps}, "click", {"ref": "e16"}, u) is None
+
+
+def test_after_search_is_blocked_the_agent_does_not_search_again():
+    # local 6 Dec: after "Web search is blocked" the agent searched 5 more times with other words
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    u = "https://en.wikipedia.org/"
+
+    def gate(steps):
+        ctx = graph.Ctx(task_id="t-srch", browser=None, llm=None)
+        ctx.snap = Snapshot(url=u, title="Wikipedia", text="")
+        graph.CONTEXTS["t-srch"] = ctx
+        try:
+            state = {"task": "آخر أخبار التنس", "steps": steps, "step_count": len(steps),
+                     "pending": {"name": "web_search", "args": {"query": "tennis news ESPN", "why": "test"},
+                                 "url": u, "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-srch"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-srch", None)
+
+    assert gate([]).get("approved")
+    blocked = [{"n": 1, "tool": "web_search", "args": {"query": "آخر أخبار التنس"}, "ok": False, "url": u,
+                "result": T.SEARCH_BLOCKED + " (duckduckgo.com showed a bot check). Do not call web_search again"}]
+    refused = str(gate(blocked).get("refused"))
+    assert "step 1" in refused and "aljazeera" in refused
+
+
+def test_the_agent_asks_to_pass_a_captcha_only_when_the_page_shows_one(monkeypatch):
+    # local 6 Dec: on a normal Al Jazeera page the agent asked the person to pass a CAPTCHA; there was none
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    u = "https://www.aljazeera.net/"
+    monkeypatch.setattr(graph, "interrupt", lambda q: {"text": "done"})
+
+    def ask(question, captcha):
+        ctx = graph.Ctx(task_id="t-ask", browser=None, llm=None)
+        ctx.snap = Snapshot(url=u, title="Al Jazeera", text="", captcha=captcha)
+        graph.CONTEXTS["t-ask"] = ctx
+        try:
+            state = {"task": "latest news", "steps": [], "step_count": 3,
+                     "pending": {"name": "ask_user", "args": {"question": question, "why": "test"}, "url": u,
+                                 "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-ask"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-ask", None)
+
+    q = "The site shows a CAPTCHA / bot check. Please click 'Take over' and pass the verification."
+    assert "no CAPTCHA" in str(ask(q, captcha=False).get("refused"))
+    assert ask(q, captcha=True).get("reply") == "done"                       # a real check: the person is asked
+    assert ask("Which city do you mean?", captcha=False).get("reply") == "done"   # other questions are fine

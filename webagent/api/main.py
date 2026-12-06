@@ -139,6 +139,8 @@ def health() -> dict:
     queue = dispatch.queue_ok()
     ok = database == "ok" and queue in ("ok", "inline") and bool(settings.groq_api_key)
     info = settings.describe()
+    if settings.inline:
+        info["load"] = dispatch.busy()
     if _voice_started:   # the story and the v1 voice speak and hear with the call's own voice (voice_call.speak)
         info["voice"] = voice_call.describe()
     return {"ok": ok, "database": database, "queue": queue, **info, "voice_call": _voice_started}
@@ -204,7 +206,8 @@ def _own_chat(conversation_id: str | None) -> None:
 @app.get("/api/tasks/{task_id}")
 def get_task(task_id: str) -> dict:
     t = _task_or_404(task_id)
-    return {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id)}
+    place = dispatch.position(task_id) if t["status"] == "queued" else None
+    return {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id), "queue_position": place}
 
 
 @app.post("/api/tasks/{task_id}/approve")

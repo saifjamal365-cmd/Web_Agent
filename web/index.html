@@ -599,6 +599,14 @@ async function sendReply(id) {
   refresh();
 }
 
+// Other people's tasks use every browser: say the place in line (1 = next).
+function waitText(pos) {
+  if (!pos) return "Waiting for a free browser…";
+  if (pos === 1) return "Waiting for a free browser (you are next)…";
+  const n = pos % 100, end = n > 10 && n < 14 ? "th" : ({1: "st", 2: "nd", 3: "rd"})[pos % 10] || "th";
+  return `Waiting for a free browser (${pos}${end} in line)…`;
+}
+
 // The line over the live browser: what the agent is doing now, in its own words.
 function renderNow(d, active) {
   const box = $("#now");
@@ -607,7 +615,7 @@ function renderNow(d, active) {
   const last = (d.steps || []).slice().reverse().find(s => s.why || s.tool === "person");
   let text = "Starting…", tool = "";
   if (paused) { text = "Paused. Tell it what to do next, or press Continue."; }
-  else if (d.status === "queued") { text = "Waiting for a free browser…"; }
+  else if (d.status === "queued") { text = waitText(d.queue_position); }
   else if (d.pending) { text = d.pending.kind === "approval" ? "Waiting for your OK." : "Waiting for your answer."; }
   else if (last && last.tool === "person") { text = "Got it: " + last.result; }
   else if (last) { text = last.why; tool = last.tool || ""; }

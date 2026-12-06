@@ -12,8 +12,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, select,
-                        text, update)
+from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, func,
+                        select, text, update)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from webagent.config import settings
@@ -309,6 +309,25 @@ def list_tasks(conversation_id: str | None = None, limit: int = 50, user_id=ANYO
             q = q.where(Task.user_id == user_id)
         return [task_dict(t) for t in s.scalars(q)]
 
+
+def running_count(user_id: str | None, except_id: str | None = None) -> int:
+    """Tasks of this account that hold a browser now (Celery mode: the WA_PER_USER limit)."""
+    with session() as s:
+        q = select(func.count()).select_from(Task).where(Task.status.in_(("running", "paused")))
+        q = q.where(Task.user_id.is_(None) if user_id is None else Task.user_id == user_id)
+        if except_id:
+            q = q.where(Task.id != except_id)
+        return int(s.scalar(q) or 0)
+
+
+def queue_position(task_id: str) -> int | None:
+    """Place in the waiting line (1 = next) from the database: queued tasks made before this one, plus one."""
+    with session() as s:
+        t = s.get(Task, task_id)
+        if not t or t.status != "queued":
+            return None
+        q = select(func.count()).select_from(Task).where(Task.status == "queued", Task.created_at < t.created_at)
+        return int(s.scalar(q) or 0) + 1
 
 def conversation_owners(conversation_id: str) -> set:
     """The accounts that have tasks or watches in this chat (a chat belongs to one account)."""

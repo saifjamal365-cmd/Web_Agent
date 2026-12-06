@@ -1,7 +1,10 @@
-"""Celery worker: one browser task at a time per worker process.
+"""Celery worker: each worker process runs one browser task; --concurrency=N runs N at once (WA_WORKERS).
 
 Windows: celery -A webagent.worker.celery_app worker --pool=solo -l info
-Linux:   celery -A webagent.worker.celery_app worker --concurrency=1 -l info  (scale with more workers)
+Linux:   celery -A webagent.worker.celery_app worker --concurrency=4 -l info  (or more worker machines)
+
+One account never runs more than WA_PER_USER tasks at once: its next task goes back to the queue for a short
+while, so the free browsers serve the other people first.
 """
 from __future__ import annotations
 
@@ -30,9 +33,18 @@ def watch_tick() -> int:
     return len(tick())
 
 
-@app.task(name="webagent.run_task")
-def run_task_job(task_id: str, resume: bool = False) -> str:
+PER_USER_WAIT = 10   # seconds before a task over the per-account limit is tried again
+
+
+@app.task(name="webagent.run_task", bind=True, max_retries=None)
+def run_task_job(self, task_id: str, resume: bool = False) -> str:
     from webagent.runner import run_task
+    from webagent.store import db
+
+    task = db.get_task(task_id)
+    owner = (task or {}).get("user_id")
+    if task and not resume and owner and db.running_count(owner, except_id=task_id) >= settings.per_user:
+        raise self.retry(countdown=PER_USER_WAIT)
 
     result = run_task(task_id, resume=resume)
     return result.get("status", "unknown") if result else "missing"

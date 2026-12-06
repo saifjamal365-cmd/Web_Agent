@@ -2002,21 +2002,32 @@ def build_graph(checkpointer=None):
 # ---------------------------------------------------------------- checkpointer
 
 _saver = None
+_saver_lock = threading.Lock()
 
 
 def checkpointer():
-    """SqliteSaver locally, PostgresSaver in production (same DATABASE_URL)."""
+    """SqliteSaver locally, PostgresSaver in production (same DATABASE_URL). Several worker threads run
+    tasks at once (WA_WORKERS), so it is made once under a lock and the pool has a connection per worker."""
     global _saver
     if _saver is not None:
         return _saver
+    with _saver_lock:
+        if _saver is None:
+            _saver = _make_saver()
+    return _saver
+
+
+def _make_saver():
     if settings.is_postgres:
         from langgraph.checkpoint.postgres import PostgresSaver
         from psycopg_pool import ConnectionPool
 
         url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
-        pool = ConnectionPool(url, max_size=5, open=True, kwargs={"autocommit": True, "prepare_threshold": 0})
-        _saver = PostgresSaver(pool)
-        _saver.setup()
+        size = max(5, settings.workers + 2)
+        pool = ConnectionPool(url, max_size=size, open=True, kwargs={"autocommit": True, "prepare_threshold": 0})
+        saver = PostgresSaver(pool)
+        saver.setup()
+        return saver
     else:
         import sqlite3
 
@@ -2024,7 +2035,8 @@ def checkpointer():
 
         path = settings.database_url.replace("sqlite:///", "")
         cp_path = str(path).replace(".db", "_checkpoints.db")
-        conn = sqlite3.connect(cp_path, check_same_thread=False)
-        _saver = SqliteSaver(conn)
-        _saver.setup()
-    return _saver
+        conn = sqlite3.connect(cp_path, check_same_thread=False, timeout=30)
+        conn.execute("PRAGMA journal_mode=WAL")  # readers do not wait for the writing task
+        saver = SqliteSaver(conn)  # SqliteSaver locks its own connection between threads
+        saver.setup()
+        return saver

@@ -14,7 +14,7 @@ import json
 import logging
 import threading
 from concurrent.futures import Future
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 import re
 import time
 from dataclasses import dataclass, field
@@ -46,6 +46,7 @@ MAX_CHECKS = 2
 MAX_REFLECTIONS = 3
 FINAL_STEPS = 5                              # the last steps are for writing the answer, not for browsing
 FINAL_TOOLS = {"note", "finish", "give_up"}
+PLACEHOLDER_URL = re.compile(r"(?-i:([A-Z])\1{3,})|/(?:ASIN|PRODUCT_?ID|ITEM_?ID)(?:[/?#]|$)|\.{3}|…|<[^>]*>|\{[^}]*\}", re.I)
 
 
 def _final_stretch(state: dict, max_steps: int) -> bool:
@@ -311,6 +312,13 @@ READ_TOOLS = ("extract", "read_table")
 LIST_GOES_ON = "This list goes on"
 
 
+def _has_data(step: dict) -> bool:
+    """A read that found something. Local 6 Dec (mirrors): 8 empty "Nothing found" reads of Wikipedia pushed the real
+    amazon.eg list out of PAGES YOU ALREADY READ, and the answer listed 2 mirrors the page never showed."""
+    res = str(step.get("result") or "")
+    return bool(res) and not re.match(r"From \S+:\s*Nothing found", res)
+
+
 def _pages_read(state: AgentState, keep: int = 6, cap: int = 1800) -> str:
     """Every list the agent already extracted, in full, so it never has to open a page again to remember it.
     Eval 24 Nov: older results were cut to 300 characters, so after reading page 1 and page 2 the agent no longer
@@ -318,7 +326,7 @@ def _pages_read(state: AgentState, keep: int = 6, cap: int = 1800) -> str:
     steps = state.get("steps") or []
     latest: dict[tuple, dict] = {}
     for s in steps:
-        if s.get("tool") in READ_TOOLS and s.get("ok", True) and s.get("result"):
+        if s.get("tool") in READ_TOOLS and s.get("ok", True) and _has_data(s):
             args = s.get("args") or {}
             latest[(s.get("url") or "", str(args.get("question") or args.get("what") or ""))] = s
     if not latest:
@@ -433,6 +441,40 @@ def _look_at_opened_picture(ctx: "Ctx", state: AgentState) -> tuple[str, int]:
             "seen above. Do not name another subject (not the most famous one, not one from a caption elsewhere), "
             "and do not open other pictures."), tokens
 
+
+# A country named in the task, and the shop sites made for it. Local 6 Dec: "Search amazon.com ... best 3 options in
+# egypt" spent 25 of 37 steps trying to set Egypt as the delivery country on amazon.com (it has no such option) and
+# never read the 602 results.
+COUNTRY_SHOPS = (
+    (re.compile(r"\begypt|\bcairo|مصر|القاهرة", re.I), "Egypt", "https://www.amazon.eg", "https://www.noon.com/egypt-en/"),
+    (re.compile(r"\bsaudi|\bksa\b|\briyadh|السعودية|الرياض", re.I), "Saudi Arabia", "https://www.amazon.sa",
+     "https://www.noon.com/saudi-en/"),
+    (re.compile(r"\buae\b|emirates|\bdubai|الإمارات|الامارات|دبي", re.I), "the UAE", "https://www.amazon.ae",
+     "https://www.noon.com/uae-en/"),
+)
+
+
+# Services that fetch another site's page for you (readers, unblockers, page caches). Using one gets around that
+# site's own rules and bot blocks, which the agent never does. Local 6 Dec: noon.com blocked the browser and the
+# agent read noon through r.jina.ai.
+FETCH_PROXIES = ("r.jina.ai", "s.jina.ai", "12ft.io", "removepaywall.com", "archive.ph", "archive.today", "archive.is",
+                 "archive.li", "webcache.googleusercontent.com", "translate.goog", "proxysite.com", "croxyproxy.com",
+                 "hide.me", "hidemyass.com", "scraperapi.com", "scrapingbee.com", "zenrows.com")
+
+
+def _country_site_hint(state: AgentState, url: str) -> str:
+    """Once per task: on amazon.com for a task about Egypt, Saudi Arabia or the UAE, name that country's Amazon."""
+    host = (urlparse(url or "").hostname or "").lower()
+    if host not in ("amazon.com", "www.amazon.com"):
+        return ""
+    if any("Amazon's own site for" in str(s.get("result") or "") for s in state.get("steps") or []):
+        return ""
+    for words, country, amazon, noon in COUNTRY_SHOPS:
+        if words.search(state.get("task") or ""):
+            return (f" Note: the task is about {country}. amazon.com cannot deliver there or show local prices; "
+                    f"Amazon's own site for {country} is {amazon} (go_to it and search there; noon: {noon}). Do not "
+                    "try to set the delivery country on amazon.com: close its location pop-up once and go on.")
+    return ""
 
 def _picture_reason(state: AgentState, name: str, raw_args: dict | None) -> str | None:
     """Before the first look in a task about what a picture shows: no image addresses, no third text read.
@@ -1007,6 +1049,14 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": f"Web search is blocked in this browser (step {n}): other words do not "
                                             "help. go_to a site you know has the answer and use its own pages and "
                                             "search box, for example " + T.LIVE_SITES + "."}}
+        wiki = [s.get("n") for s in state.get("steps") or [] if s.get("tool") == "web_search"
+                and str(s.get("result") or "").startswith("Opened https://en.wikipedia.org/")]
+        if len(wiki) >= 2:   # local 6 Dec (mirrors): 20 more searches that all ended on Wikipedia, 0 shop results
+            return {"decision": {"refused": f"Web search only reaches Wikipedia in this browser (steps {wiki[0]} and "
+                                            f"{wiki[1]}), and other words do not change that. Wikipedia has no shop "
+                                            "items or prices. go_to a site you know has the answer and use its own "
+                                            "search box (for products: another shop's own site), or finish with what "
+                                            "you found and say what was blocked."}}
     offered =set(p.get("tools") or ctx.tools_now(state))
     group = next((g for g, names in T.GROUPS.items() if p["name"] in names), "")
     if p["name"] not in offered and group in T.FREE_GROUPS:
@@ -1031,6 +1081,12 @@ def gate(state: AgentState, config) -> dict:
         # live 3 Dec: on Amazon's bot check the agent ticked "I am human" itself. Only a person may pass it.
         return {"decision": {"refused": "This page is a bot check (CAPTCHA): the agent never clicks, ticks or types "
                                         "in it. " + BOT_CHECK_NEXT}}
+    if p["name"] == "finish":
+        fake = [u for u in re.findall(r"https?://\S+", str(args.answer)) if PLACEHOLDER_URL.search(u)]
+        if fake:   # local 6 Dec (mirrors): amazon.eg/dp/B0XXXXXXXX, B0YYYYYYYY... in the answer
+            return {"decision": {"refused": f"Your answer has made-up links ({fake[0]}). Never invent a link: give "
+                                            "only addresses you saw in step results (or the search page you used), "
+                                            "or no link."}}
     made_up = T.invented_personal(p["name"], args, ctx.snap, _person_text(state))
     if made_up:
         return {"decision": {"refused": made_up}}
@@ -1163,13 +1219,21 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
     if name == "go_to" and args.get("url"):
         site = safety.domain_of(str(args["url"]))
         steps_all = state.get("steps") or []
+        if site and any(_domain_match(site, p) for p in FETCH_PROXIES):
+            # Local 6 Dec: noon.com blocked the browser, then the agent read noon through r.jina.ai/http://noon...
+            return (f"{site} fetches other websites' pages for you: that gets around a site's own rules and blocks. "
+                    "Never use such a service: open the site itself, or get the information from another website.")
         for s in steps_all:
             if SITE_BLOCKED not in str(s.get("result") or ""):
                 continue
             if _passed_by_person(steps_all, s):
                 continue
             where = str((s.get("args") or {}).get("url") or "") if s.get("tool") == "go_to" else str(s.get("url") or "")
-            if site and _domain_match(safety.domain_of(where), site):
+            blocked = (safety.domain_of(where) or "").removeprefix("www.")
+            # the blocked site inside another address (a proxy, a translate link, an archive copy of its page)
+            inside = bool(blocked) and blocked in str(args["url"]).lower().split(site, 1)[-1]
+            if site and blocked and (_domain_match(blocked, site) or inside):
+                site = blocked
                 # 25 Nov: noon, Jarir and Lulu block automated browsers; trying again only wastes steps
                 return (f"{site} blocked the browser earlier in this task (step {s.get('n')}). Never try to get "
                         "around a block: get the same information from another website, and say in your answer that "
@@ -1333,6 +1397,10 @@ def execute(state: AgentState, config) -> dict:
         out["login_failed"] = (state.get("login_failed") or []) + [safety.domain_of(args.site)]
     if res.tokens:
         ctx.on_tokens(res.tokens)
+    if name in ("go_to", "type", "click") and res.ok:
+        hint = _country_site_hint(state, ctx.browser.url)
+        if hint:
+            res.text += hint
     if name == "click" and res.ok and ADDED.search(res.text) and not WANTS_MORE.search(state.get("task", "")):
         # eval: after the right laptop was in the cart the agent kept comparing for 24 steps and then answered
         # "nothing meets the criteria". Say what the next steps are.
@@ -1679,8 +1747,17 @@ def check(state: AgentState, config) -> dict:
     # The newest reading of a file (an image read by the vision model, a PDF part) in full: live 25 Nov, a cheat
     # sheet's text was cut at 700 characters here, and the checker called the rest of a right answer "not shown".
     whole = next((s for s in reversed(shown) if s.get("ok", True) and _reads_file(s)), None)
-    results = "\n".join(f"{s['n']}. {s.get('tool')}: {(s.get('result') or '')[:12000 if s is whole else 700]}"
-                        for s in shown)
+    # Every list read earlier with data: local 6 Dec (mirrors), the amazon.eg list was step 6 of 23, so the checker
+    # never saw it and could not tell right items from made-up ones.
+    reads = {}
+    for s in state.get("steps") or []:
+        if s.get("tool") in READ_TOOLS and s.get("ok", True) and _has_data(s) and s not in shown:
+            reads[(s.get("url"), str((s.get("args") or {}).get("question") or ""))] = s
+    earlier = sorted(reads.values(), key=lambda s: s.get("n") or 0)[-6:]
+
+    def cut(s: dict) -> int:
+        return 12000 if s is whole else 1800 if s.get("tool") in READ_TOOLS else 700
+    results = "\n".join(f"{s['n']}. {s.get('tool')}: {(s.get('result') or '')[:cut(s)]}" for s in earlier + shown)
     try:
         page_text = ctx.browser.snapshot().text
         page = _page_for_check(page_text)
@@ -1689,7 +1766,7 @@ def check(state: AgentState, config) -> dict:
     user = (f"TASK: {_task_with_changes(state)}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
             f"NOTES: {json.dumps(state.get('notes') or [], ensure_ascii=False)[:3000]}\n\n"
             f"DONE IN THIS TASK (from all steps, real results): {'; '.join(_done_so_far(state)) or 'nothing recorded'}\n\n"
-            f"STEP RESULTS (the last ones):\n{results}\n\n"
+            f"STEP RESULTS (lists read earlier, then the last steps):\n{results}\n\n"
             f"CURRENT PAGE (what the browser shows now):\n{page}")
     if T.picture_task(state.get("task") or ""):
         user += "\n\n" + _pictures_seen(state)

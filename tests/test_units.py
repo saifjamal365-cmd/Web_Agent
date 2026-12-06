@@ -1816,3 +1816,99 @@ def test_the_agent_asks_to_pass_a_captcha_only_when_the_page_shows_one(monkeypat
     assert "no CAPTCHA" in str(ask(q, captcha=False).get("refused"))
     assert ask(q, captcha=True).get("reply") == "done"                       # a real check: the person is asked
     assert ask("Which city do you mean?", captcha=False).get("reply") == "done"   # other questions are fine
+
+
+def test_amazon_com_for_a_task_about_egypt_points_to_amazon_eg_once():
+    # local 6 Dec: "Search amazon.com ... best 3 options in egypt" spent 25 of 37 steps trying to set Egypt as the
+    # delivery country on amazon.com and never read the 602 results
+    from webagent.agent.graph import _country_site_hint
+    task = "Search amazon.com and noon and find me the best miror that 170 cm height and 60 width, get me best 3 options in egypt"
+    hint = _country_site_hint({"task": task, "steps": []}, "https://www.amazon.com/s?k=mirror")
+    assert "https://www.amazon.eg" in hint and "noon.com/egypt-en" in hint and "close its location pop-up once" in hint
+    assert _country_site_hint({"task": task, "steps": [{"result": "Opened it." + hint}]}, "https://www.amazon.com/") == ""
+    assert "amazon.sa" in _country_site_hint({"task": "أبي سعر ايفون في السعودية", "steps": []}, "https://www.amazon.com/")
+    assert _country_site_hint({"task": "find a mirror", "steps": []}, "https://www.amazon.com/") == ""   # no country
+    assert _country_site_hint({"task": task, "steps": []}, "https://www.amazon.eg/s?k=mirror") == ""     # right site
+
+
+def test_a_blocked_site_is_not_read_through_a_proxy_or_another_address():
+    # local 6 Dec: noon.com blocked the browser (ERR_HTTP2_PROTOCOL_ERROR); the agent then read noon's search page
+    # through r.jina.ai/http://www.noon.com/... and used it in the answer
+    from webagent.agent.graph import _repeat_reason
+    from webagent.browser.session import SITE_BLOCKED
+    block = _n(_step("go_to", {"url": "https://www.noon.com/egypt-en/"},
+                     f"Could not open https://www.noon.com/egypt-en/: the site {SITE_BLOCKED} (it dropped the connection)",
+                     url="about:blank", ok=False), 7)
+    st = {"steps": [block]}
+    proxy = _repeat_reason(st, "go_to", {"url": "https://r.jina.ai/http://www.noon.com/egypt-en/search?q=mirror"}, "")
+    assert proxy and "r.jina.ai fetches other websites' pages" in proxy
+    assert "Never use such a service" in _repeat_reason({"steps": []}, "go_to", {"url": "https://12ft.io/https://x.com/a"}, "")
+    archived = _repeat_reason(st, "go_to", {"url": "https://web.archive.org/web/2026/https://www.noon.com/egypt-en/"}, "")
+    assert archived and "noon.com blocked the browser earlier" in archived
+    assert "noon.com blocked" in _repeat_reason(st, "go_to", {"url": "https://www.noon.com/egypt-en/mirror-p"}, "")
+    assert _repeat_reason(st, "go_to", {"url": "https://www.amazon.eg/s?k=mirror"}, "") is None   # other shops are fine
+    assert _repeat_reason(st, "go_to", {"url": "https://en.wikipedia.org/wiki/Afternoon"}, "") is None
+
+
+def test_a_finish_answer_with_made_up_links_is_refused():
+    # local 6 Dec (mirrors): the answer linked amazon.eg/dp/B0XXXXXXXX, B0YYYYYYYY and B0ZZZZZZZZ, which do not exist
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    u = "https://www.amazon.eg/s?k=mirror"
+
+    def finish(answer):
+        ctx = graph.Ctx(task_id="t-fin", browser=None, llm=None)
+        ctx.snap = Snapshot(url=u, title="Amazon.eg", text="", captcha=False)
+        graph.CONTEXTS["t-fin"] = ctx
+        try:
+            state = {"task": "find 3 mirrors", "steps": [], "step_count": 8,
+                     "pending": {"name": "finish", "args": {"answer": answer}, "url": u,
+                                 "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-fin"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-fin", None)
+
+    assert "made-up links" in str(finish("1. Mirror, EGP 2,255 https://www.amazon.eg/dp/B0XXXXXXXX").get("refused"))
+    assert "made-up links" in str(finish("See https://www.amazon.eg/dp/<ASIN>").get("refused"))
+    assert "made-up links" in str(finish("| 2 | https://www.amazon.eg/dp/B0YYYYY (Amazon.eg) |").get("refused"))
+    assert "made-up links" in str(finish("Amazon.eg link: https://www.amazon.eg/dp/B0... (exact link on the page)").get("refused"))
+    assert not finish("1. Mirror, EGP 2,255 (from https://www.amazon.eg/s?k=mirror+170+cm&crid=JPXQAVE1AUER)").get("refused")
+
+
+def test_web_search_stops_after_it_only_reaches_wikipedia_twice():
+    # local 6 Dec (mirrors): noon blocked the browser, then 20 web searches all ended on Wikipedia
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    u = "https://en.wikipedia.org/w/index.php?search=x"
+    wiki = "Opened https://en.wikipedia.org/w/index.php?search=mirror (Other search engines: bing.com blocked earlier)"
+
+    def search(results):
+        ctx = graph.Ctx(task_id="t-ws", browser=None, llm=None)
+        ctx.snap = Snapshot(url=u, title="Search", text="", captcha=False)
+        graph.CONTEXTS["t-ws"] = ctx
+        try:
+            steps = [{"n": i + 1, "tool": "web_search", "args": {"query": f"q{i}"}, "result": r}
+                     for i, r in enumerate(results)]
+            state = {"task": "find mirrors in egypt", "steps": steps, "step_count": len(steps),
+                     "pending": {"name": "web_search", "args": {"query": "jumia mirror 170 cm", "why": "t"}, "url": u,
+                                 "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-ws"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-ws", None)
+
+    assert "only reaches Wikipedia" in str(search([wiki, wiki]).get("refused"))
+    assert "only reaches Wikipedia" not in str(search([wiki]).get("refused"))
+
+
+def test_empty_reads_do_not_push_the_real_list_out_of_pages_read():
+    # local 6 Dec (mirrors): 8 "Nothing found" reads of Wikipedia pushed the amazon.eg list out, and the answer
+    # listed 2 mirrors the page never showed
+    from webagent.agent.graph import _pages_read
+    amazon = {"n": 6, "tool": "extract", "url": "https://www.amazon.eg/s?k=mirror", "args": {"question": "every product"},
+              "result": "From https://www.amazon.eg/s?k=mirror:\nLION HOME Full Length Mirror - Black | EGP 2,980.00 | 3.7"}
+    empty = [{"n": 7 + i, "tool": "extract", "url": f"https://en.wikipedia.org/w/index.php?search=q{i}",
+              "args": {"question": f"every product {i}"},
+              "result": f"From https://en.wikipedia.org/w/index.php?search=q{i}: Nothing found If the page does show a list"}
+             for i in range(8)]
+    out = _pages_read({"steps": [amazon] + empty + [{"n": 20, "tool": "scroll", "result": "Scrolled."}]})
+    assert "EGP 2,980.00" in out and "Nothing found" not in out

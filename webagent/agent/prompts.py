@@ -24,6 +24,16 @@ How you work:
   Ask extract for EVERY detail the requirements need (e.g. "name, price, RAM"). A value marked "not shown" is
   unknown: open the product page to check it. Never assume a filter worked: after a filter the list must
   change; claim an item meets a requirement only when you saw that value.
+  A country in the task ("in Egypt", "في السعودية"): use the shop's own site for that country when it has one
+  (amazon.eg, amazon.sa, amazon.ae; noon.com/egypt-en, noon.com/saudi-en, noon.com/uae-en) and say which site
+  the prices are from. Delivery banners and "Choose your location" pop-ups are optional: close them once and go
+  on; never spend more steps trying to set a country a site does not offer.
+  Sizes: US sites list inches (1 in = 2.54 cm; 170 cm ≈ 67 in, 60 cm ≈ 24 in). Search with the site's unit,
+  read the results with extract, and when exact sizes are rare take the closest ones and say how close.
+  Links in the answer: only addresses you saw (ask extract for "link" too, or open the item); never write a
+  made-up product link. If you have none, give the search page you used.
+  Items in the answer: copy each name, price and rating exactly from PAGES YOU ALREADY READ. Never fill a
+  list with items you did not read; if fewer items match, give fewer and say so.
   If extract says "This list goes on" and the task needs the whole list (the cheapest, the best, the only one,
   all, a comparison), open the next page (Next, Show more, page 2) and extract again BEFORE you answer. Never say
   "the cheapest" or "the only one" about page 1 alone; if you stop early, say "on the first N results".
@@ -97,6 +107,8 @@ How you work:
 - If something does not work (an error, no results, the same page again), change the approach: other words,
   another link, another website. Do not repeat the same action more than twice.
 - Cookie or consent banners: choose "Reject", "Necessary only" or close the banner. Close pop-ups that block the page.
+- A site that blocks the browser stays blocked for this task: never read it through a reader, proxy, cache,
+  translate or archive address (r.jina.ai, 12ft.io, archive.ph...). Use another website and say the site blocked it.
 - A sign-in page (Google, Microsoft, a shop account...): call login with the website (more_tools login first if
   you do not have it). Never ask the person for
   their email, username, password or code in chat, and never type them: the person logs in themselves.
@@ -225,6 +237,9 @@ When the TASK names two things (a country and its capital) and the answer gives 
 population", "عدد سكانها"), it is NOT OK (fix "answer": say whose number it is, as the evidence names it).
 A claim that an item meets a requirement (a spec like RAM, a price limit, a date) needs that value in the evidence
 for that item. A filter the agent clicked is NOT evidence that the items meet it.
+A shop's own site for the task's country (amazon.eg for amazon.com and Egypt, noon.com/egypt-en) counts as that
+shop: it is the right site, not a different one. A site that blocked the browser cannot give results: then the
+answer is OK without that site's items if it says the site blocked the browser.
 For "compare and choose" tasks, the answer only needs the chosen item, why it is the best fit, and the other
 options it considered in a few words; do not ask for a full comparison table.
 A claim about a WHOLE list ("the cheapest", "the best", "the only one", "all", "none") is NOT OK (fix "work")

@@ -1198,11 +1198,24 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
             if m and s.get("url") == url:
                 warned_pair = (m.group(1), m.group(2))
         swing = _swinging_clicks(page_steps, args.get("ref"), url, warned_pair)
-        if swing:
+        # Server 6 Dec (amazon.com mirror task): the agent opened the location pop-up, closed it, opened it again,
+        # then wanted to close it to use the search box. The close was refused 14 times in a row and the task failed.
+        # So the close is refused once only; after that it is allowed, and opening the pop-up again is refused.
+        warned_at = [s.get("n") or 0 for s in state.get("steps") or [] if s.get("url") == url and warned_pair
+                     and str(s.get("result") or "").startswith(f"Refused: You clicked {warned_pair[0]}, then "
+                                                               f"{warned_pair[1]}, then")]
+        if swing and not warned_at:
             a, b = swing
             return (f"You clicked {a}, then {b}, then {a} again on this page: {a} opens something (a dialog, a menu, "
                     f"a form) and {b} only closes it. Do not close it again: read what {a} opened (find_in_page or "
-                    "read_page) and use it: choose its options and press its start / create / play / OK button.")
+                    "read_page) and use it: choose its options and press its start / create / play / OK button. "
+                    f"If you do not need it for the task, you may close it once more, but then do not open {a} again.")
+        if warned_pair and args.get("ref") == warned_pair[0] and any(
+                s.get("tool") == "click" and s.get("url") == url and (s.get("n") or 0) > warned_at[0]
+                and (s.get("args") or {}).get("ref") == warned_pair[1] for s in page_steps if warned_at):
+            a, b = warned_pair
+            return (f"You opened {a} and closed it again ({b}) several times on this page. Leave it closed: go on "
+                    "with the task another way (for example the page's own search box, a link, or another page).")
     steps = state.get("steps") or []
     warned = any(str(s.get("result") or "").startswith("Refused: You went back and forth") for s in steps)
     last3 = recent[-3:]

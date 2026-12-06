@@ -1744,8 +1744,28 @@ def test_after_a_warning_the_same_open_close_swing_is_stopped_even_with_reads_be
     warn = "Refused: You clicked e35, then e1, then e35 again on this page: e35 opens something"
     steps = [click(1, "e35"), click(2, "e1"), click(3, "e35"), _n(_step("click", {"ref": "e1"}, warn, url=u, ok=False), 4),
              _n(_step("find_in_page", {"words": "Start"}, "Paragraphs that match", url=u), 5), click(6, "e35")]
-    assert "Do not close it again" in _repeat_reason({"steps": steps}, "click", {"ref": "e1"}, u)
+    # server 6 Dec: refusing the close every time locked the agent in (14 refusals); after one warning the close is
+    # allowed, and opening the dialog again is refused instead, so the swing still ends
+    assert _repeat_reason({"steps": steps}, "click", {"ref": "e1"}, u) is None
     assert _repeat_reason({"steps": steps}, "click", {"ref": "e16"}, u) is None
+    closed = steps + [click(7, "e1")]
+    assert "Leave it closed" in _repeat_reason({"steps": closed}, "click", {"ref": "e35"}, u)
+
+
+def test_a_pop_up_may_be_closed_after_one_warning_and_then_stays_closed():
+    # server 6 Dec (amazon.com mirror task): location pop-up opened (e2), closed (e1), opened (e2); then "close it to
+    # use the search box" was refused 14 times and the task failed after 20 steps
+    from webagent.agent.graph import _repeat_reason
+    u = "https://www.amazon.com/"
+    click = lambda i, ref, res="New text on the page: Choose your location": _n(_step("click", {"ref": ref}, res, url=u), i)
+    steps = [click(3, "e2"), click(4, "e1", "The page changed"), click(5, "e2")]
+    first = _repeat_reason({"steps": steps}, "click", {"ref": "e1"}, u)
+    assert first and first.startswith("You clicked e2, then e1, then e2") and "close it once more" in first
+    steps.append(_n(_step("click", {"ref": "e1"}, "Refused: " + first, url=u, ok=False), 6))
+    assert _repeat_reason({"steps": steps}, "click", {"ref": "e1"}, u) is None          # the 2nd try may close it
+    steps.append(click(7, "e1", "The page changed"))
+    assert "Leave it closed" in _repeat_reason({"steps": steps}, "click", {"ref": "e2"}, u)
+    assert _repeat_reason({"steps": steps}, "click", {"ref": "e9"}, u) is None          # the search box is fine
 
 
 def test_after_search_is_blocked_the_agent_does_not_search_again():

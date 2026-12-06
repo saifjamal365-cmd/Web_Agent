@@ -25,10 +25,11 @@ from langgraph.types import Command, interrupt
 
 from webagent import files as F
 from webagent import tracing
+from webagent.charts import WANTS_CHART, chart_block
 from webagent.agent import memory, prompts, safety, vision
 from webagent.agent import tools as T
-from webagent.browser.session import (BOT_CHECK_NEXT, GREW_MARK, HOLLOW, SITE_BLOCKED, BrowserError, BrowserSession,
-                                      Snapshot, _domain_match)
+from webagent.browser.session import (BOT_CHECK_NEXT, GREW_MARK, HOLLOW, SHEET_SUMMARY, SITE_BLOCKED, BrowserError,
+                                      BrowserSession, Snapshot, _domain_match, sheet_export_url)
 from webagent.config import settings
 from webagent.llm import LLM, LLMError, parse_json, recover_tool_call
 
@@ -331,7 +332,7 @@ def _has_data(step: dict) -> bool:
     """A read that found something. Local 6 Dec (mirrors): 8 empty "Nothing found" reads of Wikipedia pushed the real
     amazon.eg list out of PAGES YOU ALREADY READ, and the answer listed 2 mirrors the page never showed."""
     res = str(step.get("result") or "")
-    return bool(res) and not re.match(r"From \S+:\s*Nothing found", res)
+    return bool(res) and not re.match(r"From \S+(?: \([^)]*\))?:\s*Nothing found", res)
 
 
 def _pages_read(state: AgentState, keep: int = 6, cap: int = 1800) -> str:
@@ -588,7 +589,10 @@ def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> 
                          f"{'' if s.get('ok', True) else 'ERROR: '}{res}")
         if lines:
             parts.append("RECENT STEPS:\n" + "\n".join(lines))
-    last = recent[-1] if recent else None
+    # The newest real step: a refusal or a reflect after a read must not hide that read's full result. Local 6 Dec:
+    # after "read_page part 1" was refused, the page text was gone from view and the agent read it again and again.
+    last = next((s for s in reversed(recent) if s.get("tool") not in META_TOOLS
+                 and not str(s.get("result") or "").startswith("Refused")), None)
     if last and last.get("tool") in FULL_RESULT and last.get("ok"):
         whole = 12000 if _reads_file(last) else 6500   # all of a dense image's text (a cheat sheet: ~9k characters)
         parts.append(f"LAST {last['tool']} RESULT (full):\n<page>\n" + (last.get("result") or "")[:whole] + "\n</page>")
@@ -660,6 +664,13 @@ def _decide(state: AgentState, config) -> dict:
         snap = browser.snapshot()
         ctx.snap = snap
         snap_text = snap.text
+        cells = browser.sheet_cells() if sheet_export_url(browser.url) else None
+        if cells:
+            # Local 6 Dec: on a Google Sheet the page list shows only the toolbar (the grid is a drawing). The agent
+            # never called a reading tool, hunted 30 steps for the "+" button and answered "I could not read any data"
+            # - which the checker passed. So the cells and the SUMMARY are part of every view of a sheet.
+            snap_text = (_check_text({"result": cells}, 2500) + "\n(read_table gives every row of this tab)\n\n"
+                         "PAGE ELEMENTS:\n" + snap_text)
         if browser.url and browser.url != "about:blank":
             ctx.seen.pop(browser.url, None)
             ctx.seen[browser.url] = snap_text[:3000]
@@ -956,6 +967,11 @@ def _task_with_changes(state: AgentState) -> str:
     return (state.get("task") or "") + "\nTHE PERSON SAID DURING THE TASK (this changes the task; the newest wins): " + said
 
 
+def _asked_words(state: AgentState) -> str:
+    """The person's words without web addresses: a sheet's address ends in /edit, which is not a wish to edit it."""
+    return re.sub(r"https?://\S+", " ", _person_text(state))
+
+
 def _person_text(state: AgentState) -> str:
     """Everything the person wrote in this task: the request, what they said while it ran, their answers, and
     earlier questions in the chat."""
@@ -986,6 +1002,82 @@ def _added_before(state: dict, name: str, args, snap) -> str:
             return (f"An item was already added to the cart in step {s['n']}. Another click adds a second one, and "
                     "the task asks for one. Do not add again: if a different item is better, say so in your answer "
                     "(the person can change the cart). Check the cart page if you are not sure.")
+    return ""
+
+
+ADD_SHEET = re.compile(r"^\s*(add (a )?(new )?sheet|إضافة ورقة|اضافة ورقة|ajouter une feuille|añadir hoja|"
+                       r"blatt hinzufügen)\s*$", re.I)
+CLICKED_ADD_SHEET = re.compile(r'you clicked e\d+ "\s*(add (a )?(new )?sheet|إضافة ورقة|اضافة ورقة|ajouter une '
+                               r'feuille|añadir hoja|blatt hinzufügen)\s*"', re.I)
+# "add a tab", "create a dashboard sheet", "a new sheet" - but not "create a dashboard from this sheet"
+WANTS_TAB = re.compile(r"\b(add|create|insert|make)\s+(a\s+|an\s+|one\s+)?(new\s+|another\s+|separate\s+)?(\w+\s+)?"
+                       r"(tab|sheet|worksheet)s?\b|\b(new|another|separate)\s+(\w+\s+)?(tab|sheet|worksheet)s?\b|"
+                       r"(ورقة|تبويب)\s*(جديدة|جديد|أخرى|اخرى)|(أضف|اضف|إضافة|اضافة|أنشئ|انشئ)\s*(ورقة|تبويب)", re.I)
+
+
+def _adds_sheet_tab(state: dict, name: str, args, snap) -> str:
+    """Local 6 Dec, the person's own shared sheet: asked for "analysis and a simple dashboard", two runs clicked
+    Google Sheets' "Add sheet" button ~36 times (they took it for a tab) and left 36 empty tabs in a sheet other
+    people use. Its first click needs a task that asks for a new tab; a second click is always refused."""
+    if name != "click" or snap is None:
+        return ""
+    el = snap.refs.get(str(getattr(args, "ref", "")).strip()) or {}
+    if not ADD_SHEET.search(str(el.get("name") or "")):
+        return ""
+    before = next((s for s in state.get("steps") or [] if s.get("tool") == "click" and s.get("ok", True)
+                   and CLICKED_ADD_SHEET.search(str(s.get("result") or ""))), None)
+    if before:
+        return (f"You already added a new tab with this button (step {before['n']}). It does NOT switch tabs: every "
+                "click adds another empty tab to the person's sheet. Open a tab by clicking its name; do not click "
+                "this button again.")
+    if not WANTS_TAB.search(_asked_words(state)):
+        return ("This button ADDS a new empty tab to the person's sheet; it does not switch tabs. The task does not "
+                "ask to change the sheet, so do not change it: give the analysis or dashboard in your answer, from "
+                "SHEET CELLS and SUMMARY (read_table gives them). To open another tab, click the tab by its name.")
+    return ""
+
+
+def _site_opened(state: dict, site: str, current: str = "") -> bool:
+    """Has the browser been on this website in this task (now or at any step)?"""
+    if not site:
+        return True
+    urls = [current] + [str(s.get("url") or "") for s in state.get("steps") or []]
+    return any(_domain_match(safety.domain_of(u) or "", site) or _domain_match(site, safety.domain_of(u) or "")
+               for u in urls if u and u != "about:blank")
+
+
+# The person asks to change a sheet's contents (then clicks and typing in it are theirs to ask for)
+# ("create a dashboard from this sheet", "add up the totals", "how sales change" only read: not in this list)
+EDITS_SHEET = re.compile(r"\b(fill|type|enter|write|update|edit|insert|put|paste|delete|remove|clear|sort|format|"
+                         r"colou?r|highlight|rename|replace|merge|freeze)\b|\badd (a |an |the |new |these |this |more )?"
+                         r"(rows?|columns?|values?|data|tabs?|sheets?|charts?|formulas?|totals? (row|column))\b|"
+                         r"\bchange (the |cell |row |column |value)|"
+                         r"(املأ|اكتب|أدخل|ادخل|عدّل|عدل|أضف|اضف|احذف|امسح|رتّب|رتب|نسّق|نسق)", re.I)
+# Things on a Google Sheets page that change the sheet: menu items, toolbar buttons (their names carry a shortcut)
+SHEET_CHANGER = re.compile(r"ctrl\s*\+|⌘|shift\s*\+|\b(insert|delete|chart|format|merge|paste|undo|redo|sort|filter)\b|"
+                           r"إدراج|حذف|مخطط|تنسيق|دمج|لصق|تراجع|فرز|فلتر", re.I)
+
+
+def _changes_unasked_sheet(state: dict, name: str, args, snap, url: str) -> str:
+    """Read-only on a Google Sheet unless the person asked to change it. Local 6 Dec: asked for "analysis and a
+    simple dashboard", runs clicked "Add sheet" 36 times on the person's shared sheet, then hunted for "+" and
+    Insert > Sheet / Chart for 30 steps. The cells and SUMMARY come with the page, so nothing needs clicking."""
+    asked = _asked_words(state)
+    if not sheet_export_url(url) or EDITS_SHEET.search(asked) or WANTS_TAB.search(asked) or WANTS_SHEET_CHANGE.search(asked):
+        return ""
+    stop = ("The task only asks to read this sheet, so do not change the person's sheet (other people may use it). "
+            "Its cells and a SUMMARY worked out by code are shown with the page: give the analysis or dashboard in "
+            "your answer as short tables, and finish.")
+    if name in ("type", "keys", "fill_form", "select", "upload_file"):
+        return stop
+    if name == "press" and not re.fullmatch(r"\s*(escape|esc|page_?up|page_?down|home|end|arrow\w*|up|down|left|"
+                                            r"right|tab)\s*", str(getattr(args, "key", "")), re.I):
+        return stop
+    if name == "click" and snap is not None:
+        el = snap.refs.get(str(getattr(args, "ref", "")).strip()) or {}
+        role, label = str(el.get("role") or ""), str(el.get("name") or "")
+        if role.startswith("menuitem") or ADD_SHEET.search(label) or SHEET_CHANGER.search(label):
+            return stop
     return ""
 
 
@@ -1051,7 +1143,9 @@ def gate(state: AgentState, config) -> dict:
                                                                                                p["args"])
     if repeat:
         return {"decision": {"refused": repeat}}
-    again = _added_before(state, p["name"], args, ctx.snap)
+    again = (_added_before(state, p["name"], args, ctx.snap) or _adds_sheet_tab(state, p["name"], args, ctx.snap)
+             or _changes_unasked_sheet(state, p["name"], args, ctx.snap,
+                                       p.get("url") or (ctx.browser.url if ctx.browser else "")))
     if again:
         return {"decision": {"refused": again}}
     wrong = _breaks_rules(ctx, state, p["name"], args, ctx.snap)
@@ -1092,6 +1186,12 @@ def gate(state: AgentState, config) -> dict:
         return {"decision": {"refused": f"The person's login for {safety.domain_of(args.site)} could not be saved "
                                         "(some sites refuse to sign in in that window). Do not ask again: continue "
                                         "without the login, or finish and say that the task needs it."}}
+    if p["name"] == "login" and not _site_opened(state, safety.domain_of(args.site), ctx.browser.url):
+        # Local 6 Dec: given a public Google Sheet, the agent asked for a Google login before opening it; after
+        # "skip" it gave up with "the sheet needs a login". Many pages need none.
+        return {"decision": {"refused": f"You have not opened {safety.domain_of(args.site)} in this task yet. Open the "
+                                        "page first (go_to): many pages need no login. Ask for a login only when the "
+                                        "page shows a sign-in form or says you must sign in."}}
     if p["name"] in ON_PAGE and ctx.snap is not None and ctx.snap.captcha:
         # live 3 Dec: on Amazon's bot check the agent ticked "I am human" itself. Only a person may pass it.
         return {"decision": {"refused": "This page is a bot check (CAPTCHA): the agent never clicks, ticks or types "
@@ -1217,6 +1317,35 @@ def _swinging_clicks(recent: list[dict], ref: str | None, url: str,
     return None
 
 
+LANDED = re.compile(r"^(?:Opened|Now at|Went back to) (https?://\S+)")
+
+
+def _page_key(url: str) -> str:
+    """One page, whatever its #part or Wikipedia's search-click tag (?wprov=...)."""
+    return url.split("#")[0].split("?wprov")[0].rstrip("/")
+
+
+def _ping_pong_note(state: AgentState, result: str) -> str:
+    """A warning when the agent moves back and forth between the same two pages (6 Dec feedback: "repeatedly
+    navigates between the same pages"; local: Saudi_Arabia, Jordan, Saudi_Arabia, Jordan with nothing read)."""
+    visits = []
+    for s in state.get("steps") or []:
+        m = LANDED.match(str(s.get("result") or "")) if s.get("tool") in ("go_to", "click", "back") else None
+        if m and s.get("ok", True):
+            visits.append(_page_key(m.group(1)))
+    m = LANDED.match(result)
+    if not m:
+        return ""
+    visits.append(_page_key(m.group(1)))
+    if len(visits) < 4:
+        return ""
+    a, b, c, d = visits[-4:]
+    if not (a == c and b == d and a != b):
+        return ""
+    return (f" WARNING: you went back and forth between {a} and {b} without getting further. Stay on this page: read "
+            "it (extract) and use what you read, or finish with what you have.")
+
+
 def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str) -> str | None:
     """In code, not only in the prompt: the same action on the same page a 3rd time, after it already gave the
     same result twice, cannot help. Refuse it so the model must try something else."""
@@ -1229,6 +1358,21 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
             return (f"You already read this whole page's text at step {n} and scrolled {len(later)} times since: "
                     "scrolling shows you nothing new. Use what you read (PAGES YOU ALREADY READ): note the answer and "
                     "finish, or act on an element (find_in_page gives its ref).")
+    if name == "back":
+        # 6 Dec feedback (long tasks): go_to nodejs.org, at once back to python.org, go_to go.dev, at once back... then
+        # the agent read the Go version on the Node.js page; ~25 of 42 steps lost. Read a page you chose to open first.
+        real = [s for s in state.get("steps") or [] if s.get("tool") not in META_TOOLS]
+        last = next((s for s in reversed(real) if not str(s.get("result") or "").startswith("Refused")), None)
+        res = str((last or {}).get("result") or "")
+        opened = re.match(r"Opened (https?://\S+)", res)
+        # Refused twice already: let it go (the page may really be useless), so this never becomes a refusal loop.
+        refused = sum(1 for s in real if (s.get("n") or 0) > ((last or {}).get("n") or 0)
+                      and "have not read it yet" in str(s.get("result") or ""))
+        if (last and last.get("tool") == "go_to" and last.get("ok", True) and opened and "WARNING" not in res
+                and refused < 2):
+            return (f"You just opened {opened.group(1)} (step {last.get('n')}) and have not read it yet. Read what the "
+                    "task needs from THIS page first (extract or find_in_page), then go_to the next page you need. "
+                    "Going back now throws the visit away, and you may then read the wrong page.")
     if name in REPEAT_OK:
         return None
     args = {k: v for k, v in (raw_args or {}).items() if k != "why"}
@@ -1263,7 +1407,10 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
             return ("You already opened this address twice in this task and it did not get you further. Do not open "
                     "it again: read the page you are on, find the right link or value on it, or finish and say what "
                     "is missing. Never build an address from a value that ends with '…' (it was cut).")
-    recent =[s for s in (state.get("steps") or []) if s.get("tool") not in META_TOOLS][-4:]
+    # Refused steps did nothing, so they do not break a pattern. Local 6 Dec: the Jordan <-> Saudi_Arabia click was
+    # refused at step 8, and the same click went through at step 9 because the refusal sat in the last 4 steps.
+    recent = [s for s in (state.get("steps") or []) if s.get("tool") not in META_TOOLS
+              and not str(s.get("result") or "").startswith("Refused")][-4:]
     if name in ("click", "back", "go_to", "switch_tab") and _ping_pong(recent):
         a, b = recent[-2].get("url"), recent[-1].get("url")
         return (f"You went back and forth between {a} and {b} four times without reading them. Stop moving: "
@@ -1312,6 +1459,16 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
             return (f"You clicked {args.get('ref')} on this page {len(dead)} times already and it never changed "
                     "anything. It does nothing here: do not click it again. Read the page (read_page / find_in_page), "
                     "use another element, or go_to this page again to reload it.")
+    if name in ("read_page", "find_in_page", "extract", "read_table"):
+        # The same read again right away, with nothing done in between, gives the same text. Local 6 Dec: read_page
+        # part 1 twice, find_in_page "Release Date" twice, find_in_page "Capital" twice, in 4 of 5 long tasks.
+        prev = next((s for s in reversed(steps) if s.get("tool") not in META_TOOLS
+                     and not str(s.get("result") or "").startswith("Refused")), None)
+        if (prev and prev.get("tool") == name and prev.get("url") == url and prev.get("ok", True)
+                and {k: v for k, v in (prev.get("args") or {}).items() if k != "why"} == args):
+            return (f"You just did exactly this at step {prev.get('n')} and nothing changed since: its result is shown "
+                    f"in full above (LAST {name} RESULT). Use it: note the facts the task needs, then go on to the "
+                    "next item or page. If it did not have what you need, ask in other words or read another page.")
     if name == "find_in_page":
         words = _norm_text(str(args.get("words") or ""))
         asked = [s for s in steps if s.get("tool") == "find_in_page" and s.get("url") == url and s.get("ok", True)
@@ -1417,6 +1574,8 @@ def execute(state: AgentState, config) -> dict:
         hint = _country_site_hint(state, ctx.browser.url)
         if hint:
             res.text += hint
+    if name in ("go_to", "click", "back") and res.ok:
+        res.text += _ping_pong_note(state, res.text)
     if name == "click" and res.ok and ADDED.search(res.text) and not WANTS_MORE.search(state.get("task", "")):
         # eval: after the right laptop was in the cart the agent kept comparing for 24 steps and then answered
         # "nothing meets the criteria". Say what the next steps are.
@@ -1608,6 +1767,41 @@ def _code_check(state: AgentState) -> tuple[dict, dict]:
     return {}, {}
 
 
+# The answer says the data could not be read, or that there is none
+NO_DATA_CLAIM = re.compile(
+    r"\b(unable|could not|couldn't|cannot|can't|not able|failed)\b[^.]{0,50}\b(retrieve|read|access|see|get|extract|"
+    r"load)\b|\bno (data|values|rows|cell values|records)\b|\b(is|was|looks|appears|seems)\s+(to be\s+)?(empty|blank)\b|"
+    r"\bblank grid\b|لا توجد بيانات|لا يحتوي على بيانات|فارغ|لم أتمكن من (قراءة|الوصول|استخراج)", re.I)
+
+
+def _task_sheet_cells(ctx: Ctx, state: AgentState) -> str:
+    """The cells (SHEET CELLS block) of the Google Sheet open now, or else of the last one opened in this task; ''."""
+    urls = [ctx.browser.url] + [s.get("url") for s in reversed(state.get("steps") or [])]
+    sheet = next((u for u in urls if u and sheet_export_url(u)), None)
+    if not sheet:
+        return ""
+    try:
+        return ctx.browser.sheet_cells(sheet) or ""
+    except Exception:
+        return ""
+
+
+def _sheet_not_read(ctx: Ctx, state: AgentState) -> dict:
+    """Checked in code: an answer that says a Google Sheet's data cannot be read (or is empty) while this browser can
+    read its cells. Server and local, 6 Dec: "the sheet contains no data rows" / "I was unable to retrieve any data:
+    the grid is a canvas" for a sheet with 30 rows - and the model checker passed both."""
+    if not NO_DATA_CLAIM.search(str(state.get("answer") or "")):
+        return {}
+    cells = _task_sheet_cells(ctx, state)
+    rows = re.search(r"(\d+) data rows", cells.split("\n", 1)[0])
+    if not rows or int(rows.group(1)) == 0:
+        return {}
+    return {"ok": False, "fix": "work",
+            "problem": (f"The answer says the sheet's data cannot be read or is empty, but this browser reads it: "
+                        f"{cells.split(chr(10), 1)[0]} Its cells and a SUMMARY worked out by code are shown with the "
+                        "sheet's page (read_table gives every row). Answer from them.")}
+
+
 # The checker saying an action HAPPENED ("the agent added an item to the cart", "the message was sent").
 CLAIMED_ACTION = re.compile(
     r"\b(added|adds|adding)\b[^.]{0,40}\b(cart|basket|bag)\b|\b(was|were|has been|have been) (sent|submitted|posted|"
@@ -1615,6 +1809,46 @@ CLAIMED_ACTION = re.compile(
     re.I)
 _READ_ONLY = {"extract", "read_page", "find_in_page", "read_table", "read_file", "list_files", "look", "web_search",
               "go_to", "back", "scroll", "switch_tab", "note", "hover", "finish", "give_up", "ask_user"}
+
+
+def _check_text(s: dict, limit: int) -> str:
+    """A step result for the checker, cut to `limit` characters, but a sheet's SUMMARY is always kept whole. Local
+    6 Dec: 30 rows of cells filled the 1800 characters, and the checker called a right dashboard "not supported by
+    the sheet data, which only shows a few rows"."""
+    res = str(s.get("result") or "")
+    i = res.find(SHEET_SUMMARY)
+    if i < 0:
+        return res[:limit]
+    summary = res[i:].split("\nOther tabs:", 1)[0][:4000]
+    if i <= limit:
+        return res[:i] + summary
+    return res[:limit] + "\n(... more rows here; the SUMMARY below counts every row)\n" + summary
+
+
+# The checker asks for the sheet itself to be changed: a new or dashboard tab, charts, formulas.
+SHEET_EDIT_CLAIM = re.compile(r"\b(new|dashboard|separate)\s+(\w+\s+)?(tab|sheet|worksheet)s?\b|\bcharts?\b|"
+                              r"\bformulas?\b|\bvisuali[sz]ations?\b|\bpivot\b|"
+                              r"\b(built|created|made|added|inserted|placed)\b[^.]{0,40}\b(sheet|spreadsheet|tab)s?\b",
+                              re.I)
+# ...but a problem with the answer's own numbers is never waved through
+NUMBERS_WRONG = re.compile(r"\b(wrong|incorrect|not correct|does not match|do not match|mismatch|miscount|not supported|"
+                           r"made[- ]up|invented|missing (rows?|students?|items?|values?))\b", re.I)
+# The person asks for the sheet itself to be changed: "add a tab", "put a chart in the sheet", "write it into my sheet"
+WANTS_SHEET_CHANGE = re.compile(r"\b(add|write|put|insert|create|make|build|type|fill|draw)\b[^.\n]{0,40}\b(in|into|"
+                                r"inside|to)\s+(the|this|my|that)\s+(google\s+)?(sheet|spreadsheet|file|workbook)\b", re.I)
+
+
+def _wants_unasked_sheet_change(state: AgentState, problem: str) -> bool:
+    """True when the checker sends back an analysis of a sheet only because the person's sheet was not changed (a
+    new tab, charts), and the task never asked to change it. Local 6 Dec: the CHECK rule alone did not stop this
+    (4 of 4 checks asked for a dashboard tab), and on the person's own shared sheet the agent then added 36 empty
+    tabs. Only for an answer with a table of numbers built from a sheet's SUMMARY."""
+    if not SHEET_EDIT_CLAIM.search(problem) or NUMBERS_WRONG.search(problem) or "|" not in str(state.get("answer") or ""):
+        return False
+    asked = _asked_words(state)
+    if WANTS_TAB.search(asked) or WANTS_SHEET_CHANGE.search(asked):
+        return False
+    return any(SHEET_SUMMARY in str(s.get("result") or "") for s in state.get("steps") or [])
 
 
 def _claims_unseen_action(state: AgentState, problem: str) -> bool:
@@ -1736,6 +1970,8 @@ def _reload_for_second_look(ctx: Ctx, state: AgentState) -> str:
 def check(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     code_problem, extra = _code_check(state)
+    if not code_problem:
+        code_problem = _sheet_not_read(ctx, state)
     if code_problem:
         out: dict[str, Any] = {**extra, "checks": state.get("checks", 0) + (0 if "second_look" in extra else 1)}
         if "second_look" in extra:
@@ -1773,7 +2009,7 @@ def check(state: AgentState, config) -> dict:
 
     def cut(s: dict) -> int:
         return 12000 if s is whole else 1800 if s.get("tool") in READ_TOOLS else 700
-    results = "\n".join(f"{s['n']}. {s.get('tool')}: {(s.get('result') or '')[:cut(s)]}" for s in earlier + shown)
+    results = "\n".join(f"{s['n']}. {s.get('tool')}: {_check_text(s, cut(s))}" for s in earlier + shown)
     try:
         page_text = ctx.browser.snapshot().text
         page = _page_for_check(page_text)
@@ -1782,8 +2018,18 @@ def check(state: AgentState, config) -> dict:
     user = (f"TASK: {_task_with_changes(state)}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
             f"NOTES: {json.dumps(state.get('notes') or [], ensure_ascii=False)[:3000]}\n\n"
             f"DONE IN THIS TASK (from all steps, real results): {'; '.join(_done_so_far(state)) or 'nothing recorded'}\n\n"
+            # Local 6 Dec: noon.com's block was step 2 of 15, out of the last 14 steps, and the checker twice sent
+            # back an honest "Noon blocks automated browsers; here is Amazon.eg instead" answer.
+            + (f"SITES THAT BLOCKED THE BROWSER IN THIS TASK (it cannot open them): {', '.join(blocked_sites(state))}\n\n"
+               if blocked_sites(state) else "") +
             f"STEP RESULTS (lists read earlier, then the last steps):\n{results}\n\n"
             f"CURRENT PAGE (what the browser shows now):\n{page}")
+    sheet_seen = _task_sheet_cells(ctx, state)
+    if SHEET_SUMMARY in sheet_seen:
+        # Local 6 Dec: the agent answered from the cells shown with the sheet's page (no reading step), and the
+        # checker called a right 30-student dashboard "not supported by any evidence" twice.
+        user += ("\n\nTHE GOOGLE SHEET'S CELLS (read by code from the sheet's own CSV export; the agent saw them with "
+                 "the sheet's page, so numbers that match them ARE supported):\n" + _check_text({"result": sheet_seen}, 3000))
     if T.picture_task(state.get("task") or ""):
         user += "\n\n" + _pictures_seen(state)
     if state.get("history"):
@@ -1795,6 +2041,9 @@ def check(state: AgentState, config) -> dict:
     ok = data.get("ok", True) is not False
     if not ok and _claims_unseen_action(state, str(data.get("problem") or "")):
         log.info("Checker claimed an action no step shows; ignored: %s", data.get("problem"))
+        data, ok = {"ok": True}, True
+    if not ok and _wants_unasked_sheet_change(state, str(data.get("problem") or "")):
+        log.info("Checker wanted the person's sheet changed, which the task did not ask; ignored: %s", data.get("problem"))
         data, ok = {"ok": True}, True
     if ok and not unchecked:
         wrong = _owner_problem(ctx, state, page_text) or _picture_problem(ctx, state)
@@ -1889,7 +2138,69 @@ def _owner_problem(ctx: Ctx, state: AgentState, page_text: str = "") -> str:
             "say in the answer whose number it is.")
 
 
+BLOCK_WORDS = re.compile(r"block|automat|robot|\bbots?\b|bot check|captcha|حجب|حظر|منع|آلي|الآلي|روبوت", re.I)
+
+
+def blocked_sites(state: AgentState) -> list[str]:
+    """Sites that blocked the browser in this task and that no person got past (Take over)."""
+    steps = state.get("steps") or []
+    out: list[str] = []
+    for s in steps:
+        if SITE_BLOCKED not in str(s.get("result") or "") or _passed_by_person(steps, s):
+            continue
+        where = str((s.get("args") or {}).get("url") or "") if s.get("tool") == "go_to" else str(s.get("url") or "")
+        site = (safety.domain_of(where) or "").removeprefix("www.")
+        if site and site not in out:
+            out.append(site)
+    return out
+
+
+def _blocked_note(state: AgentState) -> str:
+    """Tell the person plainly which websites do not accept automated browsers (the 6 Dec feedback: "if a website
+    cannot accept automation, tell the user"). Plain code, so it never depends on the model remembering it; a site
+    the answer already reports as blocked is not repeated."""
+    answer = str(state.get("answer") or "")
+    # sentences: a dot ends one only before a space (the dots in "www.noon.com" do not)
+    lines = [l for l in re.split(r"[\n!؟?]|\.(?=\s|$)", answer) if BLOCK_WORDS.search(l)]
+    missing = [site for site in blocked_sites(state)
+               if not any(site.split(".")[0].lower() in l.lower() for l in lines)]
+    if not missing:
+        return ""
+    names = ", ".join(missing)
+    if _arabic(state):
+        return (f"\n\nملاحظة: الموقع {names} لا يقبل المتصفحات الآلية (منع الوكيل من الدخول)، لذلك لم تُستخدم "
+                "معلوماته. يمكنك فتحه بنفسك في متصفحك.")
+    return (f"\n\nNote: {names} {'does' if len(missing) == 1 else 'do'} not accept automated browsers (it blocked "
+            "the agent), so information from there is not included. You can open it yourself in your own browser.")
+
+
 def learn(state: AgentState, config) -> dict:
+    out = _learn_lessons(state, config) or {}
+    if state.get("status") in ("done", "failed") and state.get("answer"):
+        note = _blocked_note(state) + _sheet_charts(_ctx(config), state)
+        if note:
+            out = {**out, "answer": str(state.get("answer")) + note}
+    return out
+
+
+def _sheet_charts(ctx: Ctx, state: AgentState) -> str:
+    """Charts for a dashboard of a Google Sheet, made in code from the sheet's own numbers and drawn by the app's
+    page under the answer (local 6 Dec: "build simple dashboard" gave tables only; "draw a charts i mean"). The
+    person's sheet is never changed for them."""
+    if (state.get("status") != "done" or not WANTS_CHART.search(_asked_words(state))
+            or "```chart" in str(state.get("answer") or "")):
+        return ""
+    urls = [ctx.browser.url if ctx.browser else ""] + [s.get("url") for s in reversed(state.get("steps") or [])]
+    sheet = next((u for u in urls if u and sheet_export_url(u)), None)
+    try:
+        specs = ctx.browser.sheet_charts(sheet) if sheet else []
+    except Exception:
+        log.exception("Sheet charts failed for %s", sheet)
+        specs = []
+    return "".join("\n\n" + chart_block(s) for s in specs)
+
+
+def _learn_lessons(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     domains = [d for d in (state.get("domains") or []) if d]
     # Only a task that really succeeded teaches anything: lessons from failed attempts taught the agent its own

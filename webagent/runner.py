@@ -12,6 +12,7 @@ from langgraph.types import Command
 from webagent import control, files, tracing
 from webagent.agent import safety
 from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer, start_plan_early
+from webagent.charts import without_charts
 from webagent.browser.session import DISPLAY_SIZES, BrowserSession, display_viewport
 from webagent.config import settings
 from webagent.llm import LLM, GroqLLM, LLMError
@@ -25,7 +26,7 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
     there any text in it?" knows which file "it" is (live 25 Nov: the agent asked for a URL instead)."""
     out = []
     for h in db.conversation_history(conversation_id, task_id):
-        answer = h.get("answer") or h.get("error") or ""
+        answer = without_charts(h.get("answer")) or h.get("error") or ""
         status = h.get("status") or "done"
         if status == "failed":
             answer = "[THIS TASK FAILED] " + answer

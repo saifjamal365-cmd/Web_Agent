@@ -533,6 +533,245 @@ BOT_CHECK_JS = r"""() => {
 }"""
 
 
+# Online code editors (Ace, CodeMirror 5 and 6, Monaco): replace the whole content with the editor's own function and
+# give back what it now holds; null when that function cannot be reached (then the text is inserted in one piece).
+SET_CODE_JS = r"""(el, text) => {
+  const b = el.closest('.ace_editor, .CodeMirror, .cm-editor, .monaco-editor');
+  if (!b) return null;
+  try {
+    if (b.classList.contains('ace_editor') && b.env && b.env.editor) { b.env.editor.setValue(text, 1); return b.env.editor.getValue(); }
+    if (b.classList.contains('CodeMirror') && b.CodeMirror) { b.CodeMirror.setValue(text); return b.CodeMirror.getValue(); }
+    if (b.classList.contains('cm-editor')) {
+      const c = b.querySelector('.cm-content'), v = c && c.cmView && c.cmView.view;
+      if (v && v.dispatch) { v.dispatch({changes: {from: 0, to: v.state.doc.length, insert: text}}); return v.state.doc.toString(); }
+    }
+    if (b.classList.contains('monaco-editor') && window.monaco && monaco.editor && monaco.editor.getEditors) {
+      const ed = monaco.editor.getEditors().find(e => b.contains(e.getDomNode()));
+      if (ed) { ed.setValue(text); return ed.getValue(); }
+    }
+  } catch (e) { return null; }
+  return null;
+}"""
+# What a code editor shows now (its own value when reachable, else the visible lines).
+READ_CODE_JS = r"""el => {
+  const b = el.closest('.ace_editor, .CodeMirror, .cm-editor, .monaco-editor');
+  if (!b) return null;
+  if (b.env && b.env.editor) return b.env.editor.getValue();
+  if (b.CodeMirror) return b.CodeMirror.getValue();
+  const c = b.querySelector('.cm-content'), v = c && c.cmView && c.cmView.view;
+  if (v) return v.state.doc.toString();
+  if (el.tagName === 'TEXTAREA' && el.value) return el.value;
+  const lines = b.querySelectorAll('.cm-line, .ace_line, .CodeMirror-line, .view-line');
+  return lines.length ? [...lines].map(l => l.textContent.replace(/ /g, ' ')).join('\n') : b.innerText;
+}"""
+
+
+# Google Sheets draws its grid on a canvas, so the page text has none of the cells. Server 6 Dec: "take this sheet
+# and do some analysis" read only a notice table, looked at an empty part of the grid after scrolling, and answered
+# "the sheet has no data" (it had 30 orders). The sheet's own CSV export of the open tab (File > Download > CSV),
+# fetched with this browser's own access (the link sharing or the person's sign-in), gives every cell.
+SHEET_URL = re.compile(r"^https://docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]{20,})")
+SHEET_CELLS = "SHEET CELLS ("
+SHEET_SUMMARY = "SUMMARY (worked out by code"
+NOT_ADDITIVE = re.compile(r"price|rate|average|avg|percent|%|ratio|سعر|معدل|نسبة|متوسط", re.I)
+
+
+def sheet_export_url(url: str) -> str | None:
+    """The CSV export address of the Google Sheets tab open at this address (None for other pages)."""
+    m = SHEET_URL.match(url or "")
+    if not m:
+        return None
+    gid = re.search(r"[#?&]gid=(\d+)", url)
+    return f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv" + (
+        f"&gid={gid.group(1)}" if gid else "")
+
+
+def sheet_page_url(url: str) -> str | None:
+    """The sheet's own page for an address that only downloads it (.../export?format=csv), else None."""
+    m = SHEET_URL.match(url or "")
+    if not m or not re.match(r"/export\b", (url or "")[m.end():]):
+        return None
+    gid = re.search(r"[#?&]gid=(\d+)", url)
+    return f"https://docs.google.com/spreadsheets/d/{m.group(1)}/edit" + (f"#gid={gid.group(1)}" if gid else "")
+
+
+def _cell_number(value: str) -> float | None:
+    s = re.sub(r"[\s$€£,%]|SAR|EGP|AED|USD|JOD", "", value or "", flags=re.I)
+    return float(s) if re.fullmatch(r"[-+]?\d+(\.\d+)?", s) else None
+
+
+def _fmt(v: float) -> str:
+    return f"{v:,.0f}" if float(v).is_integer() else f"{v:,.2f}"
+
+
+ISO_DATE = re.compile(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b")
+
+
+def _sheet_columns(head: list[str], body: list[list[str]]) -> tuple[list[str], list[int], list[int], int | None,
+                                                                     list[int], int | None]:
+    """How a sheet's columns are used: names, number columns, the ones to add up, the main total (the last of
+    those: Quantity, then Total Sales), the columns to group by, and a date column."""
+    name = [h.strip() or f"column {i + 1}" for i, h in enumerate(head)]
+    filled = [i for i in range(len(head)) if any(r[i].strip() for r in body)]
+    nums = [i for i in filled if all(_cell_number(r[i]) is not None for r in body if r[i].strip())][:6]
+    add = [i for i in nums if not NOT_ADDITIVE.search(name[i])][:3]
+    dates = [i for i in filled if i not in nums
+             and sum(1 for r in body if ISO_DATE.match(r[i].strip())) >= 0.8 * sum(1 for r in body if r[i].strip())]
+
+    # Group by columns that repeat (Region, Category), not by an ID column where every row differs, nor by dates (a
+    # time line, drawn by month or day). Local 6 Dec: Home State (13 values in 30 rows) was left out with a cap of 12,
+    # the agent counted it with extract and said NY 5 (the sheet has 4).
+    def groups_by(i: int) -> bool:
+        n = len({r[i].strip() for r in body})
+        return 1 < n < len(body) and n <= min(25, max(3, len(body) * 3 // 4))
+
+    groups = [i for i in filled if i not in nums and i not in dates and groups_by(i)][:6]
+    return name, nums, add, (add[-1] if add else None), groups, (dates[0] if dates else None)
+
+
+def _grouped(body: list[list[str]], c: int, key: int | None) -> list[tuple[str, list[list[str]]]]:
+    """The rows by the values of column c, biggest total (or most rows) first."""
+    groups: dict[str, list[list[str]]] = {}
+    for r in body:
+        groups.setdefault(r[c].strip() or "(empty)", []).append(r)
+    return sorted(groups.items(), key=lambda kv: (-sum(_cell_number(r[key]) or 0 for r in kv[1]) if key is not None
+                                                  else -len(kv[1]), kv[0]))   # a tie in name order: 2., 3., 4.
+
+
+def _sheet_summary(head: list[str], body: list[list[str]]) -> str:
+    """Totals worked out in code, so the answer never depends on the model adding up 30 cells (live 6 Dec: the
+    checker itself got a 5-number sum wrong)."""
+    if len(body) < 2:
+        return ""
+    name, nums, add, key, group_cols, _ = _sheet_columns(head, body)
+    out = [f"Data rows: {len(body)} (the first row is the header)."]
+    for i in nums:
+        vals = [_cell_number(r[i]) for r in body if r[i].strip()]
+        total = "" if NOT_ADDITIVE.search(name[i]) else f"total {_fmt(sum(vals))}, "
+        out.append(f"{name[i]}: {total}average {_fmt(sum(vals) / len(vals))}, lowest {_fmt(min(vals))}, "
+                   f"highest {_fmt(max(vals))}")
+    for c in group_cols:
+        order = _grouped(body, c, key)
+        parts = [f"{g}: {len(rs)} rows" + "".join(f", {name[i]} {_fmt(sum(_cell_number(r[i]) or 0 for r in rs))}"
+                                                 for i in add) for g, rs in order]
+        out.append(f"By {name[c]}: " + "; ".join(parts))
+    return (f"{SHEET_SUMMARY} from every row: use these numbers exactly, do not add up cells yourself):\n"
+            + "\n".join(out))
+
+
+COUNT_WORDS = re.compile(r"\b(count\w*|how many|number of|totals?|sum|breakdown|by|per|each|group\w*)\b|عدد|مجموع|حسب|لكل",
+                         re.I)
+
+
+def _sheet_rows(csv_text: str) -> list[list[str]]:
+    import csv
+    import io
+
+    rows = [r for r in csv.reader(io.StringIO(csv_text or "")) if any(c.strip() for c in r)]
+    width = max((max((i + 1 for i, c in enumerate(r) if c.strip()), default=0) for r in rows), default=0)
+    return [(r + [""] * width)[:width] for r in rows]
+
+
+def sheet_counts(csv_text: str, question: str) -> str | None:
+    """Counts (and totals) by the sheet columns a question names, worked out in code from every row. Local 6 Dec:
+    "count of rows by Major and Class Level" through the model gave 4 wrong cells of 16 (Physics/Freshman 4, not 3)
+    and the checker passed them. None when the question names no column to group by, or asks for no count."""
+    rows = _sheet_rows(csv_text)
+    if len(rows) < 3 or not COUNT_WORDS.search(question or ""):
+        return None
+    head, body = [h.strip() for h in rows[0]], rows[1:]
+    q, named = question, []
+    for i in sorted(range(len(head)), key=lambda i: -len(head[i])):      # "Class Level" before "Class"
+        for label in dict.fromkeys(x for x in (head[i], re.sub(r"\s*\(.*?\)\s*", " ", head[i]).strip()) if len(x) > 1):
+            m = re.search(rf"(?<!\w){re.escape(label)}(?!\w)", q, re.I)
+            if m:
+                named.append((m.start(), i))
+                q = q[:m.start()] + " " * len(m.group()) + q[m.end():]
+                break
+    named = [i for _, i in sorted(named)]
+    nums = [i for i in named if all(_cell_number(r[i]) is not None for r in body if r[i].strip())
+            and any(r[i].strip() for r in body)]
+    keys = [i for i in named if i not in nums and 1 < len({r[i].strip() for r in body}) < len(body)][:3]
+    if not keys:
+        return None
+    groups: dict[tuple, list[list[str]]] = {}
+    for r in body:
+        groups.setdefault(tuple(r[k].strip() or "(empty)" for k in keys), []).append(r)
+    cols = [head[k] for k in keys] + ["rows"] + [
+        f"{head[i]} {'average' if NOT_ADDITIVE.search(head[i]) else 'total'}" for i in nums]
+    lines = [" | ".join(cols)]
+    for g, rs in sorted(groups.items()):
+        vals = []
+        for i in nums:
+            v = [_cell_number(r[i]) for r in rs if r[i].strip()]
+            vals.append(_fmt(sum(v) / len(v) if NOT_ADDITIVE.search(head[i]) else sum(v)) if v else "-")
+        lines.append(" | ".join([*g, str(len(rs)), *vals]))
+    more = f"\n(... {len(lines) - 151} more groups)" if len(lines) > 151 else ""
+    return (f"COUNTED BY CODE from all {len(body)} data rows of the sheet (its CSV export), so use these numbers "
+            f"exactly; a combination not listed has 0 rows:\n" + "\n".join(lines[:151]) + more)
+
+
+def sheet_charts(csv_text: str, limit: int = 5) -> list[dict]:
+    """Charts of a sheet tab for a dashboard, from its own numbers: the main total (or the row count) by each column
+    that repeats (a pie for 2-3 parts, else bars, biggest first, the rest as "Other" past 12), and over time when a
+    column holds dates (by month, or by day within one month)."""
+    rows = _sheet_rows(csv_text)
+    if len(rows) < 3:
+        return []
+    head, body = rows[0], rows[1:]
+    name, _, _, key, group_cols, date = _sheet_columns(head, body)
+    what = name[key] if key is not None else "Rows"
+
+    def value(rs: list[list[str]]) -> float:
+        return round(sum(_cell_number(r[key]) or 0 for r in rs), 2) if key is not None else len(rs)
+
+    charts = []
+    for c in group_cols:
+        order = _grouped(body, c, key)
+        labels, values = [g for g, _ in order], [value(rs) for _, rs in order]
+        if len(labels) > 12:
+            labels, values = labels[:11] + [f"Other ({len(labels) - 11})"], values[:11] + [round(sum(values[11:]), 2)]
+        charts.append({"type": "pie" if len(labels) <= 3 else "bar", "title": f"{what} by {name[c]}",
+                       "labels": labels, "values": values})
+    if date is not None:
+        dated = [(m, r) for r in body if (m := ISO_DATE.match(r[date].strip()))]
+        months = {f"{m.group(1)}-{int(m.group(2)):02d}" for m, _ in dated}
+        by: dict[str, list[list[str]]] = {}
+        for m, r in dated:
+            day = f"{m.group(1)}-{int(m.group(2)):02d}" + ("" if len(months) > 1 else f"-{int(m.group(3)):02d}")
+            by.setdefault(day, []).append(r)
+        if len(by) > 1:
+            points = sorted(by.items())[-60:]
+            charts.append({"type": "line", "title": f"{what} by {'month' if len(months) > 1 else 'day'} "
+                                                     f"({name[date]})",
+                           "labels": [p for p, _ in points], "values": [value(rs) for _, rs in points]})
+    return charts[:limit]
+
+
+def sheet_block(csv_text: str, gid: str | None = None, max_chars: int = 30000) -> str:
+    """The cells of one sheet tab (from its CSV export) and a summary, as text for the reading tools."""
+    import csv
+    import io
+
+    rows = _sheet_rows(csv_text)
+    tab = f"the open tab, gid={gid}" if gid else "the open tab"
+    if not rows:
+        return (f"{SHEET_CELLS}{tab}): this tab has no values at all (its CSV export is empty). Other tabs may have "
+                "data: click a tab name at the bottom to open it.")
+    width = len(rows[0])
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    cells = buf.getvalue()
+    cut = ""
+    if len(cells) > max_chars:
+        cells = cells[:max_chars].rsplit("\n", 1)[0]
+        cut = f"\n(cut here: {cells.count(chr(10)) + 1} of {len(rows)} rows shown; the SUMMARY counts every row)"
+    return (f"{SHEET_CELLS}{tab}: {len(rows) - 1} data rows x {width} columns, from Google Sheets' own CSV export; the "
+            f"grid on screen is a drawing and shows only part of it):\n{cells}{cut}\n\n"
+            + _sheet_summary(rows[0], rows[1:])
+            + "\nOther tabs: click a tab name at the bottom to open it; its cells are then read the same way.")
+
+
 class BrowserError(Exception):
     """A browser action failed. The message is shown to the model so it can try something else."""
 
@@ -1070,8 +1309,50 @@ class BrowserSession:
         except Exception:
             return False
 
-    def read_text(self, part: int = 1, size: int = 6000) -> str:
+    def sheet_cells(self, address: str | None = None) -> str | None:
+        """The cells of the Google Sheets tab open now (or at `address`, any address of a sheet, its export address
+        too), or None: not a sheet, or this browser may not read it (a private sheet without the person's sign-in
+        gives a sign-in page, not CSV)."""
+        url = sheet_export_url(address or self.url)
+        if not url or self._context is None:
+            return None
+        csv_text = self._get_csv(url)
+        if csv_text is None:
+            return None
+        gid = re.search(r"gid=(\d+)", url)
+        return sheet_block(csv_text, gid.group(1) if gid else None)
+
+    def sheet_count(self, question: str) -> str | None:
+        """Counts by the columns a question names, worked out in code, for the Google Sheets tab open now."""
+        url = sheet_export_url(self.url)
+        csv_text = self._get_csv(url) if url and self._context is not None else None
+        return sheet_counts(csv_text, question) if csv_text else None
+
+    def sheet_charts(self, address: str) -> list[dict]:
+        """Dashboard charts of the Google Sheets tab at this address, from its own numbers ([] if it cannot be read)."""
+        url = sheet_export_url(address)
+        csv_text = self._get_csv(url) if url and self._context is not None else None
+        return sheet_charts(csv_text) if csv_text else []
+
+    def _get_csv(self, url: str) -> str | None:
+        """GET a CSV with the browser's own cookies (so a sheet the person can open in this browser can be read)."""
+        try:
+            resp = self._context.request.get(url, timeout=20000)
+            if not resp.ok or "text/csv" not in (resp.headers.get("content-type") or ""):
+                return None
+            return resp.text()
+        except Exception as exc:
+            log.info("Sheet export failed for %s: %s", url, exc)
+            return None
+
+    def _text_with_cells(self) -> str:
+        """The page text, with a Google Sheet's cells first (the grid itself is a drawing)."""
         text = self.page.evaluate(READ_JS) or ""
+        cells = self.sheet_cells()
+        return f"{cells}\n\nPage text around the grid:\n{text}" if cells else text
+
+    def read_text(self, part: int = 1, size: int = 6000) -> str:
+        text = self._text_with_cells()
         if _hollow(text):
             return f"Page text ({self.url}): {HOLLOW}"
         parts = max(1, (len(text) + size - 1) // size)
@@ -1084,7 +1365,7 @@ class BrowserSession:
         return out
 
     def full_text(self, max_chars: int = 40000) -> str:
-        return (self.page.evaluate(READ_JS) or "")[:max_chars]
+        return self._text_with_cells()[:max_chars]
 
     def find_elements(self, query: str, limit: int = 12) -> list[str]:
         """Elements of the latest page list whose name has the words (also the ones not listed to the model)."""
@@ -1142,7 +1423,7 @@ class BrowserSession:
             return {}
 
     def find_text(self, query: str, limit: int = 3500) -> str:
-        text = self.page.evaluate(READ_JS) or ""
+        text = self._text_with_cells()
         found = find_passages(text, query, limit)
         els = self.find_elements(query)
         head = (f"Elements that match \"{query}\" (use these refs):\n" + "\n".join(els) + "\n") if els else ""
@@ -1152,6 +1433,9 @@ class BrowserSession:
         return head + f"Paragraphs that match \"{query}\" ({self.url}):\n{found}"
 
     def tables(self, words: str = "", index: int = 0) -> str:
+        cells = self.sheet_cells()
+        if cells:   # server 6 Dec: read_table on a sheet found only Google's notice table, never the cells
+            return cells
         found = self.page.evaluate(TABLES_JS) or []
         if not found:
             return (f"There is no data table on this page ({self.url}). Use read_page or find_in_page (comparison "
@@ -1517,9 +1801,57 @@ class BrowserSession:
         except Exception:
             return ""
 
+    def _code_editor(self, ref: str) -> str | None:
+        """The kind of code editor around this element (ace, codemirror, codemirror6, monaco), or None."""
+        try:
+            return self._locator(ref).evaluate(
+                "el => { const b = el.closest('.ace_editor, .CodeMirror, .cm-editor, .monaco-editor'); if (!b) return null;"
+                " return b.classList.contains('ace_editor') ? 'ace' : b.classList.contains('CodeMirror') ? 'codemirror'"
+                " : b.classList.contains('cm-editor') ? 'codemirror6' : 'monaco'; }", timeout=3000)
+        except Exception:
+            return None
+
+    def _set_code(self, ref: str, text: str, kind: str) -> str:
+        """Put code into an online code editor exactly as written. Typing it with Enter per line let the editor add
+        its own indentation (6 Dec feedback: Python on programiz.com failed with IndentationError again and again, and
+        each new try was added to the old code). The editor's own setValue replaces the whole content; if it cannot
+        be reached, the editor is cleared and the text inserted in one piece (no Enter key, so no auto-indent)."""
+        before_url, before_pages, before_lines = self.url, len(self.pages), self._body_lines()
+        loc = self._locator(ref)
+        text = text.replace("\r\n", "\n")
+        try:
+            loc.scroll_into_view_if_needed(timeout=5000)
+            got = loc.evaluate(SET_CODE_JS, text, timeout=5000)
+            how = "with the editor's own set-text function"
+            if got is None:
+                loc.click(timeout=8000)
+                kb = self.page.keyboard
+                kb.press("Control+A")
+                kb.press("Delete")
+                kb.insert_text(text)
+                got = loc.evaluate(READ_CODE_JS, timeout=5000)
+                how = "by clearing it and inserting the text in one piece"
+        except Exception as exc:
+            raise BrowserError(f"Could not put the code into the editor {ref}: {str(exc).splitlines()[0][:200]}. "
+                               "Close any pop-up over it first, then try again.") from exc
+        same = got is not None and [l.rstrip() for l in str(got).replace("\r\n", "\n").strip("\n").split("\n")] == \
+            [l.rstrip() for l in text.strip("\n").split("\n")]
+        lines = text.strip("\n").count("\n") + 1
+        after = self._after_action(before_url, before_pages, before_lines)
+        if same:
+            return (f"Put {lines} lines of code into the {kind} code editor {how}: it now holds exactly your code, "
+                    "with no extra indentation and no old code left. Next: click its Run button, then read the output "
+                    "(read_page or find_in_page). " + after)
+        return (f"Put {lines} lines into the {kind} code editor {how}, but reading it back gave different text: "
+                f"{str(got)[:300]!r}. Check the editor (read_page) before you run it. " + after)
+
     def type(self, ref: str, text: str, submit: bool = False) -> str:
         el = self.last.element(ref) if self.last else {}
         role = str(el.get("role") or "")
+        if role != "canvas" and not role.startswith("input"):
+            kind = self._code_editor(ref)
+            if kind:   # Enter in a code editor only adds a line: "submit" is ignored there
+                return self._set_code(ref, text, kind)
         if role == "canvas":  # a drawn app (spreadsheet, editor): only the keyboard reaches it
             return self.keys(text + ("\n" if submit else ""), ref)
         if role in ("input:range", "slider") or el.get("range"):
@@ -1611,6 +1943,10 @@ class BrowserSession:
         """Type like a person at the keyboard, into whatever has focus (after clicking `ref`, if given).
         Tab and line breaks are real key presses (\\t = Tab, \\n = Enter); {Ctrl+A}, {Backspace}, {ArrowDown}...
         press that key. This is how spreadsheets, canvas apps and rich editors get text."""
+        if ref and "\n" in text:
+            kind = self._code_editor(ref)
+            if kind:   # code typed key by key into an editor gets its auto-indent: put it in whole instead
+                return self._set_code(ref, text, kind)
         before_url, before_pages, before_lines = self.url, len(self.pages), self._body_lines()
         kb = self.page.keyboard
         el = (self.last.refs.get(ref) if (ref and self.last) else None) or {}

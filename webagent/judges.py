@@ -21,6 +21,8 @@ from typing import Literal
 from mlflow.entities import Feedback
 from mlflow.genai.scorers import scorer
 
+from webagent.charts import without_charts
+
 NAME = "full_review"
 MAX_TRANSCRIPT = 40_000      # characters: a 40-step task fits; the newest steps are kept when it does not
 MAX_RESULT = 1_200           # characters of each tool result (page reads and extracts are cut here)
@@ -131,7 +133,7 @@ def transcript(trace) -> tuple[str, str]:
              + (f"; reason: {_clip(outcome.get('error') or outcome.get('reason'), 300)}"
                 if outcome.get("error") or outcome.get("reason") else ""))
     request = trace_checks._request(trace)
-    answer = str(outcome.get("answer") or outcome.get("error") or "(no answer)")
+    answer = without_charts(outcome.get("answer")) or str(outcome.get("error") or "(no answer)")
     sources = [str(s) for s in outcome.get("sources") or [] if s]
     if sources:   # the dashboard shows these under the answer: a "with the source" request is met by them
         answer += "\n\nSources shown to the person with the answer: " + ", ".join(sources[:10])

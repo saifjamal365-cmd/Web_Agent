@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Online Python</title></head>
+<body>
+<!-- Two editors like online Python sites: they keep old code and indent after every Enter (6 Dec feedback) -->
+<h1>Online Python</h1>
+<div class="ace_editor" id="ace" style="width:500px;height:120px;border:1px solid #888">
+  <textarea aria-label="Code editor one" style="width:480px;height:100px"></textarea>
+  <pre id="ace-view">print("old code")</pre>
+</div>
+<div class="cm-editor" id="cm" style="width:500px;height:140px;border:1px solid #888">
+  <textarea aria-label="Code editor two" id="cm-text" style="width:480px;height:120px">print("old code")</textarea>
+</div>
+<button id="run">Run</button>
+<pre id="out"></pre>
+<script>
+  const ace = document.getElementById('ace');
+  ace.env = {editor: {value: 'print("old code")',
+    setValue(t) { this.value = t; document.getElementById('ace-view').textContent = t; },
+    getValue() { return this.value; }}};
+  // the second editor adds the line's indentation + 4 spaces after every Enter, like real code editors
+  document.getElementById('cm-text').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const ta = e.target, before = ta.value.slice(0, ta.selectionStart);
+    const indent = before.split('\n').pop().match(/^ */)[0] + '    ';
+    ta.setRangeText('\n' + indent, ta.selectionStart, ta.selectionEnd, 'end');
+  });
+</script>
+</body></html>

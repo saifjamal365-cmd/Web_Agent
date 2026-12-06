@@ -943,6 +943,65 @@ def test_an_empty_cut_off_extract_is_not_reported_as_nothing_found():
     assert seen["reasoning"] == "low" and seen["max_tokens"] >= 3000
 
 
+def test_a_long_page_is_read_in_parts_when_the_task_needs_the_whole_list():
+    # tester feedback, 6 Dec: "claims results are complete without fully verifying them". A long page was read only
+    # up to 40000 characters, and items further down were silently left out of "all" / "top" answers.
+    from types import SimpleNamespace
+    from webagent.llm import Reply
+    filler = "x" * 39000
+    page = f"City Alpha 100\n{filler}\nCity Beta 200\n{filler}\nCity Gamma 300\n{filler}\n{filler}\nCity Delta 400\n{filler}"
+    b = SimpleNamespace(full_text=lambda n: page[:n], url="https://wiki.test/cities", last=None)
+    calls = []
+
+    class Reader:
+        def chat(self, messages, **kw):
+            part = messages[-1]["content"]
+            calls.append(part)
+            got = [line for line in part.splitlines() if line.startswith("City ")]
+            return Reply(text="\n".join(got) or "Nothing found", tokens=100)
+
+    r = T._extract(b, Reader(), "every city and its population")
+    assert len(calls) == 3 and r.tokens == 300
+    assert all(c in r.text for c in ("City Alpha", "City Beta", "City Gamma"))
+    assert "Nothing found" not in r.text
+    # the last city is past 3 x 40000 characters: the result must say plainly that items may be missing
+    assert "City Delta" not in r.text and "MISSING" in r.text and "Do not call this list complete" in r.text
+
+    # one fact: one call on the first part only; a calm note that the rest was not read (no "MISSING" alarm)
+    calls.clear()
+    r = T._extract(b, Reader(), "the name of the first city")
+    assert len(calls) == 1 and "City Alpha" in r.text and "City Gamma" not in r.text
+    assert "only its first 40000 characters were read" in r.text and "MISSING" not in r.text
+    # one fact in a whole-list task is one call (local 6 Dec: "capital of Iraq" in "list every country..." read 3
+    # parts and said "Nothing found"); the task is only background for the page
+    calls.clear()
+    T._extract(b, Reader(), "capital of the first city", task="List every city. Make sure the list is complete.")
+    assert len(calls) == 1 and "Background only" in calls[0]
+    # rows in a whole-list task are read in parts; "the latest version" is one item at the top
+    calls.clear()
+    T._extract(b, Reader(), "cities: name, population", task="Which city is the biggest?")
+    assert len(calls) == 3
+    calls.clear()
+    T._extract(b, Reader(), "latest Go release: version, date", task="For each language find the latest version.")
+    assert len(calls) == 1
+
+    # an article's reference lists are not items: Saudi_Arabia on Wikipedia (local 6 Dec) is 197k characters, 108k
+    # of article text, then "See also" / "References". The article is read in full and no "MISSING" alarm is given.
+    calls.clear()
+    refs = "\n".join(f"^ Author {i}. Some book title, page {i}." for i in range(4000))
+    article = f"City Alpha 100\n{filler}\nCity Beta 200\n{filler}\nCity Gamma 300\nSee also\nList of x\nReferences\n{refs}"
+    assert len(article) > 3 * 40000
+    wiki = SimpleNamespace(full_text=lambda n: article[:n], url="https://wiki.test/a", last=None)
+    r = T._extract(wiki, Reader(), "list of the cities")
+    assert len(calls) == 2 and "City Gamma" in r.text and "MISSING" not in r.text and "Author" not in calls[-1]
+
+    # a short page: one call and no note
+    calls.clear()
+    short = SimpleNamespace(full_text=lambda n: "City Alpha 100\nCity Beta 200", url="https://wiki.test/s", last=None)
+    r = T._extract(short, Reader(), "every city")
+    assert len(calls) == 1 and "MISSING" not in r.text and "parts" not in r.text
+
+
 def test_one_fact_from_a_page_with_a_next_button_does_not_say_the_list_goes_on():
     # aljazeera.net, 25 Nov: the headline came with "This list goes on..." and the agent read the page 4 more times
     from types import SimpleNamespace
@@ -1935,3 +1994,423 @@ def test_a_shortened_real_link_is_not_called_made_up():
     assert _shortened_real_link(state, "https://www.noon.com/egypt‑en/…")
     assert not _shortened_real_link(state, "https://www.amazon.eg/dp/B0...")     # never seen: made up
     assert not _shortened_real_link(state, "https://www.amazon.eg/...")          # only the home page
+
+
+def test_the_answer_says_plainly_which_sites_do_not_accept_automation():
+    # 6 Dec feedback: "if a website cannot accept automation, tell the user"
+    from webagent.agent.graph import _blocked_note
+    steps = [{"n": 2, "tool": "go_to", "args": {"url": "https://www.noon.com/egypt-en/"}, "url": "about:blank",
+              "result": "Could not open https://www.noon.com/egypt-en/: the site blocked the browser (it dropped..."},
+             {"n": 3, "tool": "go_to", "args": {"url": "https://www.jumia.com.eg/"}, "url": "https://www.jumia.com.eg/",
+              "result": "Opened https://www.jumia.com.eg/ WARNING: this page is a bot check or a block page: the site "
+                        "blocked the browser."}]
+    note = _blocked_note({"task": "best mirror in egypt", "steps": steps, "answer": "1. Mirror, 2,255 EGP"})
+    assert "noon.com, jumia.com.eg do not accept automated browsers" in note
+    # a site the answer already reports as blocked is not repeated
+    note = _blocked_note({"task": "best mirror in egypt", "steps": steps,
+                          "answer": "1. Mirror, 2,255 EGP. Noon blocked the browser."})
+    assert "jumia.com.eg does not accept" in note and "noon" not in note
+    # local 6 Dec: the dots inside the address must not cut the sentence ("www" | "noon" | "com/egypt-en/) blocks")
+    note = _blocked_note({"task": "iphone on noon egypt", "steps": steps, "answer": "The Egyptian Noon site "
+                          "(https://www.noon.com/egypt-en/) blocks automated browsing, so I could not open it."})
+    assert "jumia.com.eg does not accept" in note and "noon" not in note
+    assert "لا يقبل المتصفحات الآلية" in _blocked_note({"task": "ابحث عن مرآة في مصر", "steps": steps, "answer": "مرآة"})
+    # a block the person got past with Take over is not reported
+    passed = steps[1:] + [{"n": 4, "tool": "ask_user", "result": "The person answered: done"}]
+    assert _blocked_note({"task": "x", "steps": passed, "answer": "ok"}) == ""
+    assert _blocked_note({"task": "x", "steps": [], "answer": "ok"}) == ""
+
+
+def test_back_right_after_opening_a_page_is_refused_until_it_is_read():
+    # 6 Dec feedback (long tasks): go_to nodejs.org, at once back; go_to go.dev, at once back; then the Go version was
+    # read on the Node.js page
+    from webagent.agent.graph import _repeat_reason
+    opened = {"n": 3, "tool": "go_to", "args": {"url": "https://nodejs.org"}, "ok": True,
+              "result": "Opened https://nodejs.org/en"}
+    assert "have not read it yet" in _repeat_reason({"steps": [opened]}, "back", {}, "https://nodejs.org/en")
+    read = {"n": 4, "tool": "extract", "ok": True, "result": "From https://nodejs.org/en: v26.14.0"}
+    assert _repeat_reason({"steps": [opened, read]}, "back", {}, "https://nodejs.org/en") is None
+    clicked = {"n": 3, "tool": "click", "ok": True, "result": "Now at https://ads.example/x (you clicked e2 \"Ad\")"}
+    assert _repeat_reason({"steps": [clicked]}, "back", {}, "https://ads.example/x") is None   # a wrong click: back is fine
+
+
+def test_going_back_and_forth_between_two_pages_gets_a_warning():
+    # local 6 Dec: Saudi_Arabia, Jordan, Saudi_Arabia, Jordan with nothing read in between
+    from webagent.agent.graph import _ping_pong_note
+    sa, jo = "https://en.wikipedia.org/wiki/Saudi_Arabia", "https://en.wikipedia.org/wiki/Jordan"
+    steps = [{"tool": "click", "ok": True, "result": f"Now at {sa}?wprov=srpw1_7 (you clicked e43)"},
+             {"tool": "click", "ok": True, "result": f"Now at {jo} (you clicked e47)"},
+             {"tool": "click", "ok": True, "result": f"Now at {sa} (you clicked e40)"}]
+    assert "back and forth" in _ping_pong_note({"steps": steps}, f"Now at {jo} (you clicked e47)")
+    assert _ping_pong_note({"steps": steps[:2]}, f"Now at {sa} (you clicked e40)") == ""
+    assert _ping_pong_note({"steps": steps}, "Now at https://en.wikipedia.org/wiki/Iraq (you clicked e9)") == ""
+
+
+def test_the_same_read_right_away_again_is_refused_and_its_result_stays_in_view():
+    # local 6 Dec: read_page part 1 twice, find_in_page "Capital" twice, in 4 of 5 long tasks
+    from webagent.agent.graph import _render, _repeat_reason
+    url = "https://en.wikipedia.org/wiki/Jordan"
+    read = {"n": 5, "tool": "find_in_page", "args": {"words": "Capital"}, "url": url, "ok": True,
+            "result": "Paragraphs that match \"Capital\": Capital and largest city | Amman"}
+    why = _repeat_reason({"steps": [read]}, "find_in_page", {"words": "Capital"}, url)
+    assert why and "You just did exactly this at step 5" in why
+    assert _repeat_reason({"steps": [read]}, "find_in_page", {"words": "Population"}, url) is None
+    assert _repeat_reason({"steps": [read]}, "find_in_page", {"words": "Capital"}, url + "_x") is None
+    moved = [read, {"n": 6, "tool": "scroll", "args": {}, "url": url, "ok": True, "result": "Scrolled"}]
+    assert _repeat_reason({"steps": moved}, "find_in_page", {"words": "Capital"}, url) is None
+    # after the refusal (and a reflect), the full result of the read is still shown
+    steps = [read, {"n": 6, "tool": "find_in_page", "args": {"words": "Capital"}, "url": url, "ok": False,
+                    "result": "Refused: " + why}, {"n": 7, "tool": "reflect", "args": {}, "result": "New plan"}]
+    view = _render({"task": "capitals", "steps": steps, "step_count": 7}, "(page)")
+    assert "LAST find_in_page RESULT (full)" in view and "Amman" in view
+
+
+def test_back_is_refused_at_most_twice_after_an_unread_go_to():
+    from webagent.agent.graph import _repeat_reason
+    opened = {"n": 20, "tool": "go_to", "args": {"url": "https://go.dev/dl/"}, "ok": True,
+              "result": "Opened https://go.dev/dl/"}
+    first = _repeat_reason({"steps": [opened]}, "back", {}, "https://go.dev/dl/")
+    assert first and "have not read it yet" in first
+    steps = [opened, {"n": 21, "tool": "back", "ok": False, "result": "Refused: " + first}]
+    assert "have not read it yet" in (_repeat_reason({"steps": steps}, "back", {}, "https://go.dev/dl/") or "")
+    steps.append({"n": 22, "tool": "back", "ok": False, "result": "Refused: " + first})
+    assert _repeat_reason({"steps": steps}, "back", {}, "https://go.dev/dl/") is None
+
+
+def test_a_refused_back_and_forth_move_stays_refused_when_tried_again():
+    # local 6 Dec: the click Jordan -> Saudi_Arabia was refused at step 8 and the same click went through at step 9,
+    # because the refusal itself broke the A, B, A, B pattern
+    from webagent.agent.graph import _repeat_reason
+    sa, jo = "https://en.wikipedia.org/wiki/Saudi_Arabia", "https://en.wikipedia.org/wiki/Jordan"
+    steps = [{"n": n, "tool": "click", "args": {"ref": "e47" if at == sa else "e40"}, "url": at, "ok": True,
+              "result": f"Now at {jo if at == sa else sa} (you clicked)"} for n, at in
+             enumerate([sa, jo, sa, jo], start=4)]
+    first = _repeat_reason({"steps": steps}, "click", {"ref": "e47"}, sa)
+    assert first and "back and forth" in first
+    steps.append({"n": 8, "tool": "click", "args": {"ref": "e47"}, "url": sa, "ok": False, "result": "Refused: " + first})
+    again = _repeat_reason({"steps": steps}, "click", {"ref": "e47"}, sa)
+    assert again and "back and forth" in again
+    # reading the page breaks the pattern: moving on is allowed again
+    steps.append({"n": 9, "tool": "extract", "args": {"question": "neighbours"}, "url": sa, "ok": True,
+                  "result": f"From {sa}: Jordan, Iraq, Kuwait"})
+    assert _repeat_reason({"steps": steps}, "click", {"ref": "e47"}, sa) is None
+
+
+def test_a_google_sheet_is_read_from_its_csv_export_with_totals_worked_out_by_code():
+    # server 6 Dec: "take this sheet and do some analysis" answered "the sheet has no data" (it had 30 orders):
+    # the grid is a drawing, so the page text had none of the cells
+    from webagent.browser.session import SHEET_CELLS, sheet_block, sheet_export_url
+    edit = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?gid=0#gid=0"
+    assert sheet_export_url(edit) == ("https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+                                      "/export?format=csv&gid=0")
+    assert sheet_export_url(edit.replace("gid=0#gid=0", "gid=77#gid=77")).endswith("&gid=77")
+    assert sheet_export_url("https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit") is None
+    assert sheet_export_url("https://example.com/sheet.csv") is None
+    csv_text = ("Item,Group,Qty,Unit Price ($),Total ($),,\n"
+                "A1,Red,2,10,20,,\nA2,Blue,1,5.5,5.5,,\nA3,Red,3,10,30,,\nA4,Green,4,2,8,,\n,,,,,,\n")
+    block = sheet_block(csv_text, "0")
+    assert block.startswith(SHEET_CELLS) and "4 data rows x 5 columns" in block
+    assert "A3,Red,3,10,30" in block and ",,\n" not in block          # empty columns and rows dropped
+    assert "Total ($): total 63.50" in block and "Qty: total 10" in block
+    assert "Unit Price ($): average" in block and "Unit Price ($): total" not in block   # a price is not summed
+    # groups biggest total first; an ID column (every row different) is not a group
+    assert "By Group: Red: 2 rows, Qty 5, Total ($) 50; Green: 1 rows, Qty 4, Total ($) 8; Blue: 1 rows" in block
+    assert "By Item" not in block
+    assert "this tab has no values" in sheet_block(",,\n,,\n")
+
+
+def test_a_sheets_summary_counts_every_repeating_column_even_with_many_values():
+    # local 6 Dec, Google's sample sheet (30 students): Home State has 13 values, the SUMMARY left it out (cap 12), so
+    # the agent counted it with extract and said NY 5 - the sheet has 4. Every column that repeats is counted in code.
+    from webagent.browser.session import sheet_block
+    states = ["CA"] * 4 + ["NY"] * 4 + [s for s in ("SD", "NC", "WI", "MD", "NE", "MA", "FL", "SC", "AK", "NH", "RI")
+                                        for _ in range(2)]
+    rows = [f"Student {i},{'Female' if i % 2 else 'Male'},{i % 4 + 1},{states[i]},{('Art', 'Math', 'English')[i % 3]},"
+            f"{('Drama', 'Debate', 'Lacrosse', 'Baseball', 'Basketball', 'Track')[i % 6]}" for i in range(30)]
+    block = sheet_block("Student Name,Gender,Class Level,Home State,Major,Activity\n" + "\n".join(rows))
+    home = next(line for line in block.splitlines() if line.startswith("By Home State: "))
+    assert "CA: 4 rows" in home and "NY: 4 rows" in home and home.count(": 2 rows") == 11
+    for col in ("Gender", "Major", "Activity"):
+        assert f"By {col}: " in block
+    assert "By Student Name" not in block               # a name column (every row different) is not a group
+
+
+def test_a_sheet_dashboard_gets_charts_made_in_code_from_the_sheets_own_numbers():
+    # local 6 Dec: "take this sheet and do some analysis, and build simple dashboard" gave tables only, and the person
+    # asked "draw a charts i mean". Charts come from code (never the model), the person's sheet is not changed.
+    from types import SimpleNamespace
+    from webagent.agent import graph
+    from webagent.browser.session import sheet_block, sheet_charts
+    from webagent.charts import without_charts
+    csv_text = ("Order ID,Date,Product,Category,Region,Quantity,Unit Price ($),Total Sales ($)\n"
+                "O1,2026-01-02,Laptop,Electronics,North,2,850,1700\nO2,2026-01-02,Mouse,Accessories,South,5,20,100\n"
+                "O3,2026-01-03,Desk,Furniture,North,1,250,250\nO4,2026-01-04,Laptop,Electronics,East,1,850,850\n"
+                "O5,2026-01-04,Chair,Furniture,South,3,120,360\nO6,2026-01-05,Mouse,Accessories,East,2,20,40\n"
+                "O7,2026-01-05,Desk,Furniture,South,2,250,500\nO8,2026-01-06,Laptop,Electronics,North,1,850,850\n")
+    charts = sheet_charts(csv_text)
+    assert [(c["type"], c["title"]) for c in charts] == [
+        ("bar", "Total Sales ($) by Product"), ("pie", "Total Sales ($) by Category"),
+        ("pie", "Total Sales ($) by Region"), ("line", "Total Sales ($) by day (Date)")]
+    assert charts[0]["labels"] == ["Laptop", "Desk", "Chair", "Mouse"] and charts[0]["values"] == [3400, 750, 360, 140]
+    assert charts[1]["labels"] == ["Electronics", "Furniture", "Accessories"] and charts[1]["values"] == [3400, 1110, 140]
+    assert charts[2]["labels"] == ["North", "South", "East"] and charts[2]["values"] == [2800, 960, 890]
+    assert charts[3]["labels"] == ["2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05", "2026-01-06"]
+    assert charts[3]["values"] == [1800, 250, 1210, 540, 850]
+    assert "By Date" not in sheet_block(csv_text)          # dates repeat, but a date is a time line, not a group
+    students = "Name,Gender,State\n" + "\n".join(f"S{i},{'FM'[i % 2]},{'ABCDEFGHIJKLMN'[i % 14]}" for i in range(30))
+    state_chart = sheet_charts(students)[1]
+    assert state_chart["title"] == "Rows by State" and state_chart["labels"][-1] == "Other (3)"
+    assert len(state_chart["labels"]) == 12 and sum(state_chart["values"]) == 30
+    assert sheet_charts("") == [] and sheet_charts("a,b\n1,2\n") == []
+
+    sheet = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?gid=0#gid=0"
+    browser = SimpleNamespace(url=sheet, sheet_charts=lambda address: sheet_charts(csv_text))
+    ctx = SimpleNamespace(browser=browser)
+
+    def state(task, status="done"):
+        return {"task": task, "status": status, "answer": "| Region | Sales |\n|---|---|\n| North | 1,950 |",
+                "steps": [{"tool": "go_to", "url": sheet}]}
+
+    added = graph._sheet_charts(ctx, state(f"{sheet} take this sheet and do some analysis, and build simple dashboard"))
+    assert added.count("```chart\n") == 4 and '"title": "Total Sales ($) by Product"' in added
+    assert graph._sheet_charts(ctx, state(f"{sheet} ارسم لي مخطط المبيعات")).count("```chart") == 4
+    assert graph._sheet_charts(ctx, state(f"{sheet} what is the total of Total Sales?")) == ""   # no chart asked
+    assert graph._sheet_charts(ctx, state(f"{sheet} build a dashboard", status="failed")) == ""
+    browser.url = "https://example.com/"
+    assert graph._sheet_charts(ctx, {**state("build a dashboard of this page"), "steps": []}) == ""   # no sheet
+    # voice, chat history, judges and exports read the words only
+    answer = "Sales by region:\n| North | 1,950 |" + added
+    assert without_charts(answer) == "Sales by region:\n| North | 1,950 |"
+
+
+def test_counts_by_sheet_columns_are_worked_out_in_code_not_by_the_model():
+    # local 6 Dec: extract "count of rows by Major and Class Level" through the model got 4 of 16 cells wrong
+    # (Physics/Freshman 4, the sheet has 3) and the checker passed it
+    from webagent.agent import tools as T
+    from webagent.browser.session import SHEET_CELLS, sheet_counts
+    csv_text = ("Order,Region,Status,Qty,Unit Price ($)\nO1,North,Paid,2,10\nO2,South,Paid,1,5\nO3,North,Open,3,10\n"
+                "O4,North,Paid,4,2\nO5,South,Open,5,4\n")
+    by_two = sheet_counts(csv_text, "count of orders by Region and Status: Region, Status, count")
+    assert by_two.startswith("COUNTED BY CODE from all 5 data rows")
+    assert "Region | Status | rows\nNorth | Open | 1\nNorth | Paid | 2\nSouth | Open | 1\nSouth | Paid | 1" in by_two
+    totals = sheet_counts(csv_text, "total Qty per Region and the average Unit Price")
+    assert "Region | rows | Qty total | Unit Price ($) average\nNorth | 3 | 9 | 7.33\nSouth | 2 | 6 | 4.50" in totals
+    assert "Region | rows\nNorth | 3\nSouth | 2" in sheet_counts(csv_text, "عدد الطلبات حسب Region")
+    assert sheet_counts(csv_text, "the price of order O3") is None           # one fact, no count: the model reads it
+    assert sheet_counts(csv_text, "count by Order") is None                  # an ID column is no group
+    assert sheet_counts("a,b\n1,2\n", "count by a") is None
+
+    class Browser:   # extract on a sheet page: the count comes from code, the model is never asked
+        url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0"
+        last = None
+
+        def full_text(self, limit):
+            return f"{SHEET_CELLS}the open tab): 5 data rows x 5 columns ...):\n{csv_text}"
+
+        def sheet_count(self, question):
+            return sheet_counts(csv_text, question)
+
+    class NoLLM:
+        def chat(self, *a, **k):
+            raise AssertionError("the model was asked to count")
+
+    out = T._extract(Browser(), NoLLM(), "every Region and Status: count")
+    assert "COUNTED BY CODE" in out.text and "North | Paid | 2" in out.text
+
+
+def test_the_add_sheet_button_is_refused_unless_the_task_asks_for_a_new_tab():
+    # local 6 Dec, the person's own shared sheet: "do some analysis, and build simple dashboard" - two runs clicked
+    # Google Sheets' "Add sheet" button ~36 times (taken for a tab) and left 36 empty tabs in it
+    from webagent.agent.graph import _adds_sheet_tab
+    from webagent.browser.session import Snapshot
+    url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?gid=0"
+    snap = Snapshot(url=url, title="", text="", refs={
+        "e66": {"role": "button", "name": "إضافة ورقة"}, "e67": {"role": "button", "name": "Add Sheet"},
+        "e70": {"role": "button", "name": "Sheet1"}})
+    add, add_en, tab = (T.validate("click", {"ref": r, "why": "x"}) for r in ("e66", "e67", "e70"))
+    dash = {"task": url + " take this sheet and do some analysis, and build simple dashboard", "steps": []}
+    for a in (add, add_en):
+        assert "does not ask to change the sheet" in _adds_sheet_tab(dash, "click", a, snap)
+    assert _adds_sheet_tab(dash, "click", tab, snap) == ""                  # opening a tab by its name is fine
+    # asked for a new tab: the first click goes on, a second one is refused
+    asked = {"task": "Open my sheet and add a tab with the totals by region", "steps": []}
+    assert _adds_sheet_tab(asked, "click", add, snap) == ""
+    asked["steps"] = [{**_step("click", {"ref": "e66"}, f'Now at {url[:-1]}535 (you clicked e66 "إضافة ورقة")',
+                               url=url), "n": 4}]
+    assert "already added a new tab" in _adds_sheet_tab(asked, "click", add_en, snap)
+    assert _adds_sheet_tab(asked, "click", tab, snap) == ""
+
+
+def test_the_checker_sees_a_sheets_whole_summary_and_never_asks_to_change_an_unasked_sheet():
+    # local 6 Dec, Google's sample sheet: a right 30-student dashboard was sent back twice - "not supported by the
+    # sheet data, which only shows a few rows" (30 rows filled the 1800 characters) and "no new dashboard sheet and
+    # charts were created in the Google Sheet" (the task never asked to change the sheet)
+    from webagent.agent.graph import _check_text, _wants_unasked_sheet_change
+    from webagent.browser.session import sheet_block
+    rows = "".join(f"Student {i} of the long sample class list for this test,{'Female' if i % 2 else 'Male'},Art\n"
+                   for i in range(30))
+    block = sheet_block("Name,Gender,Major\n" + rows, "0")
+    assert block.index("SUMMARY") > 1800                                    # the cells alone fill the cut
+    read = {"n": 3, "tool": "read_table", "result": block, "ok": True}
+    seen = _check_text(read, 1800)
+    assert "By Gender: Female: 15 rows; Male: 15 rows" in seen and "Data rows: 30" in seen
+    assert "more rows here" in seen and "Other tabs" not in seen and len(seen) < 1800 + 600
+    assert _check_text({"result": "x" * 5000}, 1800) == "x" * 1800            # other results: cut as before
+    url = "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?gid=0"
+    state = {"task": url + " take this sheet and do some analysis, and build simple dashboard",
+             "answer": "| Metric | Count |\n|---|---|\n| Female | 15 |", "steps": [read]}
+    for problem in ("The answer provides analysis but does not show evidence that a new dashboard sheet and charts "
+                    "were actually created in the Google Sheet as required.",
+                    "The answer does not include a simple dashboard layout or visualizations as required"):
+        assert _wants_unasked_sheet_change(state, problem)
+    # a real problem is kept, and so is the request when the person did ask to change the sheet
+    assert not _wants_unasked_sheet_change(state, "The female count is wrong: the SUMMARY says 15, not 16.")
+    for task in ("add a dashboard tab to this sheet", "put a chart into my sheet", "create a new sheet with totals"):
+        assert not _wants_unasked_sheet_change({**state, "task": url + " " + task}, "No new dashboard tab was created.")
+    # no sheet SUMMARY read, or no table in the answer: the checker decides as before
+    assert not _wants_unasked_sheet_change({**state, "steps": []}, "No charts were created.")
+    assert not _wants_unasked_sheet_change({**state, "answer": "Done."}, "No charts were created.")
+
+
+def test_a_sheets_download_address_gives_its_cells_and_summary_instead_of_a_download():
+    # local 6 Dec: a learned lesson sent the agent to .../export?format=csv ("Download is starting"); it then read the
+    # downloaded file, counted the rows itself and answered with 25 of 30 students
+    from types import SimpleNamespace
+    sheet = "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+    opened, asked = [], []
+    browser = SimpleNamespace(
+        url="about:blank", live_source=None,
+        goto=lambda u: opened.append(u) or f"Opened {u}",
+        sheet_cells=lambda address=None: asked.append(address) or "SHEET CELLS (the open tab: 30 data rows ...)\n"
+                                                                   "SUMMARY (worked out by code ...)",
+        fetch_file=lambda u: (_ for _ in ()).throw(AssertionError("must not download")))
+    out = T.run("go_to", T.validate("go_to", {"url": sheet + "/export?format=csv&gid=5"}), browser, None, None)
+    assert opened == [sheet + "/edit#gid=5"] and "only downloads the sheet" in out.text and "SUMMARY" in out.text
+    out = T.run("read_file", T.validate("read_file", {"url": sheet + "/export?format=csv"}), browser, None, None)
+    assert out.text.startswith("SHEET CELLS") and asked[-1] == sheet + "/export?format=csv"
+    # any other address opens as before
+    T.run("go_to", T.validate("go_to", {"url": sheet + "/edit?gid=0"}), browser, None, None)
+    assert opened[-1] == sheet + "/edit?gid=0"
+
+
+def test_the_checker_waves_through_only_a_wish_to_build_in_the_sheet_never_wrong_numbers():
+    from webagent.agent.graph import _wants_unasked_sheet_change
+    url = "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?gid=0"
+    state = {"task": url + " take this sheet and do some analysis, and build simple dashboard",
+             "answer": "| Metric | Result |\n|---|---|\n| Total students | 30 |",
+             "steps": [{"n": 3, "tool": "read_table", "ok": True, "result": "SHEET CELLS (...)\n\nSUMMARY (worked out by "
+                                                                            "code from every row ...)"}]}
+    assert _wants_unasked_sheet_change(state, "No evidence that a dashboard was actually built in the sheet; only "
+                                              "analysis was provided")
+    assert not _wants_unasked_sheet_change(state, "The answer's summary uses incorrect counts (based on 25 rows), "
+                                                  "and no dashboard tab was built in the sheet.")
+    assert not _wants_unasked_sheet_change(state, "The dashboard metrics are not supported by the sheet data evidence")
+
+
+def test_an_answer_that_says_a_readable_sheet_has_no_data_is_sent_back_in_code():
+    # server and local 6 Dec: "the sheet contains no data rows" / "I was unable to retrieve any data: the grid is a
+    # canvas" for a sheet with 30 rows, and the model checker passed both
+    from types import SimpleNamespace
+    from webagent.agent.graph import _sheet_not_read
+    from webagent.browser.session import sheet_block
+    url = "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?gid=0#gid=0"
+    full = sheet_block("Name,Gender\nAnna,Female\nBen,Male\n", "0")
+    ctx = SimpleNamespace(browser=SimpleNamespace(url=url, sheet_cells=lambda address=None: full))
+    for answer in ("I was unable to retrieve any data from the Google Sheet because the grid is a canvas.",
+                   "The sheet contains no data rows; it is only a blank grid.", "لم أتمكن من قراءة بيانات الجدول."):
+        problem = _sheet_not_read(ctx, {"answer": answer, "steps": []})
+        assert problem.get("fix") == "work" and "2 data rows" in problem["problem"]
+    # a real answer, a sheet with only a header, or no sheet at all: nothing to say here
+    assert _sheet_not_read(ctx, {"answer": "| Gender | Count |\n| Female | 1 |", "steps": []}) == {}
+    header_only = SimpleNamespace(browser=SimpleNamespace(url=url, sheet_cells=lambda address=None:
+                                                          sheet_block("Name,Gender\n", "0")))
+    assert _sheet_not_read(header_only, {"answer": "The sheet has no data rows.", "steps": []}) == {}
+    other = SimpleNamespace(browser=SimpleNamespace(url="https://shop.test/", sheet_cells=lambda address=None: full))
+    assert _sheet_not_read(other, {"answer": "No data was found.", "steps": []}) == {}
+    # the sheet was opened earlier in the task: still checked
+    earlier = SimpleNamespace(browser=SimpleNamespace(url="https://en.wikipedia.org/", sheet_cells=lambda a=None: full))
+    assert _sheet_not_read(earlier, {"answer": "The sheet is empty.", "steps": [{"url": url}]})
+
+
+def test_the_checker_gets_the_sheets_cells_when_the_agent_answered_from_the_sheets_page(monkeypatch):
+    # local 6 Dec: the agent answered from the cells shown with the sheet's page (no reading step), and the checker
+    # called a right 30-student dashboard "not supported by any evidence" twice
+    from types import SimpleNamespace
+    from webagent.agent import graph as G
+    from webagent.browser.session import sheet_block
+    url = "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?gid=0#gid=0"
+    seen = []
+    monkeypatch.setattr(G, "_chat_json", lambda ctx, system, user, **k: seen.append(user) or {"ok": True})
+    cells = sheet_block("Name,Gender\nAnna,Female\nBen,Male\nCara,Female\n", "0")
+    ctx = SimpleNamespace(on_step=lambda s: None, browser=SimpleNamespace(
+        url=url, snapshot=lambda: SimpleNamespace(text="File Edit View"), sheet_cells=lambda address=None: cells))
+    monkeypatch.setitem(G.CONTEXTS, "t-sheet-check", ctx)
+    out = G.check({"task": url + " analyse this sheet", "answer": "| Gender | Count |\n| Female | 2 |\n| Male | 1 |",
+                   "steps": [{"n": 2, "tool": "go_to", "url": url, "result": "Opened " + url, "ok": True}],
+                   "notes": []}, {"configurable": {"thread_id": "t-sheet-check"}})
+    assert out["status"] == "done"
+    assert "THE GOOGLE SHEET'S CELLS" in seen[0] and "By Gender: Female: 2 rows; Male: 1 rows" in seen[0]
+
+
+@pytest.mark.parametrize("lesson,bad", [
+    ('Add "/export?format=csv" (and optional "&gid=sheetId") to a Google Sheet URL to download its data as CSV.', True),
+    ("The “+” button to add a new sheet is at the far left of the sheet‑tabs bar at the bottom of the window.", True),
+    ("The spreadsheet grid is rendered as a canvas image, so cell values aren’t in the DOM and can’t be scraped.", True),
+    ("Export data via File → Download → Comma‑separated values (CSV) for reliable analysis.", True),
+    ("After selecting a range, use Insert → Chart to create visual dashboards.", True),
+    ('Create a new sheet with the "Add sheet" button (Arabic label starts with "إضافة").', True),
+    ("To see data you must select cells within the sheet UI; the data isn’t exposed as plain page text.", True),
+    ("The built‑in “Summary” tab automatically counts categorical values, providing a quick overview.", True),
+    ("Open the Summary sheet to see the totals.", True),
+    ("If you lack edit rights, the sheet is view‑only and any attempt to modify will be blocked.", False),
+    ('Sheet tabs are at the bottom; click the button with the sheet name (e.g., "Sheet1") to switch sheets.', False),
+    ("Return to the top‑left cell quickly by pressing Ctrl+Home or typing the cell address (e.g., A1).", False),
+    ("Paste tab‑separated rows into the grid (focus A1 with Ctrl+Home) to fill multiple cells at once.", False),
+    ("All required questions must be answered before the Submit button is enabled.", False),
+])
+def test_google_sheets_lessons_that_send_the_agent_away_from_the_cells_are_never_kept_or_used(lesson, bad):
+    # local 6 Dec: each of these (learned by earlier runs) sent the next run into downloads, wrong counts, or adding
+    # tabs to the person's sheet
+    from webagent.agent.memory import _misleads
+    assert _misleads("docs.google.com", lesson) is bad
+    assert _misleads("example.com", lesson) is False
+
+
+def test_a_google_sheet_is_read_only_unless_the_person_asks_to_change_it():
+    # local 6 Dec: "do some analysis, and build simple dashboard" - runs added 36 tabs to the person's shared sheet,
+    # then hunted for "+" and Insert > Sheet / Chart for 30 steps
+    from webagent.agent.graph import _changes_unasked_sheet
+    from webagent.browser.session import Snapshot
+    url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?gid=0"
+    snap = Snapshot(url=url, title="", text="", refs={
+        "e5": {"role": "menuitem", "name": "إدراج"}, "e6": {"role": "button", "name": "Bold (Ctrl+B)"},
+        "e7": {"role": "button", "name": "إضافة ورقة"}, "e8": {"role": "button", "name": "Sheet2"},
+        "e9": {"role": "canvas", "name": ""}, "e10": {"role": "menuitem", "name": "Chart"}})
+    read_only = {"task": url + " take this sheet and do some analysis, and build simple dashboard", "steps": []}
+
+    def why(state, name, args):
+        return _changes_unasked_sheet(state, name, T.validate(name, {**args, "why": "x"}), snap, url)
+    for ref in ("e5", "e6", "e7", "e10"):
+        assert "do not change the person's sheet" in why(read_only, "click", {"ref": ref})
+    assert why(read_only, "keys", {"text": "Total\t=SUM(B2:B31)"}) and why(read_only, "press", {"key": "Enter"})
+    assert why(read_only, "click", {"ref": "e8"}) == "" and why(read_only, "click", {"ref": "e9"}) == ""
+    assert why(read_only, "press", {"key": "PageDown"}) == ""
+    for task in ("create a dashboard from this sheet", "add up the totals by region", "how do sales change by month"):
+        assert why({"task": url + " " + task, "steps": []}, "click", {"ref": "e5"})          # still only reading
+    # asked to change it: clicks and typing are the task's own
+    for task in ("fill the empty cells with 0", "add a column with the totals", "put a chart into this sheet",
+                 "add a tab with totals by region", "اكتب المجموع في آخر صف"):
+        assert why({"task": url + " " + task, "steps": []}, "keys", {"text": "0"}) == ""
+    # other sites: not this rule
+    assert _changes_unasked_sheet(read_only, "keys", T.validate("keys", {"text": "x", "why": "x"}), snap,
+                                  "https://shop.test/") == ""
+
+
+def test_login_is_refused_before_the_site_was_opened():
+    # local 6 Dec: given a public Google Sheet, the agent asked for a Google login first; after "skip" it gave up with
+    # "the sheet needs a login"
+    from webagent.agent.graph import _site_opened
+    assert not _site_opened({"steps": []}, "docs.google.com", "about:blank")
+    assert _site_opened({"steps": []}, "docs.google.com", "https://docs.google.com/spreadsheets/d/x/edit")
+    assert _site_opened({"steps": [{"url": "https://www.amazon.eg/s?k=x"}]}, "amazon.eg", "https://en.wikipedia.org/")
+    assert _site_opened({"steps": [{"url": "https://accounts.google.com/x"}]}, "google.com", "")

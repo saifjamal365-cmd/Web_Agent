@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from webagent import auth, control, files, scheduler, tracing, voice, voice_call
 from webagent.agent import safety
+from webagent.charts import without_charts
 from webagent.config import ROOT, settings
 from webagent.store import db
 from webagent.worker import dispatch
@@ -363,7 +364,7 @@ def export_chat(chat_id: str) -> Response:
     out = [f"# {chat['name']}", ""]
     for t in rows:
         out += [f"## You ({t['created_at'][:16].replace('T', ' ')} UTC)", "", t["request"], "",
-                f"**Agent** ({LABEL_EN.get(t['status'], t['status'])})", "", t["answer"] or t["error"] or "(no answer yet)", ""]
+                f"**Agent** ({LABEL_EN.get(t['status'], t['status'])})", "", without_charts(t["answer"]) or t["error"] or "(no answer yet)", ""]
         out += [f"- {s}" for s in t["sources"] or []] + ([""] if t["sources"] else [])
     from urllib.parse import quote
 

@@ -18,6 +18,7 @@ import threading
 import wave
 from dataclasses import dataclass, field
 
+from webagent.charts import without_charts
 from webagent.config import settings
 from webagent.llm import GroqLLM, LLMError, parse_json
 
@@ -282,7 +283,7 @@ def task_view(task: dict | None) -> str:
     if p:
         lines.append(f"WAITING FOR THE PERSON ({p.get('kind')}): {(p.get('message') or '')[:400]}")
     if task.get("status") in ("done", "failed", "cancelled") and task.get("answer"):
-        lines.append(f"Answer: {task['answer'][:700]}")
+        lines.append(f"Answer: {without_charts(task['answer'])[:700]}")
     return "\n".join(lines)
 
 
@@ -295,7 +296,7 @@ def _language_ok(data: dict, arabic: bool) -> bool:
 
 def chat_view(chat: list[dict] | None) -> str:
     """The last few jobs in this conversation (so "open the messages" knows it was Instagram)."""
-    rows = [f"- {c.get('request')} ({c.get('status')})" + (f": {str(c.get('answer'))[:160]}" if c.get("answer") else "")
+    rows = [f"- {c.get('request')} ({c.get('status')})" + (f": {without_charts(c.get('answer'))[:160]}" if c.get("answer") else "")
             for c in (chat or [])[:3]]
     return "\n".join(rows) or "(nothing before)"
 

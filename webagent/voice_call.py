@@ -35,6 +35,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 from webagent import auth
+from webagent.charts import without_charts
 from webagent.config import DATA, settings
 from webagent.store import db
 
@@ -294,7 +295,7 @@ def _tools():
                 if pending["kind"] == "approval" and _money(pending):
                     out["approve_on_screen_only"] = True      # payments: the person taps Approve themselves
             if t["status"] in db.FINAL:
-                out["answer"] = _one_line(t.get("answer") or t.get("error") or "", 900)
+                out["answer"] = _one_line(without_charts(t.get("answer")) or t.get("error") or "", 900)
             return out
 
     @tool(description="Start a new job for the web agent, which works in a real browser (search, open a site, "

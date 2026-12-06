@@ -17,6 +17,7 @@
     --sky-soft: #E6F3FF; --sky-ink: #1D5F93;
     --sun: #F7F6DA; --sun-ink: #6E5A00; --sun-line: #E4DD8C;
     --bad: #B3261E; --bad-soft: #FBE9E7;
+    --c1: #269B55; --c2: #1D5F93; --c3: #D29B0C; --c4: #B4532A; --c5: #7A4FA0; --c6: #8A877E;   /* chart colours */
     --radius: 24px; --radius-s: 14px;
     --font: Inter, "IBM Plex Sans Arabic", "Segoe UI", Arial, sans-serif;
     --font-ar: "IBM Plex Sans Arabic", Inter, "Segoe UI", Tahoma, sans-serif;
@@ -113,6 +114,27 @@
   .ans th { background: var(--cream2); font-weight: 600; white-space: nowrap; }
   .ans tr:nth-child(even) td { background: rgba(255,255,255,.55); }
   .ans .h { font-weight: 700; display: inline-block; margin-top: 4px; }
+  /* Charts under an answer (bars, a pie for 2-3 parts, a line over time), side by side when there is room */
+  .ans .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 12px; margin: 10px 0 4px; white-space: normal; }
+  .ans .chart { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+  .ans .chart .ct { font-weight: 600; font-size: 13.5px; text-wrap: balance; }
+  .ans .br { display: grid; grid-template-columns: minmax(56px, 34%) 1fr auto; gap: 8px; align-items: center; font-size: 12.5px; }
+  .ans .bl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
+  .ans .bt { height: 10px; background: var(--cream2); border-radius: 999px; overflow: hidden; }
+  .ans .bf { display: block; height: 100%; min-width: 2px; background: var(--c1); border-radius: 999px; }
+  .ans .bv { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .ans .piewrap { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .ans .pie { width: 116px; aspect-ratio: 1; border-radius: 50%; flex: none; }
+  .ans .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; min-width: 0; }
+  .ans .legend li { display: flex; align-items: center; gap: 6px; }
+  .ans .legend i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .ans .legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .ans .legend .lp { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ans svg.line { width: 100%; height: auto; overflow: visible; }
+  .ans svg.line polyline { fill: none; stroke: var(--c1); stroke-width: 2.2; stroke-linejoin: round; }
+  .ans svg.line circle { fill: var(--c1); }
+  .ans svg.line .axis { stroke: var(--line2); }
+  .ans svg.line text { fill: var(--muted); font-size: 11px; }
   /* Chats: the list of conversations (left), and actions under each message */
   main.withlist { grid-template-columns: 270px minmax(320px, 1fr) minmax(400px, 1.2fr); }
   .chats { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
@@ -393,10 +415,54 @@ const linkify = s => esc(s).replace(/(https?:\/\/[^\s<)\]]+)/g, '<a href="$1" ta
 const inline = s => linkify(s).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
 const cells = line => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
 const isRule = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+// Charts: a ```chart block holds {"type": "bar"|"pie"|"line", "title", "labels", "values"}, made in code from a
+// sheet's own numbers (local 6 Dec: "build simple dashboard" gave tables only - "draw a charts i mean").
+const PALETTE = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"];
+const fmtNum = v => (Math.round(v * 100) / 100).toLocaleString("en-US");
+const noCharts = s => String(s || "").replace(/\n*```chart[ \t]*\n[\s\S]*?\n```[ \t]*/g, "").trim();
+function drawChart(c) {
+  const labels = (Array.isArray(c && c.labels) ? c.labels : []).slice(0, 60).map(String);
+  const values = (Array.isArray(c && c.values) ? c.values : []).slice(0, labels.length).map(v => Number.isFinite(+v) ? +v : 0);
+  if (!labels.length || values.length !== labels.length) return "";
+  const title = `<div class="ct">${esc(String(c.title || ""))}</div>`;
+  if (c.type === "pie") {
+    const total = values.reduce((a, v) => a + Math.max(0, v), 0) || 1;
+    let at = 0;
+    const stops = values.map((v, i) => { const from = at; at += Math.max(0, v) / total * 100; return `${PALETTE[i % PALETTE.length]} ${from.toFixed(2)}% ${at.toFixed(2)}%`; }).join(", ");
+    const legend = labels.map((l, i) => `<li><i style="background:${PALETTE[i % PALETTE.length]}"></i><span class="ll">${esc(l)}</span><b>${fmtNum(values[i])}</b><span class="lp">${Math.round(Math.max(0, values[i]) / total * 100)}%</span></li>`).join("");
+    return `<div class="chart">${title}<div class="piewrap"><div class="pie" role="img" aria-label="${esc(String(c.title || "pie chart"))}" style="background:conic-gradient(${stops})"></div><ul class="legend">${legend}</ul></div></div>`;
+  }
+  if (c.type === "line" && labels.length > 1) {
+    const W = 560, H = 190, L = 8, R = 8, T = 14, B = 26, max = Math.max(...values, 0), min = Math.min(...values, 0), span = (max - min) || 1;
+    const x = i => L + i * (W - L - R) / (labels.length - 1), y = v => T + (max - v) / span * (H - T - B);
+    const pts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+    const dots = values.map((v, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3"><title>${esc(labels[i])}: ${fmtNum(v)}</title></circle>`).join("");
+    return `<div class="chart">${title}<svg class="line" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(String(c.title || "line chart"))}">` +
+      `<line x1="${L}" x2="${W - R}" y1="${y(min).toFixed(1)}" y2="${y(min).toFixed(1)}" class="axis"/><polyline points="${pts}"/>${dots}` +
+      `<text x="${L}" y="${H - 6}">${esc(labels[0])}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(labels[labels.length - 1])}</text>` +
+      `<text x="${L}" y="10">highest ${fmtNum(max)}</text></svg></div>`;
+  }
+  const top = Math.max(...values.map(Math.abs)) || 1;
+  const rows = labels.map((l, i) => `<div class="br"><span class="bl" title="${esc(l)}">${esc(l)}</span><span class="bt"><span class="bf" style="width:${(Math.abs(values[i]) / top * 100).toFixed(1)}%"></span></span><span class="bv">${fmtNum(values[i])}</span></div>`).join("");
+  return `<div class="chart">${title}${rows}</div>`;
+}
 function richText(text) {
   const lines = String(text || "").replace(/\r/g, "").split("\n"), out = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (/^\s*```chart\s*$/.test(line)) {   // one or more chart blocks in a row: drawn side by side
+      const figs = [];
+      while (i < lines.length && /^\s*```chart\s*$/.test(lines[i])) {
+        let j = i + 1, body = [];
+        while (j < lines.length && !/^\s*```\s*$/.test(lines[j])) body.push(lines[j++]);
+        try { figs.push(drawChart(JSON.parse(body.join("\n")))); } catch { /* not a chart: leave it out */ }
+        i = j + 1;
+        while (i < lines.length && !lines[i].trim()) i++;
+      }
+      i--;
+      if (figs.join("")) out.push(`<div class="charts">${figs.join("")}</div>`);
+      continue;
+    }
     if (line.includes("|") && i + 1 < lines.length && isRule(lines[i + 1])) {   // a table: header, rule, rows
       const head = cells(line), rows = [];
       i += 2;
@@ -711,7 +777,7 @@ async function refreshWatches() {
     const box = $("#watches");
     box.hidden = !ws.length;
     box.innerHTML = `<h4>WATCHES (repeat and tell me when it changes)</h4>` + ws.map(w => `
-      <div class="watch ${w.changed ? "changed" : ""}" title="${esc(w.last_answer || "")}">
+      <div class="watch ${w.changed ? "changed" : ""}" title="${esc(noCharts(w.last_answer))}">
         <span class="wq">${w.changed ? "<b>CHANGED</b> · " : ""}${esc(w.request)}</span>
         <span class="wm">${EVERY(w.every_minutes)} · ${w.runs} run${w.runs === 1 ? "" : "s"}</span>
         ${w.last_task_id ? `<button data-open="${w.last_task_id}" data-conv="${w.conversation_id}">last result</button>` : ""}
@@ -852,7 +918,7 @@ $("#chat").addEventListener("click", async e => {
   if (ds.copy) {
     const t = tasks.find(x => x.id === ds.copy); if (!t) return;
     let copied = true;
-    try { await navigator.clipboard.writeText(t.answer || ""); } catch { copied = false; }
+    try { await navigator.clipboard.writeText(noCharts(t.answer)); } catch { copied = false; }
     MSG.copied = t.id; MSG.copyText = copied ? "Copied" : "Selected: press Ctrl+C"; chatSig = ""; renderChat();
     if (!copied) {   // no clipboard access here: select the answer so the person copies it themselves
       const el = $(`.msg.agent[data-id="${t.id}"]`), r = document.createRange();

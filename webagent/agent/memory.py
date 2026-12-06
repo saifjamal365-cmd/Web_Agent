@@ -48,15 +48,32 @@ EVASION = re.compile(r"\b(vpns?|prox(y|ies)|bypass\w*|circumvent\w*|get(ting)? a
                      r"r\.jina\.ai|12ft|archive\.(ph|today|is))\b", re.I)
 
 
+# Google Sheets lessons that are wrong now that the agent gets a sheet's cells with its page (SHEET CELLS + SUMMARY).
+# Local 6 Dec: "cell values can't be scraped", "use File > Download > CSV", "add /export?format=csv", "add a new sheet
+# with the + button", "Insert > Chart" - each sent the next run away from the cells, into downloads it then counted
+# wrongly, or into changing the person's sheet (36 empty tabs once).
+SHEET_MYTH = re.compile(r"\b(canvas|drawn|drawing|picture)\b[^.]{0,80}(not|n['’]t|cannot)\b|"
+                        r"(not|n['’]t)\b[^.]{0,40}\b(page text|dom|searchable|scrap\w*|readable|exposed|accessible)\b|"
+                        r"export\?format=csv|\bdownload\w*\b[^.]{0,40}\bcsv\b|\bcsv\b[^.]{0,40}\bdownload|"
+                        r"\badd(ing)? (a )?(new )?(sheet|tab)\b|\bnew sheet\b|[\"“]\+[\"”]|insert\s*(→|->|>)\s*chart|"
+                        # local 6 Dec: the code's SUMMARY (shown with the cells) was saved as a "built-in Summary tab"
+                        r"\bsummary\b\W{0,3}\s*(tab|sheet)\b|\bbuilt\W?in\b[^.]{0,20}\bsummary\b",
+                        re.I)
+
+
+def _misleads(domain: str, lesson: str) -> bool:
+    return bool(EVASION.search(lesson) or (str(domain or "").lower() == "docs.google.com" and SHEET_MYTH.search(lesson)))
+
+
 def recall(task: str, domains: list[str], limit: int = 6) -> list[dict]:
     found = db.find_skills(domains, embed(task), limit=limit + 4)
-    return [s for s in found if not EVASION.search(str(s.get("text") or ""))][:limit]
+    return [s for s in found if not _misleads(s.get("domain") or "", str(s.get("text") or ""))][:limit]
 
 
 def remember(domain: str, lesson: str) -> None:
     lesson = lesson.strip()
     # Element refs (e12, d5) change on every visit: a lesson that names them misleads the next task.
-    if re.search(r"\b(ref )?[ed]\d{1,4}\b", lesson) or EVASION.search(lesson):
+    if re.search(r"\b(ref )?[ed]\d{1,4}\b", lesson) or _misleads(domain, lesson):
         return
     if domain and 10 <= len(lesson) <= 400:
         db.save_skill(domain, lesson, embed(domain + " " + lesson))

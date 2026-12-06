@@ -224,3 +224,52 @@ def test_a_new_display_size_changes_open_and_new_tabs(browser, site_url):
         assert b.page.evaluate("[innerWidth, innerHeight]") == [1600, 900]
     finally:
         b.close()
+
+
+def test_code_goes_into_online_code_editors_exactly_as_written(browser, site_url):
+    # 6 Dec feedback: Python typed into programiz.com with Enter per line got the editor's own indentation
+    # (IndentationError), and each new try was added to the old code
+    code = "def fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\nprint(fib(10))"
+    browser.goto(site_url + "/code-editor.html")
+    refs = browser.snapshot().refs
+    one = next(r for r, e in refs.items() if "Code editor one" in str(e))
+    two = next(r for r, e in refs.items() if "Code editor two" in str(e))
+    out = browser.type(one, code)
+    assert "exactly your code" in out and "set-text function" in out
+    assert browser.page.evaluate("() => document.getElementById('ace').env.editor.getValue()") == code
+    out = browser.type(two, code, submit=True)
+    assert "exactly your code" in out and "in one piece" in out
+    assert browser.page.evaluate("() => document.getElementById('cm-text').value") == code   # old code gone, no indent
+    out = browser.keys(code, ref=two)   # the keys tool on a code editor takes the same safe way
+    assert "exactly your code" in out
+
+
+def test_a_google_sheet_grid_is_read_from_the_sheets_own_csv_export(browser, monkeypatch):
+    # server 6 Dec: the agent read only a notice table, looked at an empty part of the drawn grid and said "no data"
+    from webagent.browser.session import SHEET_CELLS
+    sheet = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    csv_text = "Order,Region,Total\nO1,North,100\nO2,South,40\nO3,North,60\n"
+    asked = []
+
+    def get_csv(url):   # context.request does not pass through context.route, so the export GET is faked here
+        asked.append(url)
+        return None if "gid=5" in url else csv_text   # gid=5: a private tab (Google sends its sign-in page)
+
+    def serve(route):
+        route.fulfill(status=200, content_type="text/html", body=(
+            "<html><head><title>fake sales - Google Sheets</title></head><body><div>File Edit View</div>"
+            "<canvas width=800 height=400></canvas><button>Sheet1</button><button>Sheet2</button></body></html>"))
+    monkeypatch.setattr(browser, "_get_csv", get_csv)
+    browser._context.route(sheet + "/**", serve)
+    try:
+        browser.goto(sheet + "/edit?gid=0#gid=0")
+        for out in (browser.read_text(), browser.tables(), browser.full_text()):
+            assert SHEET_CELLS in out and "O2,South,40" in out
+        found = browser.find_text("North")   # find_in_page searches the cells too
+        assert "O1,North,100" in found and "O3,North,60" in found
+        assert "Total: total 200" in browser.tables() and "By Region: North: 2 rows, Total 160; South" in browser.tables()
+        assert asked[0] == sheet + "/export?format=csv&gid=0"
+        browser.goto(sheet + "/edit?gid=5#gid=5")
+        assert browser.sheet_cells() is None and SHEET_CELLS not in browser.read_text()   # no access: as before
+    finally:
+        browser._context.unroute(sheet + "/**")

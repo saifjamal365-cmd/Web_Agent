@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, ValidationError
 from webagent import desktop as D
 from webagent import files as F
 from webagent.agent import safety, vision
-from webagent.browser.session import BrowserError, BrowserSession, Snapshot
+from webagent.browser.session import SHEET_CELLS, BrowserError, BrowserSession, Snapshot, sheet_page_url
 from webagent.config import settings
 from webagent.llm import LLM, LLMError
 
@@ -877,7 +877,9 @@ EXTRACT_PROMPT = (
     "folder, a search, a category): words in the request that describe the whole list (for example 'important "
     "emails' on the Important view) are not a test for each item, so list the items the page shows. Say "
     "'Nothing found' only when the page really has no such items. Be short: each item ONCE (a page often shows the "
-    "same product twice, as a photo link and a title link), no repeated lines.")
+    "same product twice, as a photo link and a title link), no repeated lines. For the latest, newest or current "
+    "version or release, give the HIGHEST version number the page shows, minor and patch releases included (go1.27.4 "
+    "is newer than go1.27.0), with that release's own date.")
 
 
 def _dedupe_lines(text: str) -> str:
@@ -894,38 +896,96 @@ def _dedupe_lines(text: str) -> str:
     return "\n".join(out) + (f"\n({dropped} repeated lines removed)" if dropped >= 3 else "")
 
 
+PART = 40000      # characters of page text per extract model call
+MAX_PARTS = 3     # a long page is read in up to 3 parts when the task needs a whole list
+# A question about a whole list: everything on it, the top / most / least of it, a total. Tester feedback (6 Dec):
+# the agent "claims results are complete without fully verifying them"; on a long page extract read only the first
+# 40000 characters, said nothing clear about the rest, and the agent answered as if it had the whole list.
+WHOLE_LIST = re.compile(r"\b(all|every|each|complete|whole|full list|list of|total|sum|how many|top \d+|largest|"
+                        r"biggest|smallest|cheapest|highest|lowest|most|least)\b|"
+                        r"كل|جميع|كامل|قائمة|مجموع|إجمالي|اجمالي|أكبر|اكبر|أصغر|اصغر|أرخص|ارخص|أعلى|اعلى|أقل|اقل", re.I)
+NOTHING = re.compile(r"(?i)\W*(nothing|no (items|results|matches)) (found|match)")
+LATEST = re.compile(r"\b(latest|newest|current|most recent)\b|أحدث|آخر إصدار|الحالي", re.I)
+# Where an article's own text ends and its reference lists begin. Local 6 Dec: Wikipedia's Saudi_Arabia page is 197k
+# characters, but all after "See also" (108k) is notes and references; extract said "items further down may be
+# MISSING" and the agent then spent 15 steps on other countries' pages (Bahrain's footnotes) checking the list.
+TAIL = re.compile(r"(?m)^[ \t]*(?:See also|References|Citations|Bibliography|Further reading|External links|"
+                  r"انظر أيضا|انظر أيضًا|المراجع|مراجع|المصادر|وصلات خارجية)[ \t]*$")
+
+
+def _without_tail(text: str) -> str:
+    """The page text without the reference lists at the end of an article (only a heading in the last 70%)."""
+    tail = next((m for m in TAIL.finditer(text) if m.start() > len(text) * 0.3), None)
+    return text[:tail.start()] if tail else text
+
+
 def _extract(browser: BrowserSession, llm: LLM, question: str, hint: str = "", task: str = "") -> ToolResult:
-    """Answer a question from the whole page text with one model call, so the page text never enters the agent's
-    own context (it only gets the short answer)."""
-    text = browser.full_text(40000)
+    """Answer a question from the page text with a model call, so the page text never enters the agent's own context
+    (it only gets the short answer). A long page is read in parts when the question or task needs a whole list."""
+    text = _without_tail(browser.full_text(PART * MAX_PARTS + 1))
     if not text.strip():
         return ToolResult(f"The page ({browser.url}) has no readable text. Try look." + hint)
-    messages = [{"role": "system", "content": EXTRACT_PROMPT},
-                {"role": "user", "content": f"Page: {browser.url}\n<page>\n{text}\n</page>\n\nWhat to pull out: "
-                                            f"{question}" + (
-                    f"\n\nThe agent works on this task: {task}\nAlso give, for every item, each detail the task's "
-                    "requirements are about (for example RAM, size, rating, date), even if the question above forgot it."
-                    if task else "")}]
-    try:
-        # Low reasoning: copying facts from a page needs little thought, and with medium reasoning the hidden
-        # reasoning used up the whole budget on a 48-item amazon.sa page, the reply came back EMPTY and was reported
-        # as "Nothing found", so the agent extracted the same page again and again (24 Nov: 41 steps, 624k tokens).
-        reply = llm.chat(messages, max_tokens=3000, temperature=0.0, reasoning="low")
-    except LLMError as exc:
-        return ToolResult(f"Could not extract: {exc}. Use find_in_page or read_page.")
-    if not (reply.text or "").strip():
-        if getattr(reply, "cut", False):
+    if text.startswith(SHEET_CELLS):   # a Google Sheet's cells are in the text: no need to look at the drawing
+        hint = re.sub(r"\nThis page draws its content.*?Read them with look\.", "", hint, flags=re.S)
+        counted = browser.sheet_count(question)   # counts by named columns: code, never the model, counts the rows
+        if counted:
+            return ToolResult(f"From {browser.url}:\n{counted}" + hint)
+    # Read in parts when the question is about a whole list, or asks for rows (fields after ':') in a task about a
+    # whole list ("cheapest"). Not for one fact ("capital of Iraq") in such a task: 3x the tokens for nothing.
+    # "latest version" is one item at the top: part 2 of go.dev's release history gave "go1.15.15" next to go1.27.4.
+    whole = len(text) > PART and bool(WHOLE_LIST.search(question) or (
+        ":" in question and WHOLE_LIST.search(task) and not LATEST.search(question)))
+    parts = [text[i:i + PART] for i in range(0, PART * MAX_PARTS, PART) if text[i:i + PART]] if whole else [text[:PART]]
+    answers, tokens, was_cut, error, read = [], 0, False, None, 0
+    for n, part in enumerate(parts):
+        where = (f" (part {n + 1} of {len(parts)} of a long page: give only the items in this part)"
+                 if len(parts) > 1 else "")
+        messages = [{"role": "system", "content": EXTRACT_PROMPT},
+                    {"role": "user", "content": f"Page: {browser.url}{where}\n<page>\n{part}\n</page>\n\nWhat to pull "
+                                                f"out: {question}" + (
+                        # Local 6 Dec: "capital of Iraq" on Iraq's page came back "Nothing found" when the task line
+                        # was about Saudi Arabia's neighbours: the model tested the page against the whole task.
+                        f"\n\nBackground only: the agent works on this task: {task}\nThe task may need many pages; "
+                        "this page may hold just one piece of it. Answer the question above from THIS page, as asked. "
+                        "Also give, for every item, each detail the task's requirements are about (for example RAM, "
+                        "size, rating, date), even if the question above forgot it." if task else "")}]
+        try:
+            # Low reasoning: copying facts from a page needs little thought, and with medium reasoning the hidden
+            # reasoning used up the whole budget on a 48-item amazon.sa page, the reply came back EMPTY and was
+            # reported as "Nothing found", so the agent extracted the same page again and again (24 Nov: 41 steps).
+            reply = llm.chat(messages, max_tokens=3000, temperature=0.0, reasoning="low")
+        except LLMError as exc:
+            error = exc
+            break
+        tokens += reply.tokens or 0
+        read += len(part)
+        was_cut = was_cut or bool(getattr(reply, "cut", False))
+        if (reply.text or "").strip():
+            answers.append(reply.text.strip())
+    if error and not answers:
+        return ToolResult(f"Could not extract: {error}. Use find_in_page or read_page.")
+    if not answers:
+        if was_cut:
             return ToolResult("Could not extract: the reply was cut off before it gave anything. Ask for fewer details "
-                              "(only what the task needs), or use find_in_page.", ok=False, tokens=reply.tokens)
+                              "(only what the task needs), or use find_in_page.", ok=False, tokens=tokens)
         return ToolResult("Could not extract: the model gave no reply. Try once more or use find_in_page.", ok=False,
-                          tokens=reply.tokens)
-    answer = _dedupe_lines(reply.text.strip())
-    if getattr(reply, "cut", False):
+                          tokens=tokens)
+    found = [a for a in answers if not (NOTHING.match(a) and len(a) < 120)]   # parts with no such items say nothing
+    answer = _dedupe_lines("\n".join(found or answers[:1]))
+    if was_cut:
         answer += "\n(The list was cut off here: ask for fewer details or only the items that meet the task.)"
-    if re.match(r"(?i)\W*(nothing|no (items|results|matches)) (found|match)", answer) and len(answer) < 120:
+    if NOTHING.match(answer) and len(answer) < 120:
         hint += ("\nIf the page does show a list, ask again in plain words for the rows as they appear (for example "
                  "\"every row in the list: sender, subject, date\"), without describing words the rows may not show.")
-    cut = " (the page was long: only its first 40000 characters were used)" if len(text) >= 40000 else ""
+    if len(text) > read and whole:
+        cut = (f" (the page is long: only its first {read} characters were read, so items further down may be "
+               "MISSING. Do not call this list complete: read the rest with find_in_page, or say in your answer that "
+               "only the first part of the page was read)")
+    elif len(text) > read:
+        cut = (f" (the page is long: only its first {read} characters were read; if what you need is not here, "
+               "find_in_page searches the whole page)")
+    else:
+        cut = f" (a long page, read in full in {len(parts)} parts)" if len(parts) > 1 else ""
     last = browser.last.refs.values() if browser.last and browser.last.url == browser.url else []
     is_list = sum(1 for l in answer.splitlines() if l.strip()) >= 3   # one headline is not a list to page through
     if is_list and any(re.fullmatch(r"(next|next page|more results|show more|load more|[›»>]|التالي|الصفحة التالية|التالية|"
@@ -934,7 +994,7 @@ def _extract(browser: BrowserSession, llm: LLM, question: str, hint: str = "", t
         hint += ("\nThis list goes on: the page has a Next / Show more control. If the task needs the whole list (the "
                  "cheapest, the best, the only one, all, a comparison), open it and extract again BEFORE you answer; "
                  "the answer is checked against every page.")
-    return ToolResult(f"From {browser.url}{cut}:\n{answer[:3000]}" + hint, tokens=reply.tokens)
+    return ToolResult(f"From {browser.url}{cut}:\n{answer[:3000 * len(parts)]}" + hint, tokens=tokens)
 
 
 def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Snapshot | None,
@@ -946,6 +1006,14 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
         if name != "look":
             browser.live_source = None  # back in the browser: the live view shows the page again
         if name == "go_to":
+            page = sheet_page_url(args.url)
+            if page:
+                # Local 6 Dec: a learned lesson sent the agent to .../export?format=csv - a download, not a page
+                # ("Download is starting"); it then counted the downloaded rows itself and got 25 of 30.
+                out = browser.goto(page)
+                cells = browser.sheet_cells()
+                return ToolResult(f"{args.url} only downloads the sheet as a file, so the sheet's page was opened "
+                                  f"instead. {out}" + (f"\n\n{cells}" if cells else ""))
             return ToolResult(browser.goto(args.url))
         if name == "web_search":
             return ToolResult(_search(browser, args.query, search_url))
@@ -968,6 +1036,9 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
                         "Plain look only sees the browser page, not your files.")
             return ToolResult(out)
         if name == "read_file":
+            cells = browser.sheet_cells(args.url) if args.url and sheet_page_url(args.url) else None
+            if cells:   # a sheet's export address: its cells with the SUMMARY worked out by code
+                return ToolResult(cells)
             if args.url:
                 path = browser.fetch_file(args.url)
             elif args.file:
@@ -1017,9 +1088,11 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
                       "text. Read them with look.") if snap and any(
             it.get("role") == "canvas" for it in snap.refs.values()) else ""
         if name == "read_page":
-            return ToolResult(browser.read_text(args.part) + drawn_hint)
+            text = browser.read_text(args.part)
+            return ToolResult(text + ("" if SHEET_CELLS in text else drawn_hint))
         if name == "find_in_page":
-            return ToolResult(browser.find_text(args.words) + drawn_hint)
+            text = browser.find_text(args.words)
+            return ToolResult(text + ("" if SHEET_CELLS in text else drawn_hint))
         if name == "extract":
             return _extract(browser, llm, args.question, drawn_hint, env.task)
         if name == "look":

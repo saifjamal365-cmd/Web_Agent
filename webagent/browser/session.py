@@ -194,7 +194,7 @@ SNAPSHOT_JS = r"""
     const tail = view.slice(-150).replace(/^…/, '');
     if (!tail || text.includes(tail)) view = '';   // already in the start of the page text
   }
-  const captcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')
+  const captcha = [...document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')].some(e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width >= 30 && r.height >= 30 && r.right > 0 && r.bottom > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity || '1') > 0.1 && !/[?&]size=invisible/.test(e.src || ''); })
       || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification|web page blocked|attack id: ?\d+|the page cannot be displayed\. please contact the administrator/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
       // block pages by title (25 Nov: Lulu's "Attention Required! | Cloudflare" was not seen as a bot check)
       || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check|web page blocked)/i.test(clean(document.title))
@@ -518,10 +518,12 @@ BLOCK_HINT = ("Do not try to solve or get around it yourself. " + BOT_CHECK_NEXT
 # The server dropped the connection before any page (25 Nov: noon.com, ERR_HTTP2_PROTOCOL_ERROR in Chromium and no
 # reply at all to curl): what bot protection does to automated browsers. Not ERR_CONNECTION_REFUSED (a site that is down).
 _DROPPED = re.compile(r"ERR_(HTTP2_PROTOCOL_ERROR|CONNECTION_RESET|EMPTY_RESPONSE|CONNECTION_CLOSED|BLOCKED_BY_RESPONSE)")
-# Same test as in the snapshot (keep the two the same): a CAPTCHA, a bot check or a block page.
+# Same test as in the snapshot (keep the two the same): a CAPTCHA, a bot check or a block page. Only a CAPTCHA a person
+# can see counts: server 6 Dec, aljazeera.com has the hidden reCAPTCHA badge ("protected by reCAPTCHA", visibility:
+# hidden) and the agent asked the person to pass a CAPTCHA that was not there.
 BOT_CHECK_JS = r"""() => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
-  return !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')
+  return [...document.querySelectorAll('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha')].some(e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width >= 30 && r.height >= 30 && r.right > 0 && r.bottom > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity || '1') > 0.1 && !/[?&]size=invisible/.test(e.src || ''); })
     || /verify (that )?you are (a )?human|are you a robot|not a (ro)?bot|made by a human|unusual traffic|press (and|&) hold|you have been blocked|request (was |has been )?blocked|i am (a )?human|i'?m not a robot|confirm (that )?you are (a )?human|(type|enter) the characters you see|human verification|web page blocked|attack id: ?\d+|the page cannot be displayed\. please contact the administrator/i.test(clean(document.body ? document.body.innerText : '').slice(0, 3000))
     || /^(attention required|just a moment|access denied|pardon our interruption|request blocked|security check|web page blocked)/i.test(clean(document.title))
     || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname);

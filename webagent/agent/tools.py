@@ -1021,7 +1021,9 @@ def _extract(browser: BrowserSession, llm: LLM, question: str, hint: str = "", t
     if LINK_WORDS.search(question) or LINK_WORDS.search(task):
         answer = _with_links(answer, last, browser.url)
     is_list = sum(1 for l in answer.splitlines() if l.strip()) >= 3   # one headline is not a list to page through
-    if is_list and any(re.fullmatch(r"(next|next page|more results|show more|load more|[›»>]|التالي|الصفحة التالية|التالية|"
+    # A Google Sheet's cells come whole from its CSV export: its page buttons are not a Next page of the list (local
+    # 7 Dec: a 30-row sheet, read in full, got "not checked fully: the list goes on").
+    if is_list and not text.startswith(SHEET_CELLS) and any(re.fullmatch(r"(next|next page|more results|show more|load more|[›»>]|التالي|الصفحة التالية|التالية|"
                         r"المزيد|عرض المزيد|تحميل المزيد|المزيد من النتائج)", str(el.get("name") or "").strip(), re.I)
            for el in last):
         hint += ("\nThis list goes on: the page has a Next / Show more control. If the task needs the whole list (the "

@@ -61,6 +61,24 @@ def test_screen_is_empty_before_the_task_runs(client):
     assert client.get(f"/api/tasks/{t['id']}/screen").status_code == 204
 
 
+def test_screen_sends_a_changed_picture_only(client):
+    # 7 Dec: the page asks for the live picture about 3 times a second; an unchanged one is not sent again
+    from pathlib import Path
+    from webagent import files
+    t = client.post("/api/tasks", json={"request": "Anything"}).json()
+    folder = Path(main.settings.live_dir) / files.safe_name(t["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "latest.jpg").write_bytes(b"jpeg picture one")
+    (folder / "latest.size").write_text("1280x860", encoding="utf-8")
+    r = client.get(f"/api/tasks/{t['id']}/screen")
+    assert r.status_code == 200 and r.content == b"jpeg picture one" and r.headers["x-page-size"] == "1280x860"
+    tag = r.headers["etag"]
+    assert client.get(f"/api/tasks/{t['id']}/screen", headers={"If-None-Match": tag}).status_code == 304
+    (folder / "latest.jpg").write_bytes(b"jpeg picture number two")
+    r = client.get(f"/api/tasks/{t['id']}/screen", headers={"If-None-Match": tag})
+    assert r.status_code == 200 and r.content == b"jpeg picture number two"
+
+
 def test_the_api_is_open_without_a_key(client):
     assert client.get("/api/tasks").status_code == 200
     assert client.get("/api/tasks", headers={"X-API-Key": "anything"}).status_code == 200

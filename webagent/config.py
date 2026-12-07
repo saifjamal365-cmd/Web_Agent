@@ -93,6 +93,9 @@ class Settings:
     tracing: bool = field(default_factory=lambda: _env("WA_TRACING", "1") != "0")
     mlflow_uri: str = field(default_factory=lambda: _env("MLFLOW_TRACKING_URI", f"sqlite:///{(DATA / 'mlflow.db').as_posix()}"))
     live_dir: Path = field(default_factory=lambda: Path(_env("WA_LIVE_DIR", str(DATA / "live"))))
+    # The live picture is drawn this many times sharper than the page (1 to 2; 1 = as the page). The agent's own
+    # screenshots do not change.
+    live_scale: float = field(default_factory=lambda: float(_env("WA_LIVE_SCALE", "1.5")))
     port: int = field(default_factory=lambda: int(_env("WA_PORT", "8020")))
     # Windows desktop apps (UI Automation). On by default on Windows, only for the apps on this list.
     desktop: bool = field(default_factory=lambda: _env("WA_DESKTOP", "1" if sys.platform == "win32" else "0") == "1")

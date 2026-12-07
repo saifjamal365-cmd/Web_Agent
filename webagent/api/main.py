@@ -665,16 +665,30 @@ def _voice_log(task_id: str | None, turn: voice.Turn, confidence: float, result:
 
 
 @app.get("/api/tasks/{task_id}/screen")
-def screen(task_id: str) -> Response:
+def screen(task_id: str, request: Request) -> Response:
+    """The live picture. The page asks often while a task runs: an unchanged picture is answered with 304 (its
+    ETag), and X-Page-Size gives the page's size in page pixels (the picture can be sharper than the page)."""
     _task_or_404(task_id)
-    path = Path(settings.live_dir) / files.safe_name(task_id) / "latest.jpg"
+    folder = Path(settings.live_dir) / files.safe_name(task_id)
+    path = folder / "latest.jpg"
     headers = {"Cache-Control": "no-store"}
-    if path.exists():
+    for _ in range(2):   # (Windows) the browser may be replacing the picture this very moment
         try:
+            st = path.stat()
+            tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            headers["ETag"] = tag
+            try:
+                headers["X-Page-Size"] = (folder / "latest.size").read_text(encoding="utf-8").strip()[:20]
+            except OSError:
+                pass
+            if request.headers.get("if-none-match") == tag:
+                return Response(status_code=304, headers=headers)
             return Response(path.read_bytes(), media_type="image/jpeg", headers=headers)
+        except FileNotFoundError:
+            break
         except OSError:
-            pass
-    return Response(status_code=204, headers=headers)
+            time.sleep(0.05)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/skills")

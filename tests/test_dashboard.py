@@ -1,4 +1,5 @@
 """The dashboard page (web/index.html) in a real browser, with a fake API: no server, no model."""
+import io
 import json
 import time
 from pathlib import Path
@@ -22,6 +23,17 @@ TASK_B = {**TASK, "id": "task-b", "conversation_id": CHAT_B, "request": "what is
 
 
 POSTS = []   # (path, body) of every POST the page sends
+SHOTS = []   # the If-None-Match of every live picture asked for (task-live)
+
+
+def _jpeg(width: int, height: int) -> bytes:
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (40, 120, 80)).save(out, "JPEG")
+    return out.getvalue()
+
+
+LIVE_JPEG = _jpeg(300, 200)   # drawn sharper than its page (200x100 page pixels)
 
 
 def fake_api(route):
@@ -35,6 +47,13 @@ def fake_api(route):
         time.sleep(0.8)   # a slow server: "New chat" is pressed while this answer is on its way
         body = [TASK] if CHAT in path else [TASK_B] if CHAT_B in path else []
     elif path.startswith("api/tasks/"):
+        if path.startswith("api/tasks/task-live/screen"):
+            tag = route.request.headers.get("if-none-match")
+            SHOTS.append(tag)
+            headers = {"ETag": '"v1"', "X-Page-Size": "200x100", "Cache-Control": "no-store"}
+            if tag == '"v1"':
+                return route.fulfill(status=304, headers=headers, body="")
+            return route.fulfill(status=200, headers=headers, body=LIVE_JPEG, content_type="image/jpeg")
         if path.endswith("/screen") or "/screen?" in path:
             return route.fulfill(status=404, body="")
         body = TASK_B if path.startswith("api/tasks/task-b") else TASK
@@ -88,29 +107,36 @@ def test_the_live_view_shows_only_the_open_tasks_address(page):
     assert page.locator("#url").is_hidden()
 
 
-def test_display_size_buttons_resize_the_running_task_and_set_the_next_ones(page):
+def test_the_live_picture_is_asked_for_often_and_only_sent_when_new(page):
+    # 7 Dec: the live picture changed once per agent step (every few seconds) and looked like a slideshow
     page.click("#newchat")
     page.wait_for_timeout(500)
-    assert page.inner_text("#sizecur") in ("Default: 1280×860", "Next task: 1600×900")
-    page.click('#sizebar [data-size="1080p"]')
-    assert page.get_attribute('#sizebar [data-size="1080p"]', "class") == "on"
-    assert page.evaluate("localStorage.getItem('wa.display')") == "1080p"
-    assert page.inner_text("#sizecur") == "Next task: 1920×1080"
-    # A running task: the click asks the server to resize its browser.
-    POSTS.clear()
-    page.evaluate("selected = 'task-run'; detail = {id: 'task-run', status: 'running', display: null}")
-    page.click('#sizebar [data-size="900p"]')
+    assert page.locator("#sizebar").count() == 0   # the display sizes made the page smaller, not bigger: removed
+    SHOTS.clear()
+    page.evaluate("shotFor = 'task-live'; shotTag = ''; shotActive = true")
+    page.wait_for_timeout(1500)
+    assert SHOTS[0] is None and len(SHOTS) >= 3 and set(SHOTS[1:]) == {'"v1"'}   # unchanged: 304, nothing sent
+    assert page.evaluate("[$('#shot').hidden, $('#shot').naturalWidth, $('#shot').dataset.page]") == [False, 300, "200x100"]
+    # a click on the middle of the sharper picture is the middle of the page
+    point = page.evaluate("""(() => { const r = $('#shot').getBoundingClientRect();
+                                       return pagePoint({clientX: r.left + r.width / 2, clientY: r.top + r.height / 2}); })()""")
+    assert abs(point["x"] - 100) <= 1 and abs(point["y"] - 50) <= 1
+    page.evaluate("shotActive = false")
+
+
+def test_the_live_browser_can_be_enlarged_and_closed_with_esc(page):
+    page.evaluate("shotFor = 'task-live'; shotTag = ''; loadShot('task-live')")
+    page.wait_for_timeout(500)
+    assert page.is_visible("#grow")
+    page.click("#grow")
+    box = page.locator("#screen").bounding_box()
+    assert "big" in page.get_attribute("#screen", "class") and box["width"] > page.viewport_size["width"] - 40
+    page.keyboard.press("Escape")
+    assert "big" not in page.get_attribute("#screen", "class")
+    page.click("#grow")
+    page.evaluate("$('#newchat').click()")   # another chat (the enlarged view covers the header): normal size, no button
     page.wait_for_timeout(300)
-    assert ("api/tasks/task-run/display", {"size": "900p"}) in POSTS
-    # A new task is sent with the size you picked last.
-    page.click("#newchat")
-    page.wait_for_timeout(500)
-    POSTS.clear()
-    page.fill("#q", "open the test shop")
-    page.click("#send")
-    page.wait_for_timeout(500)
-    sent = [b for p, b in POSTS if p == "api/tasks"]
-    assert sent and sent[0]["display"] == "900p"
+    assert "big" not in page.get_attribute("#screen", "class") and page.is_hidden("#grow")
 
 
 def test_an_answer_with_a_table_is_drawn_as_a_table(page):

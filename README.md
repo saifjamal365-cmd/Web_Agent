@@ -409,7 +409,7 @@ With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) pa
 See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`, `DATABASE_URL`, `REDIS_URL`,
 `WA_INLINE`, `WA_WORKERS` (tasks at once), `WA_PER_USER` (tasks at once per account), `WA_BROWSER_CHANNEL`, `WA_HEADLESS`, `WA_MAX_STEPS`, `WA_MAX_SECONDS`, `WA_APPROVAL_TIMEOUT`,
 `WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
-`WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30),
+`WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30), `WA_LIVE_SCALE` (how much sharper the live picture is drawn than the page, 1 to 2; default 1.5),
 accounts: `WA_ACCOUNTS`, `WA_SESSION_DAYS`,
 voice: `WA_STT_MODEL`, `WA_TALK_MODEL`, `WA_VOICE_LOG`, `WA_TTS_MODEL_AR`, `WA_TTS_VOICE_AR`, `WA_TTS_MODEL_EN`, `WA_TTS_VOICE_EN`.
 

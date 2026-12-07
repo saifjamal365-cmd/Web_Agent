@@ -75,7 +75,7 @@ def default_browser(task_id: str) -> BrowserSession:
     return BrowserSession(task_id, headless=settings.headless, channel=settings.browser_channel,
                           live_dir=settings.live_dir, downloads_dir=files.downloads_dir(task_id),
                           sessions_dir=files.sessions_dir(owner), cdp=cdp,
-                          viewport=display_viewport(task.get("display"))).start()
+                          viewport=display_viewport(task.get("display")), live_scale=settings.live_scale).start()
 
 
 def apply_display(task_id: str, browser: BrowserSession) -> bool:

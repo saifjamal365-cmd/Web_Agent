@@ -87,6 +87,35 @@ def test_live_screenshot_is_written(browser, site_url):
     assert path and path.exists() and path.stat().st_size > 1000
 
 
+def test_live_picture_is_sharper_than_the_agents_and_streams_frames(browser, tmp_path, site_url):
+    # 7 Dec: the live picture was small, blurry (JPEG 60) and changed once per step
+    from io import BytesIO
+    from PIL import Image
+    b = BrowserSession("t-live", live_dir=tmp_path, live_scale=1.5)   # in the module's browser (one Playwright)
+    b._pw, b._browser, b._owns_browser = browser._pw, browser._browser, False
+    b._new_context()
+    b._on_page(b._context.new_page())
+    try:
+        b.goto(site_url + "/index.html")
+        path = b.save_live()
+        assert Image.open(path).size == (1920, 1290)                       # drawn 1.5 times sharper
+        assert (tmp_path / "t-live" / "latest.size").read_text() == "1280x860"
+        assert Image.open(BytesIO(b.screenshot())).size == (1280, 860)    # what the agent looks at: unchanged
+        assert b._cast is not None                                         # its frames are streamed
+        before = path.stat().st_mtime_ns
+        # The stream sends every 3rd frame: one colour change is one frame (on CI's Linux Chromium, nothing came), so
+        # change the page for a second, like a page that loads or scrolls.
+        b.page.evaluate("let i = 0; const t = setInterval(() => { document.body.style.background = "
+                        "`rgb(${(i * 40) % 255}, 30, 30)`; if (++i > 30) clearInterval(t); }, 30)")
+        for _ in range(25):   # a browser call lets frames arrive; a slow CI machine needs more than 0.8 s
+            b.page.wait_for_timeout(200)
+            if path.stat().st_mtime_ns != before:
+                break
+        assert path.stat().st_mtime_ns != before
+    finally:
+        b.close()
+
+
 def test_bad_address_is_reported(browser):
     with pytest.raises(BrowserError, match="Could not open"):
         browser.goto("http://127.0.0.1:1/nothing")

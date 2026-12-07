@@ -2704,3 +2704,62 @@ def test_a_list_with_links_asked_gets_each_items_own_link():
     out = _with_links(answer, elements, "https://www.amazon.eg/s?k=wall+mirror").splitlines()
     assert out[0].endswith("link: https://www.amazon.eg/Mirrors-Glass-Black-MDF-1LAMIR3202/dp/B0HGRM4DHK/ref=sr_1_1_sspa")
     assert out[1].endswith("link: https://www.amazon.eg/-/en/Irregular-Wall-Mirror/dp/B0ABCD1234/ref=sr_1_2")
+
+
+def test_a_sheet_read_in_full_is_never_called_a_list_that_goes_on():
+    # local 7 Dec: a 30-row sheet, read whole from its CSV export, got "(Note: not checked fully: the list goes on
+    # (Next / Show more)...)" because a button on the Sheets page matched the Next-page names
+    from webagent.agent import tools as T
+    from webagent.agent.graph import _list_not_followed
+    from webagent.browser.session import SHEET_CELLS
+    url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#gid=0"
+    csv_text = "Order,Product,Qty\nO1,Laptop,2\nO2,Desk,1\nO3,Mouse,5\nO4,Tablet,3\n"
+
+    class Browser:
+        last = None
+
+        def __init__(self, u, text):
+            self.url, self.text = u, text
+            self.last = type("S", (), {"url": u, "refs": {"e9": {"role": "button", "name": "›"}}})()
+
+        def full_text(self, limit):
+            return self.text
+
+        def sheet_count(self, question):
+            return None
+
+    class LLM:
+        def chat(self, *a, **k):
+            return type("Reply", (), {"text": "O1 Laptop 2\nO2 Desk 1\nO3 Mouse 5\nO4 Tablet 3", "tokens": 10})()
+
+    llm = LLM()
+    sheet = Browser(url, f"{SHEET_CELLS}the open tab): 4 data rows x 3 columns):\n{csv_text}")
+    shop = Browser("https://shop.test/search?q=laptop", "Laptops\nAero 14 $650\nZen 13 $590\nPro 15 $900")
+    sheet_out, shop_out = T._extract(sheet, llm, "every row"), T._extract(shop, llm, "every laptop")
+    assert "This list goes on" not in sheet_out.text
+    assert "This list goes on" in shop_out.text          # a real shop list with a Next button still goes on
+    # and an old step that said so on a sheet never turns into "not checked fully"
+    said = _step("extract", {"what": "every row"}, f"From {url}:\nO1 Laptop 2\nThis list goes on: Next", url=url)
+    assert _list_not_followed({"steps": [said]}) == ""
+    page1 = "https://shop.test/search?q=laptop"
+    assert _list_not_followed({"steps": [_ex(page1)]}) == page1
+
+
+def test_a_sheet_dashboard_plan_never_changes_the_persons_sheet():
+    # local and hosted 7 Dec: "do analysis and simple dashboard" on the person's own sheet was planned as
+    # "Create a new sheet named Dashboard" and "Insert charts ... on the Dashboard sheet"
+    from webagent.agent.graph import SHEET_ANSWER_STEP, _plan_without_sheet_edits
+    url = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit?gid=0#gid=0"
+    steps = ["Open the Google Spreadsheet at the provided URL", 'Create a new sheet named "Dashboard"',
+             "Use simple formulas (SUM, AVERAGE, COUNT) to summarize key columns and place the results in the "
+             "Dashboard sheet",
+             "Insert appropriate charts (bar chart, pie chart) based on the summary data",
+             "Calculate basic summary statistics (totals, averages, counts) for the key columns"]
+    out = _plan_without_sheet_edits({"task": url + "  do analysis and simple dashboard", "steps": []}, steps)
+    assert out == [steps[0], SHEET_ANSWER_STEP, steps[4]]
+    # the person asked to change the sheet: the plan stays as it is
+    asked = {"task": url + " add a new tab named Dashboard with charts", "steps": []}
+    assert _plan_without_sheet_edits(asked, steps) == steps
+    # not a sheet: nothing changes
+    other = {"task": "Create a new sheet in Excel online and add charts", "steps": []}
+    assert _plan_without_sheet_edits(other, steps) == steps

@@ -194,6 +194,9 @@ To compare or choose among many items (products, offers, results), plan to read 
 call per page (name, price and every spec the task asks for), then the next page; open only the chosen item's page.
 Never plan to open each item's page one by one (eval 3 Dec: "read the details of each laptop" made the agent open
 product pages back and forth for 40 steps, and nothing was added to the cart).
+For analysis or a dashboard of a Google Sheet, plan to read the sheet and build the dashboard IN THE ANSWER (the app
+draws the charts): never plan to add a tab, sheet, chart or formula to the person's sheet unless they asked to change
+the sheet itself.
 Never plan to type the person's credentials: if the site needs their account, the step is "use the login tool for
 <site> (the person logs in themselves)".
 Use what you know from LESSONS if they apply.

@@ -456,6 +456,33 @@ def _early_plan(ctx: Ctx, user: str) -> dict | None:
     return parse_json(reply.text)
 
 
+# A plan step that changes a Google Sheet: a new or dashboard tab, charts or formulas put into the sheet
+PLAN_SHEET_EDIT = re.compile(r"\b(add|create|insert|make|build|place|put|arrange|name)\b[^.\n]{0,60}\b(new\s+)?"
+                             r"(sheet|tab|worksheet|charts?|formulas?)\b|\b(new|dashboard)\s+(sheet|tab|worksheet)\b|"
+                             r"\b(on|in|into|to)\s+the\s+(dashboard\s+)?(sheet|tab|worksheet)\b", re.I)
+SHEET_ANSWER_STEP = ("Build the dashboard in the answer: short tables with the key numbers and charts from the sheet's "
+                     "numbers (the sheet itself stays unchanged)")
+
+
+def _plan_without_sheet_edits(state: dict, steps: list[str]) -> list[str]:
+    """No plan step changes the person's Google Sheet unless they asked for it. Local and hosted 7 Dec: "do analysis
+    and simple dashboard" on the person's own sheet was planned as "Create a new sheet named Dashboard" and "Insert
+    charts on the Dashboard sheet"; the gate then refuses those clicks, so the plan only sends the agent the wrong
+    way (and a sheet other people use must not change)."""
+    task = state.get("task") or ""
+    if not any(sheet_export_url(u) for u in re.findall(r"https?://\S+", task + " " + (state.get("start_url") or ""))):
+        return steps
+    asked = _asked_words(state)
+    if EDITS_SHEET.search(asked) or WANTS_TAB.search(asked) or WANTS_SHEET_CHANGE.search(asked):
+        return steps
+    out: list[str] = []
+    for st in steps:
+        st = SHEET_ANSWER_STEP if PLAN_SHEET_EDIT.search(st) else st
+        if st not in out:
+            out.append(st)
+    return out
+
+
 def plan(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     user = _plan_prompt(state)
@@ -464,6 +491,7 @@ def plan(state: AgentState, config) -> dict:
         data = _chat_json(ctx, prompts.PLAN, user, max_tokens=1500)
     steps = [str(s)[:200] for s in (data.get("plan") or []) if str(s).strip()][:6] or [
         "Find the right website", "Find the information or do the action", "Check it and answer"]
+    steps = _plan_without_sheet_edits(state, steps)
     ctx.on_plan(steps)
     picked = {str(g).strip().lower() for g in (data.get("tools") or []) if isinstance(g, str)} & set(T.GROUPS)
     return {"plan": steps, "tool_groups": sorted(set(state.get("tool_groups") or []) | picked)}
@@ -1924,6 +1952,8 @@ def _list_not_followed(state: AgentState) -> str:
         if s.get("tool") != "extract" or "This list goes on" not in str(s.get("result") or ""):
             continue
         u = s.get("url") or ""
+        if sheet_export_url(u):   # a Google Sheet is read whole (SHEET CELLS): it has no next page
+            continue
         # Another page of the same list read EARLIER counts too (eval 24 Nov: page 2 was read first, then page 1,
         # and page 1's "goes on" was flagged although every page had been read).
         followed = any(t.get("tool") in READ_TOOLS and t.get("ok", True) and _same_list(u, t.get("url") or "")

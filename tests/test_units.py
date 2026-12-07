@@ -2444,3 +2444,75 @@ def test_login_is_refused_before_the_site_was_opened():
     assert _site_opened({"steps": []}, "docs.google.com", "https://docs.google.com/spreadsheets/d/x/edit")
     assert _site_opened({"steps": [{"url": "https://www.amazon.eg/s?k=x"}]}, "amazon.eg", "https://en.wikipedia.org/")
     assert _site_opened({"steps": [{"url": "https://accounts.google.com/x"}]}, "google.com", "")
+
+
+def test_tasks_with_separate_parts_are_offered_to_the_splitter_and_actions_are_not():
+    from webagent.agent import split as SP
+    for task in ["What are the latest versions of Python, Node.js and Go? Give the version and the link for each.",
+                 "Compare the price of the Kindle Paperwhite on Amazon, Noon and Jarir",
+                 "Compare the price of the book Atomic Habits on amazon.com and books.toscrape.com",
+                 "What is the weather today in Amman, Cairo and Riyadh?",
+                 "iPhone 16 vs Galaxy S25: battery size and price",
+                 "ما هي آخر إصدارات بايثون، نود جي إس وجو؟",
+                 "قارن سعر آيفون 16 بين أمازون ونون"]:
+        assert SP.may_split(task), task
+    for task in ["Who created Tom and Jerry?",                                   # one name, not a list
+                 "What is the latest Python version?",                           # one thing
+                 "Fill the contact form on example.com with my name, email and phone",
+                 "Add the cheapest mouse, keyboard and monitor to my cart on Amazon",
+                 "Open my sheet and write the prices of Python, Node.js and Go in it",
+                 "Book a hotel in Amman, Petra and Aqaba",
+                 "Send an email to Ali, Omar and Sara",
+                 "Compare the 3 laptops on this page",                           # the open page: one agent
+                 "اشتر ماوس، كيبورد وشاشة من أمازون"]:
+        assert not SP.may_split(task), task
+    # a follow-up on the page the chat ended on, or a start link, stays with one agent
+    assert not SP.may_split("Compare the price of the Kindle on Amazon, Noon and Jarir", chat_page="https://x.test/")
+    assert not SP.may_split("Compare the price of the Kindle on Amazon, Noon and Jarir", start_url="https://x.test/")
+
+
+def test_only_clean_parts_go_to_helpers():
+    from webagent.agent import split as SP
+    task = "What are the latest versions of Python, Node.js and Go?"
+    good = ["Find the latest version of Python", "Find the latest version of Node.js", "Find the latest version of Go"]
+    assert SP.clean_parts({"parts": good}, task) == good
+    many = [f"Find the latest version of {x}" for x in "Python Node.js Go Rust Ruby Java Kotlin Swift PHP Perl Lua Dart Zig".split()]
+    assert SP.clean_parts({"parts": many[:12]}, task) == many[:12]    # up to 12 things: grouped later
+    assert SP.clean_parts({"parts": many[:13]}, task) == []           # 13 do not fit in one task's time
+    assert SP.clean_parts({"parts": ["Find the latest version of Python"]}, task) == []         # one part
+    assert SP.clean_parts({"parts": []}, task) == []                                            # "do not split"
+    assert SP.clean_parts({}, task) == [] and SP.clean_parts({"parts": "Python"}, task) == []
+    assert SP.clean_parts({"parts": [good[0], "Buy the Go book on Amazon"]}, task) == []        # a part that acts
+    assert SP.clean_parts({"parts": [good[0], "find the latest version of python!"]}, task) == []  # the same twice
+    assert SP.clean_parts({"parts": [task, good[0]]}, task) == []                              # the whole task
+    assert SP.clean_parts({"parts": [good[0], "Go"]}, task) == []                               # too short
+
+
+def test_after_the_helpers_the_agent_joins_their_answers_and_redoes_only_a_failed_part():
+    from webagent.agent import split as SP
+    parts = ["Find the latest version of Python", "Find the latest version of Go"]
+    notes = [{"fact": "Find the latest version of Python -> Python 3.15.2", "source": "https://python.org"}]
+    assert SP.failed_parts(parts, notes) == ["Find the latest version of Go"]
+    hint = SP.join_hint(1, parts, SP.failed_parts(parts, notes), "a list")
+    assert "1 of the 2 parts" in hint and '"Find the latest version of Go"' in hint and "(a list)" in hint
+    assert "Call finish now" in SP.join_hint(1, parts, [])
+    assert "none finished" in SP.join_hint(1, parts, parts)
+
+
+def test_up_to_6_options_get_one_helper_each_and_more_are_grouped_not_dropped(monkeypatch):
+    from webagent.agent import split as SP
+    from webagent.config import settings
+    monkeypatch.delenv("WA_MAX_HELPERS", raising=False)
+    assert type(settings)().helpers == 6                         # the default with no WA_MAX_HELPERS set
+    parts = [f"Find the latest version of {x}" for x in "Python Node.js Go Rust Ruby Java Kotlin Swift".split()]
+    assert SP.group(parts[:5], 6) == parts[:5]                     # 5 options: 5 helpers
+    assert SP.group(parts[:6], 6) == parts[:6]
+    eight = SP.group(parts, 6)                                     # 8 options: 6 helpers, the first two take 2 each
+    assert len(eight) == 6 and eight[2:] == parts[4:]
+    assert eight[0] == ("Do these 2 look-ups and answer each one: (1) Find the latest version of Python. "
+                        "(2) Find the latest version of Node.js.")
+    # a server still set to 4 helpers keeps every option (before: the 5th was dropped)
+    four = SP.group(parts[:5], 4)
+    assert len(four) == 4 and "Python" in four[0] and "Node.js" in four[0] and four[-1].endswith("Ruby")
+    ar = SP.group(["ابحث عن سعر آيفون في أمازون", "ابحث عن سعر آيفون في نون", "ابحث عن سعر آيفون في جرير"], 2)
+    assert ar[0].startswith("ابحث عن هذه الأشياء الـ 2") and ar[1] == "ابحث عن سعر آيفون في جرير"

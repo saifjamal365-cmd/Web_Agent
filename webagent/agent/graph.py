@@ -27,6 +27,7 @@ from webagent import files as F
 from webagent import tracing
 from webagent.charts import WANTS_CHART, chart_block
 from webagent.agent import memory, prompts, safety, vision
+from webagent.agent import split as SP
 from webagent.agent import tools as T
 from webagent.browser.session import (BOT_CHECK_NEXT, GREW_MARK, HOLLOW, SHEET_SUMMARY, SITE_BLOCKED, BrowserError,
                                       BrowserSession, Snapshot, _domain_match, sheet_export_url)
@@ -85,6 +86,7 @@ class AgentState(TypedDict, total=False):
     second_look: bool         # a "nothing new" answer was sent back once for a fresh read
     model_refused: bool       # the model already declined once and was told how the safety checks work
     told: list[dict]          # what the person said while the task ran: {n (step it came after), text}
+    helper_parts: list[str]   # the parts helper agents did at the start (split node): no delegate after that
 
 
 @dataclass
@@ -121,6 +123,8 @@ class Ctx:
             groups.add("files")
         if self.helper:
             groups -= T.HELPER_NO_GROUPS
+        if state.get("helper_parts"):   # helpers already did the parts: the agent joins them, it does not start more
+            groups -= {"helpers"}
         return groups
 
     def tools_now(self, state: dict | None = None) -> set[str]:
@@ -287,6 +291,33 @@ def plan(state: AgentState, config) -> dict:
     ctx.on_plan(steps)
     picked = {str(g).strip().lower() for g in (data.get("tools") or []) if isinstance(g, str)} & set(T.GROUPS)
     return {"plan": steps, "tool_groups": sorted(set(state.get("tool_groups") or []) | picked)}
+
+
+def split(state: AgentState, config) -> dict:
+    """A look-up task with separate parts (one per site, program or item): one helper agent per part, started by
+    code, then the agent joins their answers. Capability check 7 Dec (C11, 3 programs on 3 sites): one agent got lost
+    between the sites, and the model never chose delegate itself. Code checks the words first (split.may_split), one
+    small model call writes the parts, and code checks them; anything unclear means no split (the normal steps)."""
+    ctx = _ctx(config)
+    if ctx.helper or state.get("helper_parts"):
+        return {}
+    if not SP.may_split(state["task"], state.get("start_url") or "", state.get("chat_page") or ""):
+        return {}
+    data = _chat_json(ctx, prompts.SPLIT, SP.split_prompt(state["task"], _today_line(), state.get("history")),
+                      max_tokens=800)
+    parts = SP.group(SP.clean_parts(data, state["task"]), settings.helpers)   # one helper per part, up to 6
+    if not parts:
+        return {}
+    combine = str(data.get("combine") or "")[:200]
+    steps = [f"Helper {i}: {p}" for i, p in enumerate(parts, 1)] + ["Join the helpers' answers and finish"]
+    ctx.on_plan(steps)
+    text, notes = run_helpers(ctx, state, parts)
+    out: dict[str, Any] = {"plan": steps, "helper_parts": parts, "notes": (state.get("notes") or []) + notes}
+    out.update(_record(ctx, state, {"tool": "delegate", "args": {"tasks": parts},
+                                    "why": "The task has separate parts: one helper agent for each part",
+                                    "result": text, "ok": bool(notes), "url": ctx.browser.url}))
+    out["feedback"] = SP.join_hint(out["step_count"], parts, SP.failed_parts(parts, notes), combine)
+    return out
 
 
 MILESTONE = re.compile(r"(Added to (?:your |the )?(?:cart|basket|bag|trolley)\b[^|]{0,120}|Message sent[^|]{0,80}|"
@@ -2352,21 +2383,26 @@ def run_helpers(ctx: Ctx, state: AgentState, tasks: list[str]) -> tuple[str, lis
 
     if ctx.helper:
         return "Helpers cannot start helpers.", []
-    tasks = [t.strip() for t in tasks if t and t.strip()][: settings.helpers]
+    tasks = SP.group([t.strip() for t in tasks if t and t.strip()], settings.helpers)   # more: grouped, not dropped
     if not tasks:
-        return "Give 2 to 4 sub-tasks.", []
+        return f"Give 2 to {settings.helpers} sub-tasks.", []
     lines, notes = [], []
     call = state.get("step_count", 0) + 1
+    started = state.get("started") or time.time()
     for i, sub_task in enumerate(tasks, 1):
         hid = f"{ctx.task_id}-s{call}h{i}"
         child = None
+        # A fair share of the task's time left, with about a minute kept to join the answers. Time a helper does
+        # not use goes to the next ones. Without this, 3 helpers of 5 minutes each overran the 10-minute task.
+        left = ctx.max_seconds - (time.time() - started) - 60
+        seconds = int(min(300, max(60, left / (len(tasks) - i + 1))))
         try:
             child = ctx.browser.child(hid)
             ctx.browser.live_source = child.screenshot  # the live view follows the helper
             hctx = Ctx(task_id=hid, browser=child, llm=ctx.llm, helper=True,
                        on_step=lambda st, i=i: ctx.on_step({**st, "tool": f"helper {i}: {st.get('tool')}"}),
                        on_tokens=ctx.on_tokens, is_cancelled=ctx.is_cancelled, search_url=ctx.search_url,
-                       max_steps=settings.helper_steps, max_seconds=min(ctx.max_seconds, 300),
+                       max_steps=settings.helper_steps, max_seconds=seconds,
                        env=T.Env(task_id=ctx.task_id))
             CONTEXTS[hid] = hctx
             graph = build_graph(MemorySaver())
@@ -2397,13 +2433,14 @@ def run_helpers(ctx: Ctx, state: AgentState, tasks: list[str]) -> tuple[str, lis
 def build_graph(checkpointer=None):
     g = StateGraph(AgentState)
     # Each node and each hand-over is a span in the task's MLflow trace (webagent/tracing.py).
-    for name, fn in (("recall", recall), ("plan", plan), ("decide", decide), ("gate", gate), ("execute", execute),
-                     ("reflect", reflect), ("check", check), ("learn", learn), ("give_up", give_up),
-                     ("stop_rejected", stop_rejected)):
+    for name, fn in (("recall", recall), ("plan", plan), ("split", split), ("decide", decide), ("gate", gate),
+                     ("execute", execute), ("reflect", reflect), ("check", check), ("learn", learn),
+                     ("give_up", give_up), ("stop_rejected", stop_rejected)):
         g.add_node(name, tracing.node(name, fn))
     g.add_edge(START, "recall")
     g.add_edge("recall", "plan")
-    g.add_edge("plan", "decide")
+    g.add_edge("plan", "split")
+    g.add_edge("split", "decide")
     g.add_conditional_edges("decide", tracing.route("decide", after_decide), ["gate", "decide", "learn", "check"])
     g.add_edge("gate", "execute")
     g.add_conditional_edges("execute", tracing.route("execute", after_execute),

@@ -70,7 +70,7 @@ How you work:
   have, call more_tools first: gestures (keys for spreadsheets and editors, hover for menus that open on hover,
   drag), tables (read_table keeps every value in its column), forms (fill_form: all fields
   in ONE call, then click the form's button), files (list_files, read_file for PDF/Word/Excel/CSV, upload_file;
-  a clicked download is saved automatically), login, helpers (delegate 2-4 independent research parts), desktop
+  a clicked download is saved automatically), login, helpers (delegate 2-6 independent research parts), desktop
   (Windows apps: desktop_open, then the desktop_* tools with the d-refs of the latest desktop list).
 - Forms: only fill what the task gives you; never invent personal data. Ask the person if a required value is
   missing. (If the person asks for random or example answers to opinion questions, choose them yourself.)
@@ -200,6 +200,23 @@ Also list the extra tool groups the task will need in "tools" (empty if browsing
 tables (read data tables), forms (fill a form), files (read a PDF/Word/Excel/CSV, download or upload a file),
 login (the person's own account), helpers (several independent research parts), desktop (a Windows app).
 Return JSON: {"plan": ["step 1", "step 2", ...], "tools": ["group", ...]}"""
+
+SPLIT = """You decide if a web task has 2 to 12 SEPARATE parts that helper agents can each look up on their own, one
+helper per part, each with its own browser. Write ONE part per thing: one per website, product, program or item the
+task names, even when there are many. Examples: "the latest versions of Python, Node.js and Go" = 3 parts (one per
+program); "the price of the Kindle on Amazon, Noon and Jarir" = 3 parts (one per site); 5 cities = 5 parts.
+Return {"parts": []} (do not split) when:
+- the task acts on something (fill or send a form, buy, add to a cart, book, log in, upload, change a file or sheet):
+  helpers can only look things up;
+- the things are found together in ONE search or ONE list on one site ("the 3 cheapest laptops on Amazon", "a laptop
+  that is light, fast and cheap", "the top 5 news stories"): one agent reads that list;
+- the words are one name ("Tom and Jerry", "Procter & Gamble", "salt and pepper chips");
+- a part needs another part's answer first ("find the cheapest site, then its delivery time");
+- it asks about the chat itself ("why did it fail?").
+Each part must be a full task on its own, in the language of the TASK: name the thing, the website if the task
+names one, and every fact the task asks for (price, version, date, rating ...), so the helper needs nothing else.
+Never add a fact, site or limit the task did not ask for. Keep the parts in the order of the task.
+Return JSON: {"parts": ["...", "..."], "combine": "one short sentence: how to join the parts' answers"}"""
 
 REFLECT = """A browser agent is stuck on a task. Look at its recent steps and say in one or two sentences what is
 going wrong, then give a NEW plan (2 to 5 steps) that tries a different approach (other words, another page,

@@ -908,9 +908,13 @@ def give_back(task_id: str) -> dict:
     control.drop(task_id)
     p = db.pending_interaction(task_id)
     was_driving = t.get("takeover") == "active"   # "Cancel" before control came is not "I signed in"
-    if (was_driving and p and p["kind"] == "question" and (p.get("action") or {}).get("tool") == "login"
-            and t["status"] not in db.FINAL):
-        db.answer_interaction(task_id, {"text": "done"}, kind="question")   # "I signed in": the agent uses it
+    if was_driving and p and p["kind"] == "question" and t["status"] not in db.FINAL:
+        # "I signed in": the agent uses it. Any other question (a CAPTCHA, a cookie wall): "I'm done, go on" in the
+        # same place it asked (user 7 Dec: take over, do the check, then tell it you are done, all in one box).
+        login = (p.get("action") or {}).get("tool") == "login"
+        db.answer_interaction(task_id, {"text": "done" if login else
+                                        "Done: I did it myself in the browser. Look at the page again and go on."},
+                              kind="question")
         _continue_if_parked(task_id)
     return {"ok": True}
 

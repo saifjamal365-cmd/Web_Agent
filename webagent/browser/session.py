@@ -1252,6 +1252,21 @@ class BrowserSession:
         except Exception:
             return ""
 
+    def _bot_check(self) -> bool:
+        """The page is a bot check or a block page. A first "yes" is looked at again after a moment: user 7 Dec
+        (local), amazon.eg's search passed through a short in-between page and was called blocked, though a second
+        later it showed the results (the agent read a mirror at EGP 799), so the agent then refused amazon.eg."""
+        for wait in (0, 1.5):
+            if wait:
+                time.sleep(wait)
+                self.settle(quick=True)
+            try:
+                if not self.page.evaluate(BOT_CHECK_JS):
+                    return False
+            except Exception:
+                return False
+        return True
+
     def settle(self, quick: bool = False) -> None:
         p = self.page
         try:
@@ -1304,10 +1319,8 @@ class BrowserSession:
             notes.append(f"A new tab opened and is now active ({len(self.pages)} tabs).")
             self.settle()
         if self.url != before_url:
-            try:   # local 6 Dec: a search on amazon.eg landed on its 503 block page and the agent did not see it
-                blocked = bool(self.page.evaluate(BOT_CHECK_JS))
-            except Exception:
-                blocked = False
+            # local 6 Dec: a search on amazon.eg landed on its 503 block page and the agent did not see it
+            blocked = self._bot_check()
             if blocked:
                 notes.append(f"Now at {self.url} WARNING: this page is a bot check or a block page: the site "
                              f"{SITE_BLOCKED}. {BLOCK_HINT}")
@@ -1913,11 +1926,7 @@ class BrowserSession:
                                        f"{dropped.group(0)}: usually its bot protection). {BLOCK_HINT}") from exc
                 raise BrowserError(f"Could not open {url}: {str(exc).splitlines()[0][:200]}") from exc
         self.settle()
-        try:
-            bot_check = bool(self.page.evaluate(BOT_CHECK_JS))
-        except Exception:
-            bot_check = False
-        if bot_check:
+        if self._bot_check():
             return f"Opened {self.url} WARNING: this page is a bot check or a block page: the site {SITE_BLOCKED}. {BLOCK_HINT}"
         if self._is_hollow():
             return f"Opened {self.url} {HOLLOW}"

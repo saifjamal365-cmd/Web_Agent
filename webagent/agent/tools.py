@@ -11,7 +11,7 @@ import os
 import re
 import sys
 import time
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -921,6 +921,35 @@ def _without_tail(text: str) -> str:
     return text[:tail.start()] if tail else text
 
 
+LINK_WORDS = re.compile(r"\b(?:links?|urls?|addresses)\b|رابط|روابط|لينك", re.I)
+
+
+def _name_key(text: str) -> list[str]:
+    """The words of a name, without small joining words ("&" on the page is "and" in a link name)."""
+    return [w for w in re.findall(r"\w+", str(text or "").lower()) if w not in ("and", "the", "with", "for", "of")]
+
+
+def _with_links(answer: str, elements, page_url: str) -> str:
+    """Add each listed item's own address, from the page's links with the same name. User 7 Dec (local): "3 wall
+    mirrors on amazon.eg with prices and links" got names and prices but no links (the page list leaves out long
+    product addresses), so the agent opened each product and came back until its steps ran out."""
+    links = [(set(_name_key(el.get("name"))), str(el.get("href") or "")) for el in elements
+             if str(el.get("role") or "") == "link" and el.get("href") and len(_name_key(el.get("name"))) >= 3
+             and not str(el.get("href")).startswith(("#", "javascript"))]
+    if not links:
+        return answer
+    out = []
+    for line in answer.splitlines():
+        key = _name_key(line.split("|")[0])[:6]   # the first words of the item's name
+        if "http" not in line and len(key) >= 3:
+            href = next((h for name, h in links if all(w in name for w in key)), "")
+            if href:
+                full = urljoin(page_url, href)
+                line = line.rstrip() + f" | link: {full.split('?')[0] if '/dp/' in full else full}"
+        out.append(line)
+    return "\n".join(out)
+
+
 def _extract(browser: BrowserSession, llm: LLM, question: str, hint: str = "", task: str = "") -> ToolResult:
     """Answer a question from the page text with a model call, so the page text never enters the agent's own context
     (it only gets the short answer). A long page is read in parts when the question or task needs a whole list."""
@@ -989,6 +1018,8 @@ def _extract(browser: BrowserSession, llm: LLM, question: str, hint: str = "", t
     else:
         cut = f" (a long page, read in full in {len(parts)} parts)" if len(parts) > 1 else ""
     last = browser.last.refs.values() if browser.last and browser.last.url == browser.url else []
+    if LINK_WORDS.search(question) or LINK_WORDS.search(task):
+        answer = _with_links(answer, last, browser.url)
     is_list = sum(1 for l in answer.splitlines() if l.strip()) >= 3   # one headline is not a list to page through
     if is_list and any(re.fullmatch(r"(next|next page|more results|show more|load more|[›»>]|التالي|الصفحة التالية|التالية|"
                         r"المزيد|عرض المزيد|تحميل المزيد|المزيد من النتائج)", str(el.get("name") or "").strip(), re.I)

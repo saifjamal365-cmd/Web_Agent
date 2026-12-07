@@ -213,10 +213,30 @@ def test_out_of_steps_answers_from_a_page_it_saw():
         assert graph.after_decide({**state, **out}) == "check"
         out = graph._decide({**state, **out, "answer": ""}, {"configurable": {"thread_id": "t-steps"}})
         assert out["status"] == "failed"                               # only one last try
+        assert out["ending"] == "limit" and out["answer"].startswith("I reached the 6-step limit before finishing")
         ctx.seen = {page: "x " + graph.HOLLOW}                         # an empty ad page is never used
         assert graph._salvage(ctx, state) is None
     finally:
         graph.CONTEXTS.pop("t-steps", None)
+
+
+def test_a_task_at_its_limit_ends_with_what_it_found():
+    from webagent.agent import graph
+    ctx = graph.Ctx(task_id="t-limit", browser=None, llm=FakeLLM([]), max_steps=6, max_seconds=600)
+    graph.CONTEXTS["t-limit"] = ctx
+    try:
+        notes = [{"fact": "The Silent Mouse costs 15.50 JOD.", "source": "https://shop.example/mouse"}]
+        state = {"task": "Prices of all mice?", "step_count": 6, "notes": notes, "steps": [], "status": "running",
+                 "salvaged": True}
+        out = graph._decide(state, {"configurable": {"thread_id": "t-limit"}})
+        assert out["status"] == "failed" and out["ending"] == "limit"   # the page shows "Partial answer"
+        assert out["answer"] == ("I reached the 6-step limit before finishing. Here is what I found so far:\n"
+                                 "- The Silent Mouse costs 15.50 JOD. (https://shop.example/mouse)")
+        late = {**state, "step_count": 2, "started": time.time() - 700, "task": "ما أسعار الفئران كلها؟"}
+        out = graph._decide(late, {"configurable": {"thread_id": "t-limit"}})
+        assert out["ending"] == "limit" and out["answer"].startswith("وصلت إلى حد 10 دقيقة")
+    finally:
+        graph.CONTEXTS.pop("t-limit", None)
 
 
 def test_answer_from_pages_must_pass_the_check(site_url):

@@ -70,6 +70,9 @@ class Task(Base):
     takeover: Mapped[str | None] = mapped_column(String(12), nullable=True)
     # The live browser's size the person picked ("900p", see browser.session.DISPLAY_SIZES). None: the default.
     display: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    # How a task that did not finish ended: "limit" (it ran out of steps or time; the answer has what it found so
+    # far), else None. The page says "Partial answer" for these instead of "Failed".
+    ending: Mapped[str | None] = mapped_column(String(12), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -252,6 +255,7 @@ def task_dict(t: Task) -> dict:
         "error": t.error, "paused": bool(t.pause_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
         "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
         "user_id": t.user_id, "takeover": t.takeover, "display": t.display,
+        "ending": t.ending,
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,

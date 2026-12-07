@@ -78,7 +78,7 @@ def task_finished(trace) -> Feedback:
 def within_step_budget(trace) -> Feedback:
     out = _outcome(trace)
     steps = int(out.get("steps") or 0)
-    ran_out = steps >= settings.max_steps or str(out.get("answer") or "").startswith("Stopped after")
+    ran_out = steps >= settings.max_steps or str(out.get("answer") or "").startswith(("Stopped after", "I reached the"))
     return Feedback(value=not ran_out, rationale=f"{steps} steps of {settings.max_steps}."
                     + (" It ran out of steps before finishing." if ran_out else ""))
 

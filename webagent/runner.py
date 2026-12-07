@@ -380,7 +380,8 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
             status = "cancelled"
         answer = result.get("answer") or ("Cancelled by the person." if status == "cancelled" else "No answer.")
         sources = result.get("sources") or []
-        db.update_task(task_id, status=status, answer=answer, sources=sources,
+        ending = result.get("ending") if status == "failed" else None
+        db.update_task(task_id, status=status, answer=answer, sources=sources, ending=ending,
                        error=None if status == "done" else answer)
         if task.get("watch_id"):
             db.record_watch_result(task["watch_id"], status, answer)

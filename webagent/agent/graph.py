@@ -81,6 +81,7 @@ class AgentState(TypedDict, total=False):
     rejected: list[dict]      # actions the person said no to: {key, what}
     repeat_rejects: int       # times the agent tried a rejected action again
     salvaged: bool            # the answer was written from the notes after the agent got stuck
+    ending: str               # "limit": stopped at the step or time limit (the page shows "Partial answer")
     login_failed: list[str]   # sites whose login the person could not save: do not ask again
     tool_groups: list[str]    # extra tool groups switched on for this task (see tools.GROUPS)
     second_look: bool         # a "nothing new" answer was sent back once for a fresh read
@@ -676,13 +677,11 @@ def _decide(state: AgentState, config) -> dict:
         last = None if state.get("salvaged") else _salvage(ctx, state)
         if last:
             return {**last, "pending": None}
-        return {"status": "failed", "pending": None,
-                "answer": (f"توقفت بعد {ctx.max_steps} خطوة دون إنهاء المهمة. " if _arabic(state) else
-                           f"Stopped after {ctx.max_steps} steps without finishing. ") + _notes_summary(state)}
+        return {"status": "failed", "pending": None, "ending": "limit",
+                "answer": _limit_text(state, steps=ctx.max_steps)}
     if time.time() - state.get("started", time.time()) > ctx.max_seconds:
-        return {"status": "failed", "pending": None,
-                "answer": (f"توقفت بعد {ctx.max_seconds // 60} دقيقة دون إنهاء المهمة. " if _arabic(state) else
-                           f"Stopped after {ctx.max_seconds // 60} minutes without finishing. ") + _notes_summary(state)}
+        return {"status": "failed", "pending": None, "ending": "limit",
+                "answer": _limit_text(state, minutes=ctx.max_seconds // 60)}
 
     browser = ctx.browser
     # After a worker restart the browser is new: go back to where the task was.
@@ -890,6 +889,23 @@ def _invalid_call_hint(offered: set[str]) -> str:
 def _arabic(state: AgentState) -> bool:
     """The person wrote the task in Arabic: the system's own messages to them are in Arabic too."""
     return len(re.findall(r"[ء-ي]", state.get("task") or "")) >= 3
+
+
+def _limit_text(state: AgentState, steps: int | None = None, minutes: int | None = None) -> str:
+    """The answer when the task ran out of steps or time: what it reached and what it found, not a failure."""
+    notes = (state.get("notes") or [])[-6:]
+    ar = _arabic(state)
+    if steps:
+        limit = f"حد {steps} خطوة" if ar else f"the {steps}-step limit"
+    else:
+        limit = f"حد {minutes} دقيقة" if ar else f"the {minutes}-minute limit"
+    if not notes:
+        return (f"وصلت إلى {limit} قبل إنهاء المهمة، ولم أجد بعد ما أعرضه. يمكنك أن تطلب مني المتابعة."
+                if ar else f"I reached {limit} before finishing and have nothing to report yet. "
+                           "You can ask me to continue.")
+    found = "\n".join(f"- {n['fact']} ({n['source']})" for n in notes)
+    return ((f"وصلت إلى {limit} قبل إنهاء المهمة. هذا ما وجدته حتى الآن:\n" if ar else
+             f"I reached {limit} before finishing. Here is what I found so far:\n") + found)
 
 
 def _notes_summary(state: AgentState) -> str:
@@ -2093,7 +2109,11 @@ def check(state: AgentState, config) -> dict:
             out["sources"] = list(dict.fromkeys(n["source"] for n in state.get("notes") or [] if n.get("source")))[:5]
     elif state.get("salvaged"):  # the answer from the notes was not good enough: stop honestly
         out["status"] = "failed"
-        out["answer"] = _give_up_text(state)
+        if state.get("step_count", 0) >= ctx.max_steps:   # salvaged at the step limit: a partial answer
+            out["ending"] = "limit"
+            out["answer"] = _limit_text(state, steps=ctx.max_steps)
+        else:
+            out["answer"] = _give_up_text(state)
     elif checks >= MAX_CHECKS:
         out["status"] = "done"
         out["answer"] = (state.get("answer") or "") + f"\n\n(Note: the automatic check was not fully satisfied: {data.get('problem')})"

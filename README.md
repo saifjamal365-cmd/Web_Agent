@@ -261,6 +261,12 @@ docker compose up -d --scale worker=3     # more browsers in parallel
 ```
 
 Services: `api` (:8020), `worker` (Celery + Chromium), `beat` (watches), `redis`, `postgres` (pgvector), `mlflow` (:5000).
+Server guide: [DEPLOY.md](DEPLOY.md).
+
+## Run it on a server without Docker
+
+One program (`WA_INLINE=1`, SQLite) kept running by systemd, for a small team: [DEPLOY_NO_DOCKER.md](DEPLOY_NO_DOCKER.md).
+Update with one command, which always restarts the app: `scripts/update_server.sh`.
 
 ## Tests
 

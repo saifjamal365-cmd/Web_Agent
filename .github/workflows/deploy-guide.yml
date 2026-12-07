@@ -69,7 +69,7 @@ jobs:
       - name: "9. Update with scripts/update_server.sh (sudo rule, new commit, restart)"
         run: |
           echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart web-agent' | sudo tee /etc/sudoers.d/web-agent
-          sudo chmod 440 /etc/sudoers.d/web-agent && sudo visudo -c
+          sudo chmod 440 /etc/sudoers.d/web-agent && sudo visudo -cf /etc/sudoers.d/web-agent
           before=$(systemctl show -p MainPID --value web-agent)
           git clone -q /tmp/origin.git /tmp/dev && cd /tmp/dev
           echo "# guide check" >> README.md

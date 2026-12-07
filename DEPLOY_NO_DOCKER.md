@@ -215,7 +215,7 @@ that one command:
 ```bash
 echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart web-agent' | sudo tee /etc/sudoers.d/web-agent
 sudo chmod 440 /etc/sudoers.d/web-agent
-sudo visudo -c        # must say "parsed OK"
+sudo visudo -cf /etc/sudoers.d/web-agent     # must say "parsed OK"
 ```
 
 **Automatic deploy from GitHub (optional).** `.github/workflows/ci.yml` deploys after the tests pass on

@@ -104,7 +104,10 @@ def test_live_picture_is_sharper_than_the_agents_and_streams_frames(browser, tmp
         assert b._cast is not None                                         # its frames are streamed
         before = path.stat().st_mtime_ns
         b.page.evaluate("document.body.style.background = 'rgb(200, 30, 30)'")
-        b.page.wait_for_timeout(800)                                      # a browser call: frames arrive
+        for _ in range(25):   # a browser call lets frames arrive; a slow CI machine needs more than 0.8 s
+            b.page.wait_for_timeout(200)
+            if path.stat().st_mtime_ns != before:
+                break
         assert path.stat().st_mtime_ns != before
     finally:
         b.close()

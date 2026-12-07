@@ -49,17 +49,13 @@
   .tobar.active { background: var(--sky-soft); border-color: #8CC0EA; color: var(--sky-ink); font-weight: 500; }
   .tobar.wait { background: var(--sun); border-color: var(--sun-line); color: var(--sun-ink); }
   .tobar input { flex: 1 1 180px; min-width: 0; border: 1px solid #8CC0EA; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; }
-  /* Display size: the live browser's size, picked by the person */
-  .sizebar { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: var(--radius-s);
-             background: var(--card); border: 1px solid var(--line); font-size: 13px; }
-  .sizebar .lbl { font-weight: 600; }
-  .sizebar .sizes { display: flex; gap: 6px; flex-wrap: wrap; }
-  .sizebar .sizes button { font: inherit; font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 999px; cursor: pointer;
-                           border: 1.5px solid var(--green); background: transparent; color: var(--green-dark); }
-  .sizebar .sizes button:hover { background: var(--green-soft); }
-  .sizebar .sizes button.on { background: var(--green); color: #fff; }
-  .sizebar .sizes button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
-  .sizebar .cur { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  /* Enlarge: the live browser over the whole window (Esc or the button to go back) */
+  .screen .grow { position: absolute; top: 10px; right: 10px; z-index: 2; width: 36px; height: 36px; border-radius: 12px; border: 0;
+                  background: rgba(17,16,17,.78); color: var(--cream); font-size: 18px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+  .screen .grow:hover { background: rgba(17,16,17,.95); }
+  .screen .grow:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+  .screen.big { position: fixed; inset: 12px; z-index: 40; max-height: none; aspect-ratio: auto !important; box-shadow: 0 0 0 100vmax rgba(17,16,17,.72); }
+  .screen.big .now { left: 50%; right: auto; transform: translateX(-50%); max-width: min(900px, calc(100% - 24px)); }
   .screen.control { outline: 3px solid #2F8FE0; outline-offset: 2px; cursor: crosshair; }
   .screen.control .now { display: none; }
   .screen:focus { outline: none; } .screen.control:focus { outline: 3px solid #2F8FE0; }
@@ -94,7 +90,7 @@
   .loginstate { font-size: 13px; margin-top: 6px; } .loginstate.ok { color: var(--green-dark); font-weight: 600; }
   .loginstate.wait { color: var(--sun-ink); font-weight: 600; } .loginstate.bad { color: var(--bad); font-weight: 600; }
 
-  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.25fr); gap: 18px;
+  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.6fr); gap: 18px;
          padding: 18px max(18px, env(safe-area-inset-right)) 18px max(18px, env(safe-area-inset-left)); height: calc(100vh - 56px); }
   .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 14px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
@@ -136,7 +132,7 @@
   .ans svg.line .axis { stroke: var(--line2); }
   .ans svg.line text { fill: var(--muted); font-size: 11px; }
   /* Chats: the list of conversations (left), and actions under each message */
-  main.withlist { grid-template-columns: 270px minmax(320px, 1fr) minmax(400px, 1.2fr); }
+  main.withlist { grid-template-columns: 250px minmax(320px, 1fr) minmax(400px, 1.6fr); }
   .chats { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
   .chats .top { display: flex; gap: 8px; align-items: center; padding: 14px 14px 10px; }
   .chats .top h4 { margin: 0; font-size: 12px; letter-spacing: 1px; color: var(--muted); flex: 1; }
@@ -173,7 +169,7 @@
   .editbox .note { flex: 1 1 200px; font-size: 12px; color: var(--muted); }
   header button.on { border-color: var(--green); color: #8FE0AF; }
   @media (max-width: 1100px) {
-    main.withlist { grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.25fr); }
+    main.withlist { grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.6fr); }
     main.withlist .chats { position: fixed; left: 0; top: 0; bottom: 0; width: min(320px, 86vw); z-index: 30; border-radius: 0 var(--radius) var(--radius) 0;
                            box-shadow: 0 16px 40px rgba(17,16,17,.25); padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); } }
   @media (max-width: 900px) { main.withlist { grid-template-columns: minmax(0, 1fr); } }
@@ -201,10 +197,10 @@
   .btn:disabled { opacity: .5; cursor: default; }
   .chatwrap { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 
-  .screen { position: relative; aspect-ratio: 1280 / 860; max-height: 44vh; flex-shrink: 0; background: var(--night); border-radius: var(--radius); overflow: hidden; }
+  .screen { position: relative; aspect-ratio: 1280 / 860; max-height: 58vh; flex-shrink: 0; background: var(--night); border-radius: var(--radius); overflow: hidden; }
   .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .screen .ph { position: absolute; inset: 0; display: grid; place-items: center; color: #B9B6AC; font-size: 14px; padding: 20px; text-align: center; }
-  .screen .url { position: absolute; left: 12px; right: 12px; top: 12px; background: rgba(17,16,17,.78); color: var(--cream); font-size: 12px; padding: 5px 12px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .screen .url { position: absolute; left: 12px; right: 56px; top: 12px; background: rgba(17,16,17,.78); color: var(--cream); font-size: 12px; padding: 5px 12px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* What the agent is doing right now, in its own words (later also spoken by the voice). */
   .now { position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; gap: 10px; align-items: center;
          background: rgba(17,16,17,.88); color: var(--cream); padding: 10px 14px; border-radius: 16px; font-size: 14px; }
@@ -332,17 +328,8 @@
   </section>
   <section class="col">
     <div id="askcard" class="ask-card"></div>
-    <div class="sizebar" id="sizebar">
-      <span class="lbl" id="sizelbl">Display size</span>
-      <div class="sizes" role="group" aria-labelledby="sizelbl">
-        <button type="button" data-size="720p" title="1280 × 720">720p</button>
-        <button type="button" data-size="900p" title="1600 × 900">900p</button>
-        <button type="button" data-size="1080p" title="1920 × 1080">1080p</button>
-        <button type="button" data-size="1440p" title="2560 × 1440">1440p</button>
-      </div>
-      <span class="cur" id="sizecur"></span>
-    </div>
     <div class="screen" id="screen" tabindex="-1"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div>
+      <button type="button" class="grow" id="grow" hidden title="Enlarge the live browser" aria-label="Enlarge the live browser" aria-pressed="false">⤢</button>
       <div class="now" id="now" hidden><span class="pulse"></span><span class="tx" id="nowtx"></span><span class="tl" id="nowtool"></span></div></div>
     <div class="tobar" id="tobar" hidden>
       <span class="tx" id="totx"></span>
@@ -705,21 +692,50 @@ $("#resume").onclick = async () => { if (selected) { await api(`api/tasks/${sele
 
 // The live picture and its address belong to ONE task. Live 3 Dec: a finished task showed the address of another
 // task (amazon.eg on a Merriam-Webster task), because a finished task's picture was not reloaded for 10 minutes.
-let shotFor = "";
+// While the task runs, the picture is asked for about 3 times a second: the browser streams its frames while it works,
+// an unchanged picture comes back as 304 (nothing sent), and a new one is drawn only once it is decoded (no flicker).
+let shotFor = "", shotTag = "", shotBusy = false, shotActive = false, shotUrl = "";
+async function loadShot(id) {
+  if (shotBusy || !id || id !== shotFor) return;
+  shotBusy = true;
+  try {
+    const r = await fetch(`api/tasks/${id}/screen`, {cache: "no-store", headers: shotTag ? {"If-None-Match": shotTag} : {}});
+    if (r.status !== 200 || id !== shotFor) return;
+    const tag = r.headers.get("ETag") || "", size = r.headers.get("X-Page-Size") || "";
+    const url = URL.createObjectURL(await r.blob());
+    const pic = new Image(); pic.src = url;
+    try { await pic.decode(); } catch { URL.revokeObjectURL(url); return; }
+    if (id !== shotFor) { URL.revokeObjectURL(url); return; }
+    const img = $("#shot"), old = shotUrl;
+    img.dataset.page = size; img.src = url; shotUrl = url; shotTag = tag;
+    img.hidden = false; $("#ph").hidden = true; $("#grow").hidden = false;
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+  } catch {} finally { shotBusy = false; }
+}
 function updateShot(d) {
   if (!d) return;
   const active = ["running", "paused", "waiting_approval", "waiting_user", "queued"].includes(d.status);
   if (d.id !== shotFor) {   // another task: forget the old picture and address
-    shotFor = d.id; lastShot = 0; $("#shot").hidden = true; $("#ph").hidden = false;
+    shotFor = d.id; shotTag = ""; lastShot = 0; $("#shot").hidden = true; $("#ph").hidden = false; $("#grow").hidden = true;
   }
+  shotActive = active;
+  $("#url").hidden = !d.current_url; $("#url").textContent = d.current_url || "";
   if (!active && lastShot && Date.now() - lastShot < 600000) return;
   lastShot = Date.now();
-  const img = $("#shot"), id = d.id;
-  const probe = new Image();
-  probe.onload = () => { if (shotFor !== id) return; img.src = probe.src; img.hidden = false; $("#ph").hidden = true; };
-  probe.src = `api/tasks/${d.id}/screen?t=${Date.now()}`;
-  $("#url").hidden = !d.current_url; $("#url").textContent = d.current_url || "";
+  loadShot(d.id);
 }
+setInterval(() => { if (shotActive && !document.hidden) loadShot(shotFor); }, 300);
+
+// Enlarge: the live browser over the whole window. The button or Esc goes back (while you drive it, Esc goes to the page).
+function setBig(on) {
+  $("#screen").classList.toggle("big", on);
+  const b = $("#grow"), tip = on ? "Back to the normal size (Esc)" : "Enlarge the live browser";
+  b.textContent = on ? "✕" : "⤢"; b.title = tip; b.setAttribute("aria-label", tip); b.setAttribute("aria-pressed", on ? "true" : "false");
+}
+$("#grow").onclick = e => { e.stopPropagation(); setBig(!$("#screen").classList.contains("big")); e.currentTarget.blur(); };
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("#screen").classList.contains("big") && TO.state !== "active") setBig(false);
+});
 
 async function refresh() {
   const v = view;
@@ -746,7 +762,6 @@ async function refresh() {
       detail = d; renderDetail(detail); updateShot(detail); voiceWatch(detail);
     }
     renderTakeover(selected ? detail : null);
-    renderSizes(selected ? detail : null);
   } catch (e) { console.warn(e); }
 }
 
@@ -761,7 +776,7 @@ $("#ask").onsubmit = async e => {
       conv = w.conversation_id; if (w.started_task) selected = w.started_task;
       $("#every").value = "0";
     } else {
-      const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null, display: sizePref() || null})});
+      const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
       conv = t.conversation_id; selected = t.id;
     }
     view++; saveConv();
@@ -792,7 +807,7 @@ $("#cancel").onclick = async () => { if (selected) { await api(`api/tasks/${sele
 // Empty the right side (no task selected).
 function clearDetail() {
   selected = null; detail = null; chatSig = ""; $("#askcard").dataset.key = ""; MSG.edit = MSG.confirm = null;
-  shotFor = ""; $("#url").hidden = true; $("#url").textContent = "";
+  shotFor = ""; shotActive = false; $("#grow").hidden = true; setBig(false); $("#url").hidden = true; $("#url").textContent = "";
   $("#shot").hidden = true; $("#ph").hidden = false; $("#now").hidden = true; $("#say").hidden = true; $("#pause").hidden = true; $("#resume").hidden = true; $("#cancel").hidden = true;
   $("#steps").innerHTML = ""; $("#plan").innerHTML = ""; $("#downloads").innerHTML = ""; $("#tstatus").innerHTML = ""; $("#tinfo").textContent = ""; $("#askcard").style.display = "none";
 }
@@ -1508,19 +1523,18 @@ async function giveBack(id) {
 }
 $("#tobtn").onclick = () => { if (TO.task) (TO.state ? giveBack : takeOver)(TO.task); };
 
-function shotNow(id) {
-  const probe = new Image();
-  probe.onload = () => { if (TO.task === id) { $("#shot").src = probe.src; $("#shot").hidden = false; $("#ph").hidden = true; } };
-  probe.src = `api/tasks/${id}/screen?t=${Date.now()}`;
-}
-// Where on the page you clicked: the picture is the page at 1 pixel = 1 CSS pixel, drawn to fit (object-fit: contain).
+function shotNow(id) { if (id === shotFor) loadShot(id); }
+// Where on the page you clicked: the picture is drawn to fit (object-fit: contain), and may be sharper than the page
+// (X-Page-Size: the page's size in its own pixels, which clicks use).
 function pagePoint(e) {
   const img = $("#shot");
   if (img.hidden || !img.naturalWidth) return null;
   const r = img.getBoundingClientRect(), nw = img.naturalWidth, nh = img.naturalHeight;
   const k = Math.min(r.width / nw, r.height / nh), ox = (r.width - nw * k) / 2, oy = (r.height - nh * k) / 2;
   const x = (e.clientX - r.left - ox) / k, y = (e.clientY - r.top - oy) / k;
-  return x < 0 || y < 0 || x > nw || y > nh ? null : {x: Math.round(x), y: Math.round(y)};
+  if (x < 0 || y < 0 || x > nw || y > nh) return null;
+  const [pw, ph] = (img.dataset.page || "").split("x").map(Number);
+  return {x: Math.round(pw ? x * pw / nw : x), y: Math.round(ph ? y * ph / nh : y)};
 }
 function flushText() {
   if (TO.text) { TO.q.push({type: "text", text: TO.text}); TO.text = ""; }
@@ -1577,39 +1591,11 @@ tt.addEventListener("keydown", e => {
 });
 tt.addEventListener("input", () => { if (tt.value) { TO.text += tt.value; tt.value = ""; kick(); } });
 
-// ---------------------------------------------------------------- display size of the live browser
-// Your choice is kept in this browser and used for your next tasks. On a task that runs, the agent's browser
-// changes size before its next step (at once while it waits for you or you drive it).
-const SIZES = {"720p": [1280, 720], "900p": [1600, 900], "1080p": [1920, 1080], "1440p": [2560, 1440]};
-function sizePref() { try { const v = localStorage.getItem("wa.display") || ""; return SIZES[v] ? v : ""; } catch { return ""; } }
-function setSizePref(v) { try { localStorage.setItem("wa.display", v); } catch {} }
-const liveTask = d => !!d && ["running", "paused", "waiting_approval", "waiting_user", "queued"].includes(d.status);
-function renderSizes(d) {
-  const on = liveTask(d) ? (d.display || "") : sizePref();
-  document.querySelectorAll("#sizebar [data-size]").forEach(b => {
-    b.classList.toggle("on", b.dataset.size === on); b.setAttribute("aria-pressed", b.dataset.size === on ? "true" : "false");
-  });
-  const img = $("#shot");
-  const cur = !img.hidden && img.naturalWidth ? `Current: ${img.naturalWidth}×${img.naturalHeight}`
-            : on ? `Next task: ${SIZES[on][0]}×${SIZES[on][1]}` : "Default: 1280×860";
-  if ($("#sizecur").textContent !== cur) $("#sizecur").textContent = cur;
-}
-document.querySelectorAll("#sizebar [data-size]").forEach(b => b.onclick = async () => {
-  const size = b.dataset.size;
-  setSizePref(size);
-  if (liveTask(detail) && detail.id === selected) {
-    try { await api(`api/tasks/${detail.id}/display`, {method: "POST", body: JSON.stringify({size})}); detail.display = size; }
-    catch (e) { alert(e.message); }
-  }
-  renderSizes(selected ? detail : null);
-});
-// The picture keeps its own shape (a 1440p page is wider than the default one), and the size label follows it.
+// The box keeps the picture's own shape.
 $("#shot").addEventListener("load", () => {
   const img = $("#shot");
   if (img.naturalWidth && img.naturalHeight) $("#screen").style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
-  renderSizes(selected ? detail : null);
 });
-renderSizes(null);
 
 var waitingAll = [], chatSig = "", agentEdge = false;
 const signedIn = () => $("#authbox").hidden;

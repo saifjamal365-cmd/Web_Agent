@@ -5,6 +5,7 @@ The page is shown to the model as a short list of elements. Each element gets a 
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -1059,7 +1060,7 @@ def display_viewport(name: str | None) -> tuple[int, int]:
 class BrowserSession:
     def __init__(self, task_id: str = "local", *, headless: bool = True, channel: str | None = None,
                  live_dir: Path | None = None, viewport=DEFAULT_VIEWPORT, downloads_dir: Path | None = None,
-                 sessions_dir: Path | None = None, cdp: str | None = None):
+                 sessions_dir: Path | None = None, cdp: str | None = None, live_scale: float = 1.0):
         self.task_id = task_id
         # cdp: work in tabs of an Edge window that is already open (the agent's Edge, where the person signed in
         # themselves). Only this session's own tabs are used and closed; the window stays open.
@@ -1073,6 +1074,12 @@ class BrowserSession:
         self.headless = headless
         self.channel = channel
         self.live_dir = Path(live_dir) / task_id if live_dir else None
+        # The live picture is drawn at this many screen pixels per page pixel (sharper when enlarged). The
+        # page itself keeps its size, and the agent's own screenshots stay at 1 (scale="css").
+        self.live_scale = min(max(float(live_scale or 1), 1.0), 2.0) if self.live_dir else 1.0
+        self._cast = self._cast_page = None   # the frame stream of the live picture (see _follow_live)
+        self._cast_at = 0.0
+        self._live_size: tuple | None = None
         self.viewport = tuple(viewport)
         self._resized = False   # the person picked another size while it ran: new tabs get it too
         self._pw = self._browser = self._context = None
@@ -1119,7 +1126,7 @@ class BrowserSession:
         state = load_sessions(self.sessions_dir) if self.sessions_dir else None
         self._context = self._browser.new_context(
             viewport={"width": self.viewport[0], "height": self.viewport[1]}, locale="en-US",
-            accept_downloads=bool(self.downloads_dir), storage_state=state)
+            device_scale_factor=self.live_scale, accept_downloads=bool(self.downloads_dir), storage_state=state)
         self._context.set_default_timeout(15000)
         self._context.on("page", self._on_page)
 
@@ -1184,6 +1191,7 @@ class BrowserSession:
             pass
 
     def close(self) -> None:
+        self._stop_cast()
         if self.cdp:  # the agent's Edge: close only our tabs, leave the window (and its sign-ins) open
             for p in self.pages:
                 try:
@@ -1754,7 +1762,7 @@ class BrowserSession:
                     return data
             except Exception:
                 pass
-        return self.page.screenshot(type="jpeg", quality=quality, full_page=full_page, timeout=15000)
+        return self.page.screenshot(type="jpeg", quality=quality, full_page=full_page, scale="css", timeout=15000)
 
     def picture_shot(self, ref: str = "", wait_ms: int = 3000) -> bytes | None:
         """A screenshot of ONE picture, cut out of the page: the element `ref` (or the picture inside it, for a link
@@ -1772,17 +1780,17 @@ class BrowserSession:
                 if tag in ("IMG", "SVG", "CANVAS") or inner.count():
                     target = loc if tag in ("IMG", "SVG", "CANVAS") else inner.first
                     target.scroll_into_view_if_needed(timeout=5000)
-                    return target.screenshot(type="jpeg", quality=85, timeout=10000)
+                    return target.screenshot(type="jpeg", quality=85, scale="css", timeout=10000)
                 # a text link (a product title): cut out its small card, so small pictures in it (star ratings,
                 # badges) are seen big. Server eval 3 Dec: a look at the whole books page counted 5 stars, not 3.
                 loc.scroll_into_view_if_needed(timeout=5000)
                 card = loc.evaluate_handle(CARD_JS, timeout=3000).as_element()
-                return (card or loc.element_handle(timeout=3000)).screenshot(type="jpeg", quality=85, timeout=10000)
+                return (card or loc.element_handle(timeout=3000)).screenshot(type="jpeg", quality=85, scale="css", timeout=10000)
             deadline = time.time() + wait_ms / 1000
             while True:   # an image viewer loads the full picture a moment after the click
                 el = self.page.evaluate_handle(BIGGEST_PICTURE_JS).as_element()
                 if el is not None:
-                    return el.screenshot(type="jpeg", quality=85, timeout=10000)
+                    return el.screenshot(type="jpeg", quality=85, scale="css", timeout=10000)
                 if time.time() >= deadline:
                     return None
                 self.page.wait_for_timeout(300)
@@ -1801,20 +1809,82 @@ class BrowserSession:
         except Exception:
             return None
 
+    LIVE_QUALITY = 82   # the live picture's JPEG quality (the agent's own screenshots keep theirs)
+
     def save_live(self) -> Path | None:
+        """The live picture (`latest.jpg`, with the page's size in `latest.size`), sharp, and its frame stream
+        moved to the tab in use."""
         if not self.live_dir:
             return None
         try:
-            self.live_dir.mkdir(parents=True, exist_ok=True)
-            data = self.screenshot()
-            tmp = self.live_dir / "latest.tmp"
-            tmp.write_bytes(data)
-            target = self.live_dir / "latest.jpg"
-            tmp.replace(target)
-            return target
+            data = None
+            if self.live_source is not None:  # the desktop app the agent is using
+                try:
+                    data = self.live_source()
+                except Exception:
+                    data = None
+            if not data:
+                data = self.page.screenshot(type="jpeg", quality=self.LIVE_QUALITY, scale="device", timeout=15000)
+            target = self._write_live(data)
         except Exception as exc:  # live view must never stop a task
             log.debug("live screenshot failed: %s", exc)
             return None
+        self._follow_live()
+        return target
+
+    def _write_live(self, data: bytes) -> Path:
+        self.live_dir.mkdir(parents=True, exist_ok=True)
+        if self._live_size != self.viewport:   # for clicks on the picture when it is drawn sharper than the page
+            (self.live_dir / "latest.size").write_text(f"{self.viewport[0]}x{self.viewport[1]}", encoding="utf-8")
+            self._live_size = self.viewport
+        tmp = self.live_dir / "latest.tmp"
+        tmp.write_bytes(data)
+        target = self.live_dir / "latest.jpg"
+        tmp.replace(target)
+        return target
+
+    def _follow_live(self) -> None:
+        """Stream the tab in use into the live picture (Chromium's screencast), so the page shows it loading,
+        scrolling and being typed into, not one picture per step. Frames come while the browser works for the
+        agent; while the agent thinks, the last one stays. A frame stream that fails only loses those frames."""
+        if not self.live_dir or self.live_source is not None or self._context is None:
+            return
+        try:
+            page = self.page
+            if self._cast is not None and self._cast_page is page and not page.is_closed():
+                return
+            self._stop_cast()
+            cast = self._context.new_cdp_session(page)
+            cast.on("Page.screencastFrame", lambda event, c=cast: self._on_frame(c, event))
+            cast.send("Page.startScreencast", {"format": "jpeg", "quality": self.LIVE_QUALITY, "everyNthFrame": 3})
+            self._cast, self._cast_page = cast, page
+        except Exception as exc:
+            log.debug("live frame stream not started: %s", exc)
+            self._cast = self._cast_page = None
+
+    def _on_frame(self, cast, event: dict) -> None:
+        try:   # Chromium sends the next frame only after this one is acknowledged
+            cast.send("Page.screencastFrameAck", {"sessionId": event.get("sessionId")})
+        except Exception:
+            return
+        now = time.time()
+        if cast is not self._cast or self.live_source is not None or now - self._cast_at < 0.12:
+            return
+        self._cast_at = now
+        try:
+            self._write_live(base64.b64decode(event.get("data") or ""))
+        except Exception:   # the page is reading the last picture right now (Windows): the next frame comes soon
+            pass
+
+    def _stop_cast(self) -> None:
+        cast, self._cast, self._cast_page = self._cast, None, None
+        if cast is None:
+            return
+        try:
+            cast.send("Page.stopScreencast")
+            cast.detach()
+        except Exception:
+            pass
 
     # -------------------------------------------------------------- act
     def goto(self, url: str) -> str:

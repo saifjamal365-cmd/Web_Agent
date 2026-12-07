@@ -1,0 +1,89 @@
+# Follows DEPLOY_NO_DOCKER.md on a clean Ubuntu 24.04 (with systemd), when the guide or its files change:
+# install, start the service, check /api/health, update with scripts/update_server.sh, and a crash restart.
+name: No-Docker guide
+
+on:
+  pull_request:
+    paths: ["DEPLOY_NO_DOCKER.md", "deploy/**", "scripts/update_server.sh", "requirements.txt",
+            ".github/workflows/deploy-guide.yml"]
+  workflow_dispatch:
+
+jobs:
+  guide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: "2. Prepare the server: packages and the deploy user"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 python3-venv python3-pip git libatomic1 curl
+          sudo adduser --disabled-password --gecos "" deploy
+          python3 --version
+
+      - name: "3. Get the code (a local git origin stands in for GitHub)"
+        run: |
+          sudo git config --system --add safe.directory '*'   # test machine only: repos of other users
+          git -C "$GITHUB_WORKSPACE" checkout -q -B main
+          git clone -q --bare "$GITHUB_WORKSPACE" /tmp/origin.git
+          chmod -R a+rX /tmp/origin.git
+          sudo -u deploy git clone -q /tmp/origin.git /home/deploy/webagent
+
+      - name: "4. Python packages and the browser"
+        working-directory: /home/deploy/webagent
+        run: |
+          sudo -u deploy python3 -m venv .venv
+          sudo -u deploy .venv/bin/pip install -q --upgrade pip
+          sudo -u deploy .venv/bin/pip install -q -r requirements.txt
+          sudo .venv/bin/playwright install-deps chromium > /dev/null
+          for i in 1 2 3; do sudo -u deploy .venv/bin/playwright install chromium && break; sleep 10; done
+          sudo -u deploy .venv/bin/python -c "
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b = p.chromium.launch(); pg = b.new_page(); pg.set_content('<h1>ok</h1>')
+              print('chromium for deploy:', pg.inner_text('h1')); b.close()"
+
+      - name: "5. The .env (a fake key: the check never calls the model)"
+        working-directory: /home/deploy/webagent
+        run: |
+          sudo -u deploy cp .env.server.example .env
+          sudo chmod 600 .env
+          sudo sed -i -e 's/^GROQ_API_KEY=.*/GROQ_API_KEY=gsk_fake_key_for_the_guide_check_only_0000000000000000/' \
+                      -e '/^POSTGRES_PASSWORD=/d' -e 's/^WA_INLINE=0/WA_INLINE=1/' .env
+
+      - name: "7. The systemd service"
+        run: |
+          sudo cp /home/deploy/webagent/deploy/web-agent.service /etc/systemd/system/web-agent.service
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now web-agent
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8020/api/health > health.json && break; sleep 2; done
+          systemctl is-active web-agent
+          python3 -c "import json; h = json.load(open('health.json')); print(h); \
+            assert h['db_engine'] == 'sqlite' and h['queue_mode'].startswith('inline'), h"
+
+      - name: "9. Update with scripts/update_server.sh (sudo rule, new commit, restart)"
+        run: |
+          echo 'deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart web-agent' | sudo tee /etc/sudoers.d/web-agent
+          sudo chmod 440 /etc/sudoers.d/web-agent && sudo visudo -c
+          before=$(systemctl show -p MainPID --value web-agent)
+          git clone -q /tmp/origin.git /tmp/dev && cd /tmp/dev
+          echo "# guide check" >> README.md
+          git -c user.email=ci@example.com -c user.name=ci commit -qam "test update"
+          git push -q origin HEAD:main && chmod -R a+rX /tmp/origin.git
+          cd /home/deploy/webagent && sudo -u deploy scripts/update_server.sh
+          after=$(systemctl show -p MainPID --value web-agent)
+          echo "service PID before $before, after $after"
+          [ "$before" != "$after" ]
+          sudo -u deploy git log --oneline -1 | grep -q "test update"
+
+      - name: "A crash: systemd starts the app again"
+        run: |
+          sudo kill -9 "$(systemctl show -p MainPID --value web-agent)"
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8020/api/health > /dev/null && break; sleep 2; done
+          systemctl is-active web-agent
+          curl -fs http://127.0.0.1:8020/api/health > /dev/null && echo "back after the crash"
+
+      - name: Logs if something failed
+        if: failure()
+        run: sudo journalctl -u web-agent -n 80 --no-pager

@@ -225,7 +225,7 @@ class Delegate(BaseModel):
     """Split a big research task into independent parts, each done by a helper agent with its own browser
     (for example one helper per product to compare). Each part must make sense alone. Helpers only look things
     up: they never buy, send or change anything. You get each helper's answer and sources."""
-    tasks: list[str] = Field(description="2 to 4 independent sub-tasks, each a full sentence")
+    tasks: list[str] = Field(description="2 to 6 independent sub-tasks, each a full sentence (more are grouped)")
     why: str = WHY
 
 
@@ -276,7 +276,7 @@ class MoreTools(BaseModel):
     """Get extra tools for this task (they stay available until the end). Groups: tables (read_table: data
     tables as rows and columns), forms (fill_form: fill many fields in one step), files (list_files; read_file for
     PDF, Word, Excel, CSV; upload_file), login (use the person's own login for a website), helpers (delegate the
-    parts of a big research task to 2-4 helper agents), desktop (Windows apps: Notepad, Calculator, Excel, Word,
+    parts of a big research task to 2-6 helper agents), desktop (Windows apps: Notepad, Calculator, Excel, Word,
     Paint)."""
     groups: list[GroupName] = Field(description="One or more group names")
     why: str = WHY
@@ -347,7 +347,7 @@ GROUP_HELP = {
     "forms": "forms (fill_form: fill many fields in one step)",
     "files": "files (list_files; read_file for PDF, Word, Excel, CSV; upload_file)",
     "login": "login (use the person's own login for a website)",
-    "helpers": "helpers (delegate the parts of a big research task to 2-4 helper agents)",
+    "helpers": "helpers (delegate the parts of a big research task to 2-6 helper agents)",
     "desktop": "desktop (Windows apps: Notepad, Calculator, Excel, Word, Paint)",
 }
 

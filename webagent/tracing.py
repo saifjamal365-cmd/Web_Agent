@@ -46,6 +46,7 @@ _quiet: contextvars.ContextVar[bool] = contextvars.ContextVar("wa_trace_quiet", 
 ROLES = {
     "recall": "memory",
     "plan": "planner (gpt-oss)",
+    "split": "splitter (gpt-oss + code): one helper agent per part",
     "decide": "brain (gpt-oss)",
     "gate": "safety gate (code)",
     "execute": "hands (browser and tools)",
@@ -192,6 +193,9 @@ def _says(name: str, state: dict, delta: dict) -> str:
         return f"found {len(d.get('lessons') or [])} lessons from earlier tasks"
     if name == "plan":
         return "plan: " + " | ".join(str(p) for p in d.get("plan") or [])[:400]
+    if name == "split":
+        return ("not split: one agent does the task" if not d.get("helper_parts") else
+                f"{len(d['helper_parts'])} helpers did the parts: " + " | ".join(d["helper_parts"])[:400])
     if name == "decide":
         p = d.get("pending")
         if p:

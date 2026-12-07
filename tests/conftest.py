@@ -61,8 +61,9 @@ def ref_for(page: str, name: str, role: str | None = None) -> str:
 class FakeLLM:
     """Scripted model. `script` is a list of (tool_name, args or callable(page_text) -> args)."""
 
-    def __init__(self, script, check_ok=True, salvage="", page_salvage=""):
+    def __init__(self, script, check_ok=True, salvage="", page_salvage="", parts=None):
         self.script = list(script)
+        self.parts = parts or []  # what the splitter answers: the parts for helper agents ([] = no split)
         self.check_ok = check_ok
         self.salvage = salvage  # the answer written from the notes when the agent gives up
         self.page_salvage = page_salvage  # ... and from the pages it saw (the first page shown is the source)
@@ -72,8 +73,11 @@ class FakeLLM:
              temperature=0.2, reasoning=None):
         system = messages[0]["content"] if isinstance(messages[0]["content"], str) else ""
         user = messages[-1]["content"] if isinstance(messages[-1]["content"], str) else ""
-        self.calls.append({"json": json_mode, "user": user})
+        self.calls.append({"json": json_mode, "user": user, "system": system,
+                           "tools": [(t.get("function") or t).get("name") for t in tools or []]})
         if json_mode:
+            if "SEPARATE parts" in system:
+                return Reply(text=json.dumps({"parts": self.parts, "combine": "one line per item"}), tokens=5)
             if "plan a web task" in system:
                 return Reply(text='{"plan": ["Open the shop", "Find the item", "Answer"]}', tokens=10)
             if "check the final answer" in system:

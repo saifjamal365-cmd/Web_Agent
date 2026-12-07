@@ -98,7 +98,7 @@ class Settings:
     desktop: bool = field(default_factory=lambda: _env("WA_DESKTOP", "1" if sys.platform == "win32" else "0") == "1")
     desktop_apps: list[str] = field(default_factory=lambda: _list("WA_DESKTOP_APPS") or
                                     ["notepad", "calculator", "paint", "wordpad", "excel", "word"])
-    helpers: int = field(default_factory=lambda: int(_env("WA_MAX_HELPERS", "4")))       # delegate: helper agents
+    helpers: int = field(default_factory=lambda: int(_env("WA_MAX_HELPERS", "6")))       # delegate: helper agents
     helper_steps: int = field(default_factory=lambda: int(_env("WA_HELPER_STEPS", "20")))
     # Optional: a Brave Search API key (free tier). Search sites block automated browsers more and more.
     brave_search_key: str = field(default_factory=lambda: _env("WA_BRAVE_SEARCH_KEY"))

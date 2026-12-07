@@ -1,6 +1,9 @@
 # Deploying the web agent on a server
 
-This guide puts the whole system on one Linux server with Docker:
+This guide puts the whole system on one Linux server with Docker. **No Docker?** For a small team (up to
+about 8 tasks at once), run it as one program with systemd instead: [DEPLOY_NO_DOCKER.md](DEPLOY_NO_DOCKER.md).
+
+With Docker:
 
 | Service | What it is | Reachable from |
 |---|---|---|

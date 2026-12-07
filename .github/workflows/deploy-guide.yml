@@ -12,6 +12,9 @@ jobs:
   guide:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: /tmp   # the deploy user cannot open the runner's own folder
     steps:
       - uses: actions/checkout@v5
 
@@ -20,6 +23,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3 python3-venv python3-pip git libatomic1 curl
           sudo adduser --disabled-password --gecos "" deploy
+          sudo chmod 755 /home/deploy   # test machine only: the runner user reads the deploy user's files
           python3 --version
 
       - name: "3. Get the code (a local git origin stands in for GitHub)"

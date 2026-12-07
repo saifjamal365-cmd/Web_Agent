@@ -213,6 +213,14 @@
   @media (prefers-reduced-motion: reduce) { .now .pulse { animation: none; } }
 
   .ask-card { padding: 16px 18px; border: 1px solid var(--sun-line); background: var(--sun); border-radius: var(--radius); display: none; }
+  .msg .now-l, .msg .now-q { margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .msg .now-q { color: inherit; font-size: 14px; }
+  .ask-card .askmsg { white-space: pre-line; }
+  .chatnote { align-self: center; font-size: 12px; color: var(--muted); padding: 2px 10px; margin: 4px 0; text-align: center; }
+  .ask-card .howto { margin: 10px 0 0; padding-left: 22px; line-height: 1.5; }
+  .ask-card .howto li.did { color: var(--muted); text-decoration: line-through; }
+  .ask-card .howto li.cur { font-weight: 600; }
+  .chatwrap .ask-card { margin: 8px 0; max-height: 45vh; overflow: auto; flex-shrink: 0; }
   .ask-card h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
   .ask-card .what { font-family: var(--mono); font-size: 13px; background: #fff; padding: 8px 10px; border-radius: 12px; margin: 8px 0; }
   .ask-card .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
@@ -301,6 +309,7 @@
   <section class="col">
     <div class="card chatwrap">
       <div id="chat"></div>
+      <div id="askcard" class="ask-card" role="region" aria-label="The agent waits for you"></div>
       <div class="voicebar" id="voicebar" hidden>
         <div class="vstate"><span id="vstate">Listening…</span><span class="sp"></span><button type="button" id="vstop" hidden title="Stop the voice talking (shortcut: Esc)">Stop</button><button type="button" id="vlang" hidden title="Call again in the other language">عربي</button><button type="button" id="vpause" title="Stop the agent hearing you; it keeps working and talking (shortcut: Space)">Pause mic</button><button type="button" id="vmute" title="Stop reading the steps aloud">Narration on</button></div>
         <div class="line" id="vyou" hidden></div>
@@ -323,7 +332,6 @@
     </div>
   </section>
   <section class="col">
-    <div id="askcard" class="ask-card"></div>
     <div class="screen" id="screen" tabindex="-1"><div class="ph" id="ph">The live browser appears here while a task runs.</div><img id="shot" alt="" hidden><div class="url" id="url" hidden></div>
       <button type="button" class="grow" id="grow" hidden title="Enlarge the live browser" aria-label="Enlarge the live browser" aria-pressed="false">⤢</button>
       <div class="now" id="now" hidden><span class="pulse"></span><span class="tx" id="nowtx"></span><span class="tl" id="nowtool"></span></div></div>
@@ -466,6 +474,38 @@ async function health() {
   } catch (e) { $("#health").textContent = "server not reachable"; $("#health").className = "health bad"; }
 }
 
+// What the agent does now, in plain words, for its chat message (user 7 Dec: "the answer is good, but I did not
+// know if it went to search or what exactly": the chat only said "Working on it" and "Needs your reply").
+const DOING = {web_search: "Searching the web", go_to: "Opening a page", click: "Clicking", type: "Typing",
+  fill_form: "Filling the form", read_page: "Reading the page", extract: "Reading the page", read_table: "Reading a table",
+  scroll: "Scrolling", press: "Pressing a key", back: "Going back", switch_tab: "Switching tab", delegate: "Helpers are working",
+  read_sheet: "Reading the sheet", read_file: "Reading a file", download: "Downloading", upload_file: "Uploading a file",
+  note: "Noting what it found", hover: "Pointing at a menu", plan: "Making a plan", split: "Splitting the task"};
+// The agent's questions and your answers, as chat messages (kept per task once its details were loaded).
+const QA = {};
+function talkOf(t) {
+  const d = detail && detail.id === t.id ? detail : null;
+  if (d) QA[t.id] = (d.steps || []).filter(s => (s.tool === "ask_user" && /^The person answered: /.test(s.result || "")) || s.tool === "person")
+    .map(s => s.tool !== "person" ? {q: (s.args || {}).question || "", a: String(s.result).replace(/^The person answered: /, "")}
+      : /^The person took over/.test(s.result || "") ? {note: "You took over the browser, then gave it back."} : {a: s.result || ""});
+  // A take-over is a small note, not something you wrote (user 7 Dec: it showed as a big black message from you).
+  return (QA[t.id] || []).map(x => x.note ? `<div class="chatnote">${esc(x.note)}</div>`
+    : (x.q ? `<div class="msg agent qa" dir="auto">${linkify(x.q)}</div>` : "") + `<div class="msg user" dir="auto">${esc(x.a)}</div>`).join("");
+}
+function nowLine(t) {
+  const d = detail && detail.id === t.id ? detail : null;
+  if (!d) return "";
+  if (d.pending) return "";   // the question itself is in the yellow box just below (only once)
+  const last = (d.steps || []).slice().reverse().find(s => s.why || s.tool === "person");
+  if (!last) return "";
+  if (last.tool === "person") return `<div class="now-l" dir="auto">Got it: ${esc(last.result || "")}</div>`;
+  const what = DOING[last.tool] || "";
+  const arg = last.tool === "web_search" ? (last.args || {}).query : last.tool === "go_to" ? (last.args || {}).url : "";
+  return `<div class="now-l" dir="auto">${what ? `<b>${esc(what)}${arg ? ": " + esc(String(arg).slice(0, 90)) : ""}</b><br>` : ""}${esc(String(last.why || "").slice(0, 220))}</div>`;
+}
+
+const HANDS = /captcha|recaptcha|bot check|robot|verif|human|take over|cloudflare|تحقق|كابتشا|روبوت/i;
+
 function renderChat() {
   const chat = $("#chat");
   if (MSG.edit && chat.querySelector(".editbox")) return;   // keep what you are typing in the edit box
@@ -479,10 +519,10 @@ function renderChat() {
     const body = t.status === "done" || t.status === "failed" || t.status === "cancelled"
       ? `<span class="ans" dir="auto">${richText(t.answer || t.error || "")}</span>`
       : t.status === "queued" ? "Waiting for a free browser…"
-      : t.status === "waiting_user" ? "<b>Needs your reply.</b> Click here and answer on the right."
-      : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Click here and decide on the right."
+      : t.status === "waiting_user" ? "<b>The agent asks you a question.</b> Answer in the yellow box below, or just type in the chat box."
+      : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Decide in the yellow box below." + nowLine(t)
       : t.status === "paused" ? "<b>Paused.</b> Tell it what to do, or press Continue."
-      : "Working on it… (watch the steps on the right)";
+      : "Working on it…" + nowLine(t);
     const src = (t.sources || []).length ? `<div class="meta">Sources: ${(t.sources).map(s => linkify(s)).join(" · ")}</div>` : "";
     const meta = `<div class="meta">${t.steps_count} steps${t.tokens ? " · " + t.tokens.toLocaleString() + " tokens" : ""}</div>`;
     const done = FINAL_ST.includes(t.status);
@@ -494,7 +534,7 @@ function renderChat() {
         ? `<div class="macts user"><span class="ask">Delete this message and its answer?</span><button class="danger" data-delyes="${t.id}">Delete</button><button data-delno>Cancel</button></div>`
         : `<div class="macts user"><button data-edit="${t.id}" title="Change your words and ask again">Edit</button><button data-retry="${t.id}" title="Ask the same again (this answer stays)">Retry</button><button class="danger" data-delmsg="${t.id}" title="Delete this message and its answer">Delete</button></div>`);
     const copy = done && (t.answer || "").trim() ? `<div class="macts agent"><button data-copy="${t.id}">${MSG.copied === t.id ? MSG.copyText : "Copy answer"}</button></div>` : "";
-    return `${user}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${src}${meta}</div>${copy}`;
+    return `${user}${talkOf(t)}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${src}${meta}</div>${copy}`;
   }).join("");
   if (chat.dataset.html !== html) { chat.innerHTML = html; chat.dataset.html = html; }   // unchanged: keep it (and any text you selected)
   const sig = tasks.map(t => t.id + t.status).join();
@@ -520,19 +560,36 @@ function renderDetail(d) {
   }).join("") : `<div style="color:var(--muted);font-size:13px">No steps yet.</div>`;
   const card = $("#askcard"), p = d.pending;
   // The page refreshes every second: keep the open question/approval card (and what you are typing) as it is.
-  const cardKey = p ? `${d.id}:${p.id}` : "";
+  const cardKey = p ? `${d.id}:${p.id}:${d.takeover || ""}` : "";   // redraw when you take over / give back
   if (cardKey && card.dataset.key === cardKey) { renderDownloads(d); updateLoginState(p); return; }
   card.dataset.key = cardKey;
   if (p && p.kind === "approval") {
     card.style.display = "block";
     card.innerHTML = `<h3>The agent wants to do something that may not be undoable</h3><div>${esc(p.message)}</div><div class="what">${esc((p.action || {}).what || "")}</div>${(p.action || {}).why ? `<div style="font-size:13px;color:var(--muted)">Agent's reason: ${esc(p.action.why)}</div>` : ""}<div class="row"><input id="note" placeholder="Optional note to the agent"><button class="btn ok" id="yes">Approve</button><button class="btn bad" id="no">Reject</button></div>`;
     $("#yes").onclick = () => decide(d.id, true); $("#no").onclick = () => decide(d.id, false);
+    $("#chat").scrollTop = $("#chat").scrollHeight;
   } else if (p && p.kind === "question") {
     card.style.display = "block";
     const site = (p.action || {}).tool === "login" ? ((p.action || {}).site || "") : "";
     const window_ = site && (agentEdge || serverInfo.login_window !== false);   // a server has no screen for a window
-    card.innerHTML = `<h3>The agent asks you</h3><div>${linkify(p.message)}</div>${site ? `<div class="row">${agentEdge ? "" : `<button class="btn" id="tologin">Take over to sign in to ${esc(site)}</button>`}${window_ ? `<button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button>` : ""}</div><div id="loginstate" class="loginstate"></div>` : ""}<div class="row"><input id="replytext" placeholder="Your answer"><button class="btn" id="replybtn">Reply</button></div>`;
-    if (site && !agentEdge) $("#tologin").onclick = () => takeOver(d.id);
+    // User 7 Dec: when the agent needs your hands (a CAPTCHA, a check, a sign-in), say very simply what to do, and
+    // keep "I'm done, go on" in the same box (no hunting for the bar under the live picture).
+    const hands = !agentEdge && (site || HANDS.test(p.message || ""));
+    const driving = d.takeover === "active", asked = d.takeover === "requested";
+    const what = site ? `sign in to ${esc(site)}` : "do the check (tick the box, pick the pictures, or press the button it asks for)";
+    const howto = !hands ? "" : `<ol class="howto">
+        <li class="${d.takeover ? "did" : ""}">Press <b>Take over</b>.</li>
+        <li class="${driving ? "cur" : ""}">In the live picture on the right, use your mouse and keyboard to ${what}.</li>
+        <li>Press <b>I'm done, continue</b>. The agent goes on from there.</li></ol>
+      <div class="row"><button class="btn" id="handsbtn">${driving ? "I'm done, continue" : asked ? "Taking over… (wait a second)" : "Take over"}</button>
+        ${driving ? "" : `<button class="btn ghost" id="skipbtn" title="The agent tries without it">Skip this</button>`}</div>
+      ${driving ? `<div class="loginstate wait">You are in control now. The agent waits and does not see what you type.</div>` : ""}`;
+    card.innerHTML = `<h3>${hands ? "The agent needs your help" : "The agent asks you"}</h3><div class="askmsg" dir="auto">${linkify(p.message)}</div>${howto}${site ? `<div class="row">${window_ ? `<button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button>` : ""}</div><div id="loginstate" class="loginstate"></div>` : ""}<div class="row"><input id="replytext" placeholder="Your answer"><button class="btn" id="replybtn">Reply</button></div>`;
+    if (hands) {
+      $("#handsbtn").disabled = asked;
+      $("#handsbtn").onclick = () => driving ? giveBack(d.id) : takeOver(d.id);
+      if (!driving) $("#skipbtn").onclick = () => { $("#replytext").value = "skip"; sendReply(d.id); };
+    }
     if (window_) $("#loginbtn").onclick = async () => {
       try { await api("api/logins", {method: "POST", body: JSON.stringify({url: (p.action || {}).url || site})});
         const el = $("#loginstate"); el.className = "loginstate wait";
@@ -542,6 +599,8 @@ function renderDetail(d) {
     };
     $("#replybtn").onclick = () => sendReply(d.id);
     $("#replytext").onkeydown = e => { if (e.key === "Enter") sendReply(d.id); };
+    if (document.activeElement !== $("#q")) $("#replytext").focus({preventScroll: true});
+    $("#chat").scrollTop = $("#chat").scrollHeight;
     updateLoginState(p);
   } else { card.style.display = "none"; card.innerHTML = ""; }
   renderDownloads(d);
@@ -734,11 +793,20 @@ async function refresh() {
     if (v !== view) return;
     tasks = got;
     if (!selected && tasks.length) selected = tasks[0].id;
+    // A task of this chat waits for you: show its question in the chat (unless you are looking at a running one).
+    const waiting = tasks.find(t => t.status === "waiting_user" || t.status === "waiting_approval");
+    const cur = tasks.find(t => t.id === selected);
+    const q = $("#q"), ph = waiting && waiting.status === "waiting_user" ? "Write your answer to the agent's question… (Enter to send)"
+      : "Tell the agent what to do on the web… (Enter to send, Shift+Enter for a new line)";
+    if (q.placeholder !== ph) q.placeholder = ph;
+    if (waiting && waiting.id !== selected && !(cur && ["running", "queued", "paused"].includes(cur.status))) {
+      selected = waiting.id; lastShot = 0; $("#askcard").dataset.key = "";
+    }
     renderChat(); renderChats();
     if (selected) {
       const d = await api(`api/tasks/${selected}`);
       if (v !== view) return;
-      detail = d; renderDetail(detail); updateShot(detail); voiceWatch(detail);
+      detail = d; renderChat(); renderDetail(detail); updateShot(detail); voiceWatch(detail);
     }
     renderTakeover(selected ? detail : null);
   } catch (e) { console.warn(e); }
@@ -749,6 +817,14 @@ $("#ask").onsubmit = async e => {
   const request = $("#q").value.trim(); if (request.length < 3) return;
   const every = parseInt($("#every").value, 10);
   $("#send").disabled = true;
+  // The agent waits for your answer in this chat: what you write here is that answer, not a new task.
+  const asking = every > 0 ? null : tasks.find(t => t.status === "waiting_user");
+  if (asking) {
+    try { await api(`api/tasks/${asking.id}/reply`, {method: "POST", body: JSON.stringify({text: request})});
+      selected = asking.id; $("#q").value = ""; }
+    catch (err) { alert("Could not send your answer: " + err.message); }
+    $("#send").disabled = false; refresh(); return;
+  }
   try {
     if (every > 0) {
       const w = await api("api/watches", {method: "POST", body: JSON.stringify({request, every_minutes: every, conversation_id: conv || null})});
@@ -1471,7 +1547,9 @@ function renderTakeover(d) {
     if (st === "active") setTimeout(() => $("#screen").focus({preventScroll: true}), 0);
   }
   $("#screen").classList.toggle("control", st === "active");
-  bar.hidden = !(can || st);
+  // User 7 Dec: while the agent asks you something, Take over and "I'm done" are in the yellow box on the left; this
+  // bar on the right asked the same again, so it is hidden then (it stays for taking over by your own choice).
+  bar.hidden = !(can || st) || (!!d.pending && d.pending.kind === "question");
   if (bar.hidden) return;
   const login = d.pending && (d.pending.action || {}).tool === "login" ? (d.pending.action.site || "") : "";
   let cls = "tobar", text, btn;

@@ -14,7 +14,7 @@ import json
 import logging
 import threading
 from concurrent.futures import Future
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 import re
 import time
 from dataclasses import dataclass, field
@@ -49,6 +49,181 @@ MAX_REFLECTIONS = 3
 FINAL_STEPS = 5                              # the last steps are for writing the answer, not for browsing
 FINAL_TOOLS = {"note", "finish", "give_up"}
 PLACEHOLDER_URL = re.compile(r"(?-i:([A-Z])\1{3,})|/(?:ASIN|PRODUCT_?ID|ITEM_?ID)(?:[/?#]|$)|\.{3}|…|<[^>]*>|\{[^}]*\}", re.I)
+
+
+UNSEEN_LINK = "Your answer has links you never saw on any page"
+ID_PART = re.compile(r"[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*")
+
+
+def _unseen_links(ctx: "Ctx", state: dict, answer: str) -> list[str]:
+    """Links in the answer whose item code (a path part with a digit, 5+ characters, like dp/B0D1XY2Z3Q or
+    /p/12345) is in nothing the agent saw: not in a page's links, a step, a note or the task. User 7 Dec
+    (production): three "best mirrors" with amazon.eg/dp/... links that did not open; the agent wrote them from
+    the product names, as the page list leaves out the long addresses of product links."""
+    seen = " ".join([state.get("task") or ""] + list(ctx.links) +
+                    [f"{s.get('url') or ''} {s.get('result') or ''}" for s in state.get("steps") or []] +
+                    [f"{n.get('fact', '')} {n.get('source', '')}" for n in state.get("notes") or []] +
+                    [h.get("answer") or "" for h in state.get("history") or []])
+    out = []
+    for url in re.findall(r"https?://[^\s<>\])\"'`]+", answer):
+        url = url.rstrip(".,;:!?")
+        if url in seen or PLACEHOLDER_URL.search(url):
+            continue
+        codes = [part for part in urlparse(url).path.split("/") if len(part) >= 5 and ID_PART.fullmatch(part)]
+        if any(code not in seen for code in codes):
+            out.append(url)
+    return out
+
+
+FORM_URL = re.compile(r"https?://[^\s<>\"']*(?:/forms?/|forms\.gle/|typeform\.com|jotform\.com|surveymonkey\.com|"
+                      r"forms\.office\.com|microsoft\.com/forms)[^\s<>\"']*", re.I)
+ALL_FIELDS = re.compile(r"\b(?:each|every|all(?: the)?)\s+(?:of the\s+)?(?:questions?|fields?)\b|\bin order\b|"
+                        r"question\s*1\s*:|كل (?:الأسئلة|الحقول)", re.I)
+FIELD_ROLES = ("input:", "textarea", "textbox", "combobox", "radio", "checkbox", "select", "listbox")
+
+
+def _form_question(ctx: "Ctx", state: dict, question: str) -> str:
+    """A form is asked about after the agent opened it, naming its fields. User 7 Dec (production): for a Google Form
+    link the agent asked "Please provide the answers for each question in the Google Form, listed in order" before
+    it opened the form, so the person did not know the questions. The person may answer all fields at once or one
+    by one: a question about several fields must name them; the agent then asks only about what is still missing."""
+    forms = FORM_URL.findall(state.get("task") or "")
+    url = (ctx.browser.url if ctx.browser is not None else "") or ""
+    opened = [f"{s.get('url') or ''} {s.get('args') or ''}" for s in state.get("steps") or []] + [url]
+    if forms and not any(f.split("?")[0].rstrip("/").rsplit("/", 1)[0] in u for f in forms for u in opened):
+        return ("Open the form first (go_to it) and read its questions. Then ask the person, naming each field as "
+                "the form writes it (and its choices).")
+    refs = getattr(ctx.snap, "refs", None) or {}
+    fields = [e for e in refs.values() if str(e.get("role", "")).startswith(FIELD_ROLES)]
+    labels = {str(e.get("group") or e.get("name") or "").strip().lower() for e in fields}
+    labels = {x for x in labels if len(x) >= 3}
+    named = sum(1 for x in labels if x[:40] in question.lower())
+    if labels and ALL_FIELDS.search(question) and named < min(2, len(labels)):
+        return ("The person cannot see the form, so a question about 'each question' tells them nothing. List the "
+                "fields by name as the form writes them (with their choices) and say they can answer all at once "
+                "or one by one, for example: 'The form asks: 1) Full name 2) Gender (Male/Female) 3) Email. Give "
+                "me all the answers, or just the first one.' Fill what they give, then ask only about the fields "
+                "still missing.")
+    return ""
+
+
+FOLLOW_UP = re.compile(r"\b(?:remaining|missing|the rest|still (?:need|empty|missing)|only (?:got|received))\b|باقي|الباقي|المتبقي", re.I)
+EMPTY_FIELDS = "Some fields of this form are still empty"
+SUBMIT_NAME = re.compile(r"submit|send|إرسال|ارسال|أرسل|ارسل|تقديم|إرسال", re.I)
+SEND_AS_IS = re.compile(r"\b(?:empty|blank|leave (?:it|them|the rest)|send it|submit it|as it is|without (?:it|them))\b|"
+                        r"فاض|بدون|ارسله|أرسله|خلها|خليها", re.I)
+TEXT_TYPES = ("", "text", "email", "tel", "number", "date", "url", "search", "time", "datetime-local", "month")
+
+
+def _empty_fields(snap) -> list[str]:
+    """The fields of the form on the page that are still empty: text boxes with no value, and groups of choices with
+    none checked."""
+    refs = getattr(snap, "refs", None) or {}
+    empty, groups = [], {}
+    for e in refs.values():
+        role, name = str(e.get("role") or ""), str(e.get("group") or e.get("name") or "").strip()
+        if e.get("disabled") or not name:
+            continue
+        if (role.startswith("input") or role.startswith("textarea") or role == "textbox") and                 str(e.get("type") or "") in TEXT_TYPES and not str(e.get("value") or "").strip():
+            empty.append(name)
+        elif e.get("checked") is not None and (role in ("radio", "checkbox")
+                                               or role.startswith(("input:radio", "input:checkbox"))):
+            groups[name] = groups.get(name, False) or bool(e.get("checked"))
+    return list(dict.fromkeys(empty + [g for g, on in groups.items() if not on]))
+
+
+def _submit_with_empty_fields(ctx: "Ctx", state: dict, ref: str) -> str:
+    """User 7 Dec (local): the person answered only their name; the agent typed it and sent the form with 5 fields
+    empty, never asking. Before a form is sent with empty fields, the person is asked once (they may say: send it)."""
+    snap = ctx.snap
+    if snap is None or not (FORM_URL.search(snap.url or "") or FORM_URL.search(state.get("task") or "")):
+        return ""
+    el = snap.element(ref) if hasattr(snap, "element") else {}
+    if not SUBMIT_NAME.search(str((el or {}).get("name") or "")) or _refusals(state, EMPTY_FIELDS):
+        return ""
+    if any(SEND_AS_IS.search(a) for _, _, a in _answers(state)):   # "send it with them empty": they decided
+        return ""
+    empty = _empty_fields(snap)
+    if not empty:
+        return ""
+    return (f"{EMPTY_FIELDS}: {', '.join(empty[:8])}. Before you send it, ask the person (ask_user): name these "
+            "fields and ask if they want to give the answers or send the form with them empty. Do what they say.")
+
+
+MADE_UP_VALUE = "The person never gave this value"
+ANY_VALUE = re.compile(r"\b(?:random|(?:example|sample|fake|test|dummy) (?:answers?|values?|data)|any (?:values?|answers?)|"
+                       r"anything|whatever|you choose|"
+                       r"choose (?:them|for me)|make (?:them|it) up)\b|عشوائي|اختر|أي شي|اي شي|على كيفك|براحتك", re.I)
+
+
+def _norm_value(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[\"'“”‘’`]", "", str(text or ""))).strip().lower()
+
+
+def _form_values(ctx: "Ctx", name: str, args) -> list[tuple[str, str, bool]]:
+    """(field ref, value, is a choice) the action puts into the form."""
+    snap = ctx.snap
+    def choice(ref):
+        el = snap.element(ref) if snap is not None else {}
+        return el if str((el or {}).get("role") or "").replace("input:", "") in ("radio", "checkbox") else None
+    if name == "type":
+        return [(args.ref, args.text, False)]
+    if name == "select":
+        return [(args.ref, args.option, True)]
+    if name == "click":
+        el = choice(args.ref)
+        return [(args.ref, str(el.get("name") or ""), True)] if el is not None and not el.get("checked") else []
+    if name == "fill_form":
+        out = []
+        for f in args.fields:
+            el = choice(f.ref)
+            if el is not None:
+                if str(f.value).strip().lower() in ("true", "yes", "on", "1", "checked"):
+                    out.append((f.ref, str(el.get("name") or ""), True))
+            else:
+                out.append((f.ref, f.value, False))
+        return out
+    return []
+
+
+def _made_up_value(ctx: "Ctx", state: dict, name: str, args) -> str:
+    """User 7 Dec (local): asked for six fields, the person answered only "Test User"; the agent typed "Test User"
+    into the name, email, job and experience boxes, today's date as the birthday and chose "Prefer not to say",
+    then asked to send it. On a form, a value must come from the task or the person's answers (once per field),
+    unless the person asked for random or example answers."""
+    snap = ctx.snap
+    if snap is None or not (FORM_URL.search(snap.url or "") or FORM_URL.search(state.get("task") or "")):
+        return ""
+    said = [state.get("task") or ""] + [a for _, _, a in _answers(state)] + [
+        str(x.get("result") or "") for x in state.get("steps") or [] if x.get("tool") == "person"]
+    source = _norm_value(" ".join(said))
+    if ANY_VALUE.search(source) or _refusals(state, MADE_UP_VALUE) >= 3:
+        return ""
+    typed = {}
+    for x in state.get("steps") or []:
+        if x.get("tool") == "type" and x.get("ok", True):
+            a = x.get("args") or {}
+            typed.setdefault(_norm_value(a.get("text")), set()).add(a.get("ref"))
+    for ref, value, is_choice in _form_values(ctx, name, args):
+        v = _norm_value(value)
+        if not v:
+            continue
+        el = snap.element(ref) or {}
+        label = str(el.get("group") or el.get("name") or ref)
+        date = re.fullmatch(r"(\d{4})-\d{1,2}-\d{1,2}", v)
+        known = (date.group(1) in source) if date else (v in source)
+        if not known:
+            return (f"{MADE_UP_VALUE}: \"{value}\" for \"{label}\". Never invent a value for a form. Leave this field "
+                    "as it is and ask the person for it (name the field), or ask if they want to send the form "
+                    "without it.")
+        if not is_choice and len(v) > 3 and typed.get(v, {ref}) - {ref} and source.count(v) < 2:
+            return (f"{MADE_UP_VALUE} for \"{label}\": you already typed \"{value}\" into another field, and the "
+                    "person gave it once, for one field. Ask the person for the value of this field.")
+    return ""
+
+
+def _refusals(state: dict, start: str) -> int:
+    return sum(1 for s in state.get("steps") or [] if start in str(s.get("result") or ""))
 
 
 def _final_stretch(state: dict, max_steps: int) -> bool:
@@ -111,6 +286,7 @@ class Ctx:
     resume_key: str = ""                       # the action the person decided on while the task was parked
     early_plan: Future | None = None           # the plan, made while the browser opened (start_plan_early)
     seen: dict = field(default_factory=dict)   # url -> the page text the model was shown (for a last answer)
+    links: set = field(default_factory=set)    # every link address on the pages the agent saw (finish checks them)
 
     def __post_init__(self):
         if self.env.task_id == "local":
@@ -705,6 +881,10 @@ def _decide(state: AgentState, config) -> dict:
         if browser.url and browser.url != "about:blank":
             ctx.seen.pop(browser.url, None)
             ctx.seen[browser.url] = snap_text[:3000]
+            for el in (getattr(ctx.snap, "refs", None) or {}).values():
+                href = str(el.get("href") or "")
+                if href and not href.startswith(("javascript", "#", "mailto:")):
+                    ctx.links.add(urljoin(browser.url, href))
             while len(ctx.seen) > 8:
                 ctx.seen.pop(next(iter(ctx.seen)))
     except BrowserError as exc:
@@ -935,6 +1115,10 @@ def _asked_before(state: AgentState, question: str) -> str | None:
     for n, q, a in reversed(_answers(state)):
         old = _words(q)
         if old and len(new & old) / len(new | old) >= 0.5:
+            # Local 7 Dec (form): the person gave 2 of 6 fields; asking for "the remaining" 4 was refused as a repeat
+            # and the agent gave up. A narrower question about things the answer did not cover is a follow-up.
+            if (len(new) < len(old) or FOLLOW_UP.search(question)) and len(new & _words(a)) <= 0.2 * len(new):
+                continue
             follow = (" They said yes: do it now. If it was a message to send, type exactly that text in the message "
                       "box and send it; the system does not ask again for the text the person approved."
                       if _is_yes(a) else " Act on that answer.")
@@ -1234,11 +1418,16 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": f"Your answer has made-up links ({fake[0]}). Never invent a link: give "
                                             "only addresses you saw in step results (or the search page you used), "
                                             "or no link."}}
+        unseen = _unseen_links(ctx, state, str(args.answer))
+        if unseen and _refusals(state, UNSEEN_LINK) < 2:
+            return {"decision": {"refused": f"{UNSEEN_LINK} ({', '.join(unseen[:3])}). A link that only looks right "
+                                            "often does not open. Give the address of a page you opened (go_to or "
+                                            "click it first), or the search results page you used, or no link."}}
     made_up = T.invented_personal(p["name"], args, ctx.snap, _person_text(state))
     if made_up:
         return {"decision": {"refused": made_up}}
     if p["name"] == "ask_user":
-        again = _asked_before(state, args.question)
+        again = _asked_before(state, args.question) or _form_question(ctx, state, args.question)
         if again:
             return {"decision": {"refused": again}}
         if CHECK_WORDS.search(args.question) and ctx.snap is not None and not ctx.snap.captcha:
@@ -1246,6 +1435,14 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": "This page shows no CAPTCHA or bot check (the browser checked it), so "
                                             "there is nothing for the person to pass. Do not ask about one: go on "
                                             "with the task on this page."}}
+    if p["name"] in ("type", "select", "click", "fill_form"):
+        made_up = _made_up_value(ctx, state, p["name"], args)
+        if made_up:
+            return {"decision": {"refused": made_up}}
+    if p["name"] == "click":
+        empty = _submit_with_empty_fields(ctx, state, args.ref)
+        if empty:
+            return {"decision": {"refused": empty}}
     if p["name"] == "extract":
         n = _read_before(state, ctx.browser.url, args.question)
         if n:
@@ -1316,6 +1513,11 @@ def _passed_by_person(steps: list[dict], blocked: dict) -> bool:
     """After a bot check the person was asked to pass it (Take over) and answered other than "skip": the site may be
     used again (server 3 Dec: the person wants to pass CAPTCHAs themselves, then the agent carries on)."""
     for s in steps:
+        # User 7 Dec (local): the person took over three times on amazon.eg, yet the agent kept refusing the site as
+        # "blocked earlier". Using the browser themselves after the block also counts as getting past it.
+        if (s.get("n") or 0) > (blocked.get("n") or 0) and s.get("tool") == "person" and \
+                str(s.get("result") or "").startswith("The person took over"):
+            return True
         if (s.get("n") or 0) > (blocked.get("n") or 0) and s.get("tool") == "ask_user":
             said = str(s.get("result") or "")
             if said.startswith("The person answered:") and not re.search(r"\bskip\b|تخط|تجاوز", said, re.I):

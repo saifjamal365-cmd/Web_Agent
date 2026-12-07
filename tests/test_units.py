@@ -1964,6 +1964,90 @@ def test_a_finish_answer_with_made_up_links_is_refused():
     assert not finish("1. Mirror, EGP 2,255 (from https://www.amazon.eg/s?k=mirror+170+cm&crid=JPXQAVE1AUER)").get("refused")
 
 
+def test_a_finish_answer_with_links_never_seen_is_refused_twice_at_most():
+    # User 7 Dec (production): "best mirrors" with amazon.eg/dp/... links that did not open. A link with an item
+    # code is fine only when that code was on a page the agent saw (its links), in a step, a note or the task.
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    u = "https://www.amazon.eg/s?k=mirror"
+
+    def finish(answer, links=(), steps=(), refs=None):
+        ctx = graph.Ctx(task_id="t-seen", browser=None, llm=None)
+        ctx.snap = Snapshot(url=u, title="Amazon.eg", text="", captcha=False, refs=refs or {})
+        ctx.links = set(links)
+        graph.CONTEXTS["t-seen"] = ctx
+        try:
+            state = {"task": "find 3 mirrors", "steps": list(steps), "step_count": 8,
+                     "pending": {"name": "finish", "args": {"answer": answer}, "url": u,
+                                 "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-seen"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-seen", None)
+
+    fake = "1. Wall mirror, EGP 1,999: https://www.amazon.eg/dp/B0C7K2M9QX"
+    refused = str(finish(fake).get("refused"))
+    assert graph.UNSEEN_LINK in refused and "B0C7K2M9QX" in refused
+    # The same address seen as a link on a page (relative href made absolute), or in a step result: allowed.
+    assert not finish(fake, links={"https://www.amazon.eg/dp/B0C7K2M9QX/ref=sr_1_1"}).get("refused")
+    assert not finish(fake, steps=[{"n": 3, "tool": "go_to", "url": "https://www.amazon.eg/dp/B0C7K2M9QX",
+                                    "result": "Opened", "ok": True}]).get("refused")
+    # Pages without an item code (home, search, category) are never refused.
+    assert not finish("See https://www.amazon.eg/s?k=wall+mirror and https://www.ikea.com/eg/en/cat/mirrors/").get("refused")
+    # It refuses twice at most, so a weak model cannot loop: the third finish goes through.
+    twice = [{"n": i, "tool": "finish", "result": "Refused: " + graph.UNSEEN_LINK + " (x)", "ok": False} for i in (5, 6)]
+    assert not finish(fake, steps=twice).get("refused")
+
+
+def test_a_form_is_asked_about_field_by_field_after_it_is_opened():
+    # User 7 Dec (production): for a Google Form link the agent asked "Please provide the answers for each question
+    # in the Google Form, listed in order" before it opened the form. Now: open it, then one field at a time.
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx-XLTwImJSU1jMmUfcZLjl2ovc6JnOJZla1MS1Qg/viewform"
+    fields = {"e1": {"role": "input:text", "name": "Full name"}, "e2": {"role": "radio", "name": "Male", "group": "Gender"}}
+
+    def ask(question, steps=(), url="about:blank", refs=None):
+        ctx = graph.Ctx(task_id="t-form", browser=None, llm=None)
+        ctx.snap = Snapshot(url=url, title="Form", text="", captcha=False, refs=refs or {})
+        graph.CONTEXTS["t-form"] = ctx
+        try:
+            state = {"task": f"I want to fill this form {form}", "steps": list(steps), "step_count": 1,
+                     "pending": {"name": "ask_user", "args": {"question": question}, "url": url,
+                                 "tools": sorted(T.available(groups=set()))}}
+            return graph.gate(state, {"configurable": {"thread_id": "t-form"}})["decision"]
+        finally:
+            graph.CONTEXTS.pop("t-form", None)
+
+    first = ask("Please provide the answers for each question in the Google Form, listed in order.")
+    assert "Open the form first" in str(first.get("refused"))
+    opened = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True}]
+    all_at_once = ask("Please provide the answers for each question, listed in order.", opened, form, fields)
+    assert "List the fields by name" in str(all_at_once.get("refused"))
+    ctx = graph.Ctx(task_id="t-form", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=fields)
+    state = {"task": f"I want to fill this form {form}", "steps": opened}
+    assert graph._form_question(ctx, state, 'What should I write in "Full name"?') == ""
+    # The person may answer all at once: a question that names the fields is fine.
+    assert graph._form_question(ctx, state, "The form asks: 1) Full name 2) Gender (Male/Female). Give me all the "
+                                            "answers in order, or just the first one.") == ""
+
+
+def test_decide_keeps_every_link_address_of_the_page():
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    snap = Snapshot(url="https://www.amazon.eg/s?k=mirror", title="Amazon.eg", text="", captcha=False,
+                    refs={"e1": {"role": "link", "name": "Wall mirror 60 x 170 cm, gold frame", "href": "/dp/B0C7K2M9QX/ref=sr_1_1"},
+                          "e2": {"role": "link", "name": "Top", "href": "#top"},
+                          "e3": {"role": "button", "name": "Add to cart"}})
+    ctx = graph.Ctx(task_id="t-links", browser=None, llm=None)
+    ctx.snap = snap
+    for el in snap.refs.values():   # what decide does after each snapshot
+        href = str(el.get("href") or "")
+        if href and not href.startswith(("javascript", "#", "mailto:")):
+            ctx.links.add(graph.urljoin(snap.url, href))
+    assert ctx.links == {"https://www.amazon.eg/dp/B0C7K2M9QX/ref=sr_1_1"}
+
+
 def test_web_search_stops_after_it_only_reaches_wikipedia_twice():
     # local 6 Dec (mirrors): noon blocked the browser, then 20 web searches all ended on Wikipedia
     from webagent.agent import graph
@@ -2516,3 +2600,107 @@ def test_up_to_6_options_get_one_helper_each_and_more_are_grouped_not_dropped(mo
     assert len(four) == 4 and "Python" in four[0] and "Node.js" in four[0] and four[-1].endswith("Ruby")
     ar = SP.group(["ابحث عن سعر آيفون في أمازون", "ابحث عن سعر آيفون في نون", "ابحث عن سعر آيفون في جرير"], 2)
     assert ar[0].startswith("ابحث عن هذه الأشياء الـ 2") and ar[1] == "ابحث عن سعر آيفون في جرير"
+
+
+def test_a_narrower_question_about_what_was_not_answered_is_allowed():
+    # Local 7 Dec (form): the person gave 2 of 6 fields; "the remaining" 4 were refused as a repeat and the agent
+    # gave up. The same question again (or about what was answered) is still refused.
+    from webagent.agent import graph
+    first = ("Please provide the answers for the form fields:\n1. Full Name\n2. Email Address\n3. Birthday\n"
+             "4. Job Title\n5. Marital Status (Single, Married, Divorced, Widowed, Prefer not to say)\n"
+             "6. Years of Professional Experience")
+    state = {"steps": [{"n": 3, "tool": "ask_user", "args": {"question": first}, "ok": True,
+                        "result": "The person answered: Full name: Test User, email: test.user@example.com"}]}
+    rest = ("Please provide the remaining answers for the form fields:\n3. Birthday\n4. Job Title\n"
+            "5. Marital Status (Single, Married, Divorced, Widowed, Prefer not to say)\n6. Years of Professional Experience")
+    assert graph._asked_before(state, rest) is None
+    assert "already asked" in str(graph._asked_before(state, first))
+
+
+def test_a_form_is_not_sent_with_empty_fields_before_the_person_is_asked():
+    # User 7 Dec (local): the person answered only their name; the agent sent the form with 5 fields empty. Now it
+    # asks once (the person may say "send it"); a follow-up about the missing fields is not refused as a repeat.
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx-XLTwImJSU1jMmUfcZLjl2ovc6JnOJZla1MS1Qg/viewform"
+    refs = {"e3": {"role": "input:text", "name": "Full Name", "value": "Saif jamal", "type": "text"},
+            "e4": {"role": "input:email", "name": "Email Address", "value": "", "type": "email"},
+            "e8": {"role": "radio", "name": "Single", "group": "Marital Status", "checked": False},
+            "e9": {"role": "radio", "name": "Married", "group": "Marital Status", "checked": False},
+            "e15": {"role": "button", "name": "إرسال"}}
+    ctx = graph.Ctx(task_id="t-empty", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    state = {"task": f"I want to fill this form {form}", "steps": []}
+    said = graph._submit_with_empty_fields(ctx, state, "e15")
+    assert graph.EMPTY_FIELDS in said and "Email Address" in said and "Marital Status" in said and "Full Name" not in said
+    assert graph._submit_with_empty_fields(ctx, state, "e3") == ""          # not the send button
+    once = {**state, "steps": [{"n": 6, "tool": "click", "result": "Refused: " + said, "ok": False}]}
+    assert graph._submit_with_empty_fields(ctx, once, "e15") == ""          # asked once: the person decides
+    said_send = {**state, "steps": [{"n": 5, "tool": "ask_user", "ok": True, "args": {"question": "The rest?"},
+                                     "result": "The person answered: send it with them empty"}]}
+    assert graph._submit_with_empty_fields(ctx, said_send, "e15") == ""     # they already said: send it
+    asked = {"steps": [{"n": 3, "tool": "ask_user", "ok": True, "result": "The person answered: Saif jamal",
+                        "args": {"question": "Please provide the answers for the form fields:\n- Full Name\n- Email "
+                                             "Address\n- Date\n- Job Title\n- Marital Status\n- Years of Experience"}}]}
+    follow = ('I only received "Saif jamal" which seems to be the Full Name. Please provide the remaining answers in '
+              "order, each on a new line:\nEmail Address\nDate\nJob Title\nMarital Status\nYears of Experience")
+    assert graph._asked_before(asked, follow) is None
+
+
+def test_a_form_value_the_person_never_gave_is_refused():
+    # User 7 Dec (local): the person answered only "Test User"; the agent typed it into the name, email and job boxes,
+    # today's date as the birthday and chose "Prefer not to say". Values come from the task or the person only.
+    from types import SimpleNamespace as NS
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx-XLTwImJSU1jMmUfcZLjl2ovc6JnOJZla1MS1Qg/viewform"
+    refs = {"e3": {"role": "input:text", "name": "Full Name", "type": "text"},
+            "e4": {"role": "input:email", "name": "Email Address", "type": "email"},
+            "e5": {"role": "input:date", "name": "Birthday", "type": "date"},
+            "e7": {"role": "radio", "name": "Prefer not to say", "group": "Marital Status", "checked": False},
+            "e8": {"role": "radio", "name": "Single", "group": "Marital Status", "checked": False}}
+    ctx = graph.Ctx(task_id="t-made", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    asked = {"n": 3, "tool": "ask_user", "ok": True, "args": {"question": "Full Name, Email, Birthday, Marital Status?"},
+             "result": "The person answered: Test User"}
+    state = {"task": f"I want to fill this form {form}", "steps": [asked]}
+    typed = {**state, "steps": [asked, {"n": 4, "tool": "type", "ok": True, "args": {"ref": "e3", "text": "Test User"}}]}
+    made_up = lambda st, name, **a: graph._made_up_value(ctx, st, name, NS(**a))
+    assert made_up(state, "type", ref="e3", text="Test User") == ""                       # the person said it
+    assert "another field" in made_up(typed, "type", ref="e4", text="Test User")         # the same answer twice
+    assert graph.MADE_UP_VALUE in made_up(state, "type", ref="e5", text="2026-12-07")     # a date nobody gave
+    assert graph.MADE_UP_VALUE in made_up(state, "click", ref="e7")                       # a choice nobody gave
+    assert "Prefer not to say" in made_up(state, "fill_form", fields=[NS(ref="e7", value="true")])
+    # Answers the person gave (an email with "example" in it, a choice) are fine; random answers on request too.
+    both = {**state, "steps": [{**asked, "result": "The person answered: test.user@example.com, Single, 1990-01-15"}]}
+    assert made_up(both, "type", ref="e4", text="test.user@example.com") == ""
+    assert made_up(both, "click", ref="e8") == ""
+    assert made_up(both, "type", ref="e5", text="1990-01-15") == ""
+    assert made_up({**state, "task": state["task"] + " with random answers"}, "click", ref="e7") == ""
+
+
+def test_a_site_is_not_blocked_any_more_after_the_person_took_over():
+    # User 7 Dec (local): the person took over three times on amazon.eg; the agent still refused it as "blocked".
+    from webagent.agent import graph
+    from webagent.runner import TAKEOVER_NOTE
+    blocked = {"n": 2, "tool": "type", "url": "https://www.amazon.eg/s?k=wall+mirror",
+               "result": f"Typed and pressed Enter. WARNING: this page is a bot check or a block page: the site {graph.SITE_BLOCKED}."}
+    assert graph.blocked_sites({"steps": [blocked]}) == ["amazon.eg"]
+    took = {"n": 3, "tool": "person", "result": TAKEOVER_NOTE}
+    assert graph.blocked_sites({"steps": [blocked, took]}) == []
+
+
+def test_a_list_with_links_asked_gets_each_items_own_link():
+    # User 7 Dec (local): "3 wall mirrors on amazon.eg with prices and links" got names and prices, no links; the
+    # agent opened each product and came back until its 40 steps ran out.
+    from webagent.agent.tools import _with_links
+    answer = ("Mirrors Glass & Black MDF - 130x40x2 cm - .1LAMIR3202 | EGP 1,699.00 | Add to cart\n"
+              "Irregular Wall Mirror Wavy Acrylic Rainbow Mirror Room Decor | EGP 1,200.00")
+    elements = [{"role": "link", "name": "Mirrors Glass and Black MDF - 130x40x2 cm - .1LAMIR3202",
+                 "href": "/Mirrors-Glass-Black-MDF-1LAMIR3202/dp/B0HGRM4DHK/ref=sr_1_1_sspa?crid=1&sr=8-1"},
+                {"role": "link", "name": "Irregular Wall Mirror Wavy Acrylic Rainbow Mirror Room Decor Aesthetic…",
+                 "href": "/-/en/Irregular-Wall-Mirror/dp/B0ABCD1234/ref=sr_1_2"},
+                {"role": "button", "name": "Add to cart"}]
+    out = _with_links(answer, elements, "https://www.amazon.eg/s?k=wall+mirror").splitlines()
+    assert out[0].endswith("link: https://www.amazon.eg/Mirrors-Glass-Black-MDF-1LAMIR3202/dp/B0HGRM4DHK/ref=sr_1_1_sspa")
+    assert out[1].endswith("link: https://www.amazon.eg/-/en/Irregular-Wall-Mirror/dp/B0ABCD1234/ref=sr_1_2")

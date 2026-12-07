@@ -258,6 +258,11 @@ def test_take_over_routes(monkeypatch):
         got = db.get_task(t["id"])
         assert got["takeover"] is None and got["paused"] is False
         assert db.interaction_answer(iid) == {"text": "done"}
+        # a CAPTCHA question: giving back control after using it says "done, go on" too (user 7 Dec)
+        iid = db.open_interaction(t["id"], "question", "The page shows a CAPTCHA. Take over and pass it.", {"tool": "ask_user"})
+        db.update_task(t["id"], takeover="active")
+        assert c.delete(f"/api/tasks/{t['id']}/takeover").json()["ok"] is True
+        assert "Done: I did it myself" in db.interaction_answer(iid)["text"]
 
 
 def test_take_over_sign_in_end_to_end(site_url):

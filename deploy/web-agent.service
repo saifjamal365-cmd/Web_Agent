@@ -1,0 +1,26 @@
+# The web agent as one service, without Docker (see DEPLOY_NO_DOCKER.md, step 7).
+# Copy to /etc/systemd/system/web-agent.service. Change User=, WorkingDirectory= and ExecStart= if the app is
+# not in /home/deploy/webagent or does not run as "deploy".
+[Unit]
+Description=Web agent (dashboard + tasks, inline mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/home/deploy/webagent
+# The app reads .env from WorkingDirectory itself. A setting here wins over the same one in .env.
+Environment=PYTHONUNBUFFERED=1
+Environment=WA_INLINE=1
+ExecStart=/home/deploy/webagent/.venv/bin/uvicorn webagent.api.main:app --host 127.0.0.1 --port 8020 --proxy-headers
+# Start again after a crash, 5 seconds later.
+Restart=always
+RestartSec=5
+# A stop or restart gives running tasks 30 seconds, then stops the browsers too.
+TimeoutStopSec=30
+# Browsers open many files.
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

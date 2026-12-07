@@ -103,8 +103,14 @@ def test_live_picture_is_sharper_than_the_agents_and_streams_frames(browser, tmp
         assert Image.open(BytesIO(b.screenshot())).size == (1280, 860)    # what the agent looks at: unchanged
         assert b._cast is not None                                         # its frames are streamed
         before = path.stat().st_mtime_ns
-        b.page.evaluate("document.body.style.background = 'rgb(200, 30, 30)'")
-        b.page.wait_for_timeout(800)                                      # a browser call: frames arrive
+        # The stream sends every 3rd frame: one colour change is one frame (on CI's Linux Chromium, nothing came), so
+        # change the page for a second, like a page that loads or scrolls.
+        b.page.evaluate("let i = 0; const t = setInterval(() => { document.body.style.background = "
+                        "`rgb(${(i * 40) % 255}, 30, 30)`; if (++i > 30) clearInterval(t); }, 30)")
+        for _ in range(25):   # a browser call lets frames arrive; a slow CI machine needs more than 0.8 s
+            b.page.wait_for_timeout(200)
+            if path.stat().st_mtime_ns != before:
+                break
         assert path.stat().st_mtime_ns != before
     finally:
         b.close()

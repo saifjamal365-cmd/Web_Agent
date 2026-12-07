@@ -468,7 +468,8 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
             lines.append("Ask them to say yes or no" + (" (paying or buying: they must tap Approve on the screen)"
                                                          if MONEY.search(str(p.get("message"))) else "") + ".")
     if event in ("done", "failed") or status in ("done", "failed"):
-        lines.append(f"FINAL RESULT ({status}) - tell it as a short story:\n{str(task.get('answer') or task.get('error') or '')[:3000]}")
+        shown = "partial answer: it reached its step or time limit" if status == "failed" and task.get("ending") == "limit" else status
+        lines.append(f"FINAL RESULT ({shown}) - tell it as a short story:\n{str(task.get('answer') or task.get('error') or '')[:3000]}")
     lines.append("WHAT YOU ALREADY SAID: " + (" | ".join((told or [])[-3:]) or "(nothing yet)"))
     system = NARRATE.format(language="Arabic" if arabic else "English",
                             dialect=" (simple, warm Saudi dialect, as the voice speaks it)" if arabic else "")
@@ -503,6 +504,9 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
         text = (("وهذا كل شي، النتيجة على الشاشة." if arabic else "That's it, the result is on the screen.")
                 if status == "done" and told else
                 ("خلصت، والنتيجة على الشاشة." if arabic else "Done. The result is on the screen.") if status == "done"
+                else ("وصلت للحد قبل ما أخلص، وهذا اللي لقيته على الشاشة." if arabic else
+                      "I reached my limit before finishing; what I found so far is on the screen.")
+                if task.get("ending") == "limit"
                 else ("ما ضبطت معي هالمرة، التفاصيل على الشاشة." if arabic else "It didn't work this time; the details are on the screen."))
     # Nothing new to tell: the first line of a job may be the step's own note (what it is doing now); after that,
     # silence is better than a robotic repeat (the page fills the quiet with a soft working sound).

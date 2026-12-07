@@ -25,6 +25,10 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  /* The page shows at 70% on wide screens (100% looked oversized). Heights from the window divide by --zf, since
+     zoom also shrinks vh. The browser's own zoom (Ctrl +/-) still works on top. */
+  :root { --zf: 1; }
+  @media (min-width: 1000px) { html { zoom: .7; } :root { --zf: .7; } }
   /* Sign in (accounts on) */
   .authbox { position: fixed; inset: 0; z-index: 50; background: var(--cream); display: grid; place-items: center; overflow: auto;
              padding: 24px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left)); }
@@ -90,8 +94,8 @@
   .loginstate { font-size: 13px; margin-top: 6px; } .loginstate.ok { color: var(--green-dark); font-weight: 600; }
   .loginstate.wait { color: var(--sun-ink); font-weight: 600; } .loginstate.bad { color: var(--bad); font-weight: 600; }
 
-  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.6fr); gap: 18px;
-         padding: 18px max(18px, env(safe-area-inset-right)) 18px max(18px, env(safe-area-inset-left)); height: calc(100vh - 56px); }
+  main { display: grid; grid-template-columns: 44px minmax(340px, 1fr) minmax(420px, 1.6fr); gap: 18px;
+         padding: 18px max(18px, env(safe-area-inset-right)) 18px max(18px, env(safe-area-inset-left)); height: calc(100vh / var(--zf) - 60px); }
   .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 14px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
 
@@ -133,8 +137,15 @@
   .ans svg.line text { fill: var(--muted); font-size: 11px; }
   /* Chats: the list of conversations (left), and actions under each message */
   main.withlist { grid-template-columns: 250px minmax(320px, 1fr) minmax(400px, 1.6fr); }
+  main.withlist .rail { display: none; }
+  /* The rail: always on the left while the list is closed; its first button opens the list in the same place. */
+  .rail { display: flex; flex-direction: column; align-items: center; gap: 8px; min-height: 0; }
+  .railbtn { width: 44px; height: 44px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+             cursor: pointer; display: grid; place-items: center; font: inherit; font-size: 22px; line-height: 1; padding: 0; }
+  .railbtn:hover { background: var(--cream2); } .railbtn:focus-visible { outline: 2px solid var(--green); }
+  .railbtn svg, .chats .xclose svg { width: 20px; height: 20px; display: block; }
   .chats { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
-  .chats .top { display: flex; gap: 8px; align-items: center; padding: 14px 14px 10px; }
+  .chats .top { display: flex; gap: 8px; align-items: center; padding: 12px 14px 10px 8px; }
   .chats .top h4 { margin: 0; font-size: 12px; letter-spacing: 1px; color: var(--muted); flex: 1; }
   .chats .xclose { border: 0; background: transparent; font-size: 15px; cursor: pointer; color: var(--muted); padding: 4px 8px; border-radius: 8px; }
   .chats .xclose:hover { background: var(--cream); color: var(--ink); }
@@ -169,15 +180,19 @@
   .editbox .note { flex: 1 1 200px; font-size: 12px; color: var(--muted); }
   header button.on { border-color: var(--green); color: #8FE0AF; }
   @media (max-width: 1100px) {
-    main.withlist { grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.6fr); }
+    main.withlist { grid-template-columns: 44px minmax(340px, 1fr) minmax(420px, 1.6fr); }
+    main.withlist .rail { display: flex; }
     main.withlist .chats { position: fixed; left: 0; top: 0; bottom: 0; width: min(320px, 86vw); z-index: 30; border-radius: 0 var(--radius) var(--radius) 0;
                            box-shadow: 0 16px 40px rgba(17,16,17,.25); padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); } }
-  @media (max-width: 900px) { main.withlist { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 900px) { main.withlist { grid-template-columns: minmax(0, 1fr); }
+    .rail { position: fixed; left: max(8px, env(safe-area-inset-left)); bottom: 16px; z-index: 25; }
+    .railbtn { box-shadow: 0 6px 18px rgba(17,16,17,.18); } }
   .badge { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .6px; padding: 3px 10px; border-radius: 999px; margin-bottom: 4px; text-transform: uppercase; }
   .b-running, .b-queued { background: var(--sky-soft); color: var(--sky-ink); }
   .b-paused, .b-waiting_approval, .b-waiting_user { background: var(--sun); color: var(--sun-ink); }
   .b-done { background: var(--green-soft); color: var(--green-dark); } .b-failed { background: var(--bad-soft); color: var(--bad); }
   .b-cancelled { background: var(--cream2); color: var(--muted); }
+  .b-partial { background: var(--sun); color: var(--sun-ink); }
   .empty { margin: auto; text-align: center; color: var(--muted); max-width: 420px; }
   .empty b { display: block; color: var(--ink); font-size: 22px; font-weight: 600; margin-bottom: 6px; text-wrap: balance; }
   .empty .ex { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
@@ -294,15 +309,18 @@
   <button id="needs" class="needs" hidden></button>
   <span id="health" class="health">checking…</span>
   <button id="mic" class="mic" title="Talk to the agent hands-free (Groq Whisper + Orpheus voice)"><span class="lvl" id="micdot"></span><span id="micl">Voice</span></button>
-  <button id="chatsbtn" title="Your chats: open, search, rename, pin, export or delete">Chats</button>
   <button id="newchat" title="Start a new conversation">New chat</button>
   <span id="who" class="who" hidden></span>
   <button id="logout" hidden title="Sign out of Web Agent on this browser">Sign out</button>
 </header>
 <div id="needslist" class="needslist" hidden></div>
 <main>
+  <nav class="rail" aria-label="Chats">
+    <button type="button" class="railbtn" id="chatsbtn" aria-expanded="false" aria-controls="chats" title="Show your chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+    <button type="button" class="railbtn" id="railnew" title="New chat">+</button>
+  </nav>
   <aside class="card chats" id="chats" hidden aria-label="Your chats">
-    <div class="top"><h4>CHATS</h4><button type="button" class="btn small" id="newchat2">+ New chat</button><button type="button" class="xclose" id="chatsclose" title="Close the list">✕</button></div>
+    <div class="top"><button type="button" class="xclose" id="chatsclose" aria-controls="chats" title="Hide your chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><h4>CHATS</h4><button type="button" class="btn small" id="newchat2">+ New chat</button></div>
     <input class="search" id="chatsearch" type="search" dir="auto" placeholder="Search chats…" autocomplete="off" aria-label="Search chats">
     <div class="list" id="chatlist"></div>
   </aside>
@@ -318,7 +336,7 @@
       <div id="watches" hidden></div>
       <div id="files" title="Files the agent can attach to forms (upload_file)"></div>
       <form id="ask">
-        <textarea id="q" dir="auto" placeholder="Tell the agent what to do on the web… (Enter to send, Shift+Enter for a new line)"></textarea>
+        <textarea id="q" dir="auto" placeholder="What should the agent do?" title="Enter sends · Shift+Enter starts a new line"></textarea>
         <div class="sendcol">
           <select id="every" title="Run once, or repeat as a watch and tell me when the answer changes">
             <option value="0">Once</option><option value="60">Every hour</option>
@@ -340,7 +358,7 @@
       <input id="totype" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type here (goes to the page)" hidden>
       <button type="button" class="btn small" id="tobtn">Take over</button>
     </div>
-    <div class="card" style="flex:1 1 0; display:flex; flex-direction:column; min-height:max(240px, 32vh)">
+    <div class="card" style="flex:1 1 0; display:flex; flex-direction:column; min-height:max(240px, calc(32vh / var(--zf)))">
       <div class="toprow"><span id="tstatus"></span><span class="info" id="tinfo"></span><span class="sp"></span>
         <button class="btn ghost small" id="pause" hidden title="Stop before the next step; the browser stays as it is">Pause</button>
         <button class="btn small" id="resume" hidden>Continue</button>
@@ -464,7 +482,9 @@ function richText(text) {
   return out.join("\n").replace(/<\/div>\n/g, "</div>");
 }
 const LABEL = {queued: "Queued", running: "Working", paused: "Paused", waiting_approval: "Needs your OK", waiting_user: "Needs your reply", done: "Done", failed: "Failed", cancelled: "Stopped"};
-const badge = st => `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
+// A task that reached its step or time limit has a partial answer, not a failure (its answer lists what it found).
+const badge = (st, ending) => st === "failed" && ending === "limit" ? `<span class="badge b-partial" title="It reached its step or time limit before finishing">Partial answer</span>`
+  : `<span class="badge b-${st}">${LABEL[st] || st}</span>`;
 
 async function health() {
   try { const h = await api("api/health"); const el = $("#health"); agentEdge = !!h.agent_edge; serverInfo = h;
@@ -534,7 +554,7 @@ function renderChat() {
         ? `<div class="macts user"><span class="ask">Delete this message and its answer?</span><button class="danger" data-delyes="${t.id}">Delete</button><button data-delno>Cancel</button></div>`
         : `<div class="macts user"><button data-edit="${t.id}" title="Change your words and ask again">Edit</button><button data-retry="${t.id}" title="Ask the same again (this answer stays)">Retry</button><button class="danger" data-delmsg="${t.id}" title="Delete this message and its answer">Delete</button></div>`);
     const copy = done && (t.answer || "").trim() ? `<div class="macts agent"><button data-copy="${t.id}">${MSG.copied === t.id ? MSG.copyText : "Copy answer"}</button></div>` : "";
-    return `${user}${talkOf(t)}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${src}${meta}</div>${copy}`;
+    return `${user}${talkOf(t)}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status, t.ending)}<br>${body}${src}${meta}</div>${copy}`;
   }).join("");
   if (chat.dataset.html !== html) { chat.innerHTML = html; chat.dataset.html = html; }   // unchanged: keep it (and any text you selected)
   const sig = tasks.map(t => t.id + t.status).join();
@@ -543,7 +563,7 @@ function renderChat() {
 
 function renderDetail(d) {
   if (!d) return;
-  $("#tstatus").innerHTML = badge(d.status);
+  $("#tstatus").innerHTML = badge(d.status, d.ending);
   $("#tinfo").textContent = ` ${d.steps_count} steps${d.current_url ? " · " + d.current_url : ""}`;
   const active = ["queued", "running", "paused", "waiting_approval", "waiting_user"].includes(d.status);
   $("#cancel").hidden = !active;
@@ -796,8 +816,7 @@ async function refresh() {
     // A task of this chat waits for you: show its question in the chat (unless you are looking at a running one).
     const waiting = tasks.find(t => t.status === "waiting_user" || t.status === "waiting_approval");
     const cur = tasks.find(t => t.id === selected);
-    const q = $("#q"), ph = waiting && waiting.status === "waiting_user" ? "Write your answer to the agent's question… (Enter to send)"
-      : "Tell the agent what to do on the web… (Enter to send, Shift+Enter for a new line)";
+    const q = $("#q"), ph = waiting && waiting.status === "waiting_user" ? "Your answer to the agent…" : "What should the agent do?";
     if (q.placeholder !== ph) q.placeholder = ph;
     if (waiting && waiting.id !== selected && !(cur && ["running", "queued", "paused"].includes(cur.status))) {
       selected = waiting.id; lastShot = 0; $("#askcard").dataset.key = "";
@@ -894,7 +913,7 @@ function setListOpen(open, remember = true) {
 function listPref() { try { return localStorage.getItem("wa_chats"); } catch { return null; } }
 $("#chatsbtn").onclick = () => setListOpen($("#chats").hidden);
 $("#chatsclose").onclick = () => setListOpen(false);
-$("#newchat2").onclick = () => { openChat(""); $("#q").focus(); };
+$("#newchat2").onclick = $("#railnew").onclick = () => { openChat(""); $("#q").focus(); };
 let searchTimer = 0;
 $("#chatsearch").oninput = e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { CH.q = e.target.value.trim(); refreshChats(); }, 250); };
 

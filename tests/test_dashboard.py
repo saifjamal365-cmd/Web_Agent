@@ -139,6 +139,27 @@ def test_the_live_browser_can_be_enlarged_and_closed_with_esc(page):
     assert "big" not in page.get_attribute("#screen", "class") and page.is_hidden("#grow")
 
 
+def test_the_page_is_at_70_percent_and_the_chats_open_and_close_on_the_left(page):
+    # 7 Dec: 100% looked oversized; a closed chat list vanished and came back only from a button at the top right
+    page.evaluate("$('#newchat').click()")
+    page.wait_for_timeout(300)
+    assert page.evaluate("getComputedStyle(document.documentElement).zoom") == "0.7"
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")   # still fills the window, no more
+    page.evaluate("setListOpen(true, false)")
+    assert page.is_visible("#chats") and page.is_hidden("#chatsbtn")
+    page.click("#chatsclose")
+    assert page.is_hidden("#chats") and page.is_visible("#chatsbtn")
+    assert page.locator("#chatsbtn").bounding_box()["x"] < 40                      # on the left edge
+    page.click("#chatsbtn")
+    assert page.is_visible("#chats")
+    assert page.get_attribute("#q", "placeholder") == "What should the agent do?"   # short: no more spilling over
+
+
+def test_a_task_that_reached_its_limit_shows_a_partial_answer_not_a_failure(page):
+    assert "Partial answer" in page.evaluate("badge('failed', 'limit')")
+    assert "Failed" in page.evaluate("badge('failed', null)")
+
+
 def test_an_answer_with_a_table_is_drawn_as_a_table(page):
     # local 6 Dec: Al Jazeera headlines came as a Markdown table and showed as raw "| 1 | ..." lines
     answer = ("أحدث العناوين على موقع الجزيرة نت:\n\n| رقم | العنوان |\n|-----|----------|\n"

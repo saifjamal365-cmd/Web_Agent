@@ -217,6 +217,10 @@
   .msg .now-q { color: inherit; font-size: 14px; }
   .ask-card .askmsg { white-space: pre-line; }
   .chatnote { align-self: center; font-size: 12px; color: var(--muted); padding: 2px 10px; margin: 4px 0; text-align: center; }
+  /* What was said on the live call: small lines in the chat, the caller's on the right */
+  .callline { align-self: flex-start; max-width: 80%; font-size: 13px; color: var(--muted); padding: 2px 4px; margin: 2px 0; }
+  .callline.you { align-self: flex-end; text-align: end; }
+  .callline b { font-weight: 600; font-size: 11px; letter-spacing: .02em; margin-inline-end: 4px; }
   .ask-card .howto { margin: 10px 0 0; padding-left: 22px; line-height: 1.5; }
   .ask-card .howto li.did { color: var(--muted); text-decoration: line-through; }
   .ask-card .howto li.cur { font-weight: 600; }
@@ -276,6 +280,14 @@
   header button.mic.on.paused { background: #6B6A66; border-color: #6B6A66; }
   .voicebar .line { font-size: 14px; unicode-bidi: plaintext; text-align: start; }
   .voicebar .line b { color: #9A988F; font-weight: 500; margin-inline-end: 6px; }
+  /* The value the call heard, shown at once with Yes / No before it is typed (research: show it on screen) */
+  .heardcard { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border-radius: 10px; background: #FFE27A; color: var(--night); font-size: 14px; }
+  .heardcard .hv { font-weight: 700; font-size: 16px; unicode-bidi: plaintext; word-break: break-all; }
+  .heardcard .hf { font-size: 12px; opacity: .75; flex-basis: 100%; unicode-bidi: plaintext; }
+  .heardcard button { border: 0; border-radius: 999px; padding: 4px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  .heardcard .hy { background: var(--night); color: var(--cream); }
+  .heardcard .hn { background: transparent; border: 1px solid var(--night); color: var(--night); }
+  .heardcard .hh { font-size: 12px; flex-basis: 100%; }
   .voicebar .line.agent { color: #CFF3DC; }
 
   @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); height: auto; } .toprow .info { max-width: 100%; } #chat { min-height: 50vh; } header .sub { display: none; } }
@@ -314,6 +326,7 @@
         <div class="vstate"><span id="vstate">Listening…</span><span class="sp"></span><button type="button" id="vstop" hidden title="Stop the voice talking (shortcut: Esc)">Stop</button><button type="button" id="vlang" hidden title="Call again in the other language">عربي</button><button type="button" id="vpause" title="Stop the agent hearing you; it keeps working and talking (shortcut: Space)">Pause mic</button><button type="button" id="vmute" title="Stop reading the steps aloud">Narration on</button></div>
         <div class="line" id="vyou" hidden></div>
         <div class="line agent" id="vagent" hidden></div>
+        <div class="heardcard" id="vheard" hidden></div>
       </div>
       <div id="watches" hidden></div>
       <div id="files" title="Files the agent can attach to forms (upload_file)"></div>
@@ -495,10 +508,14 @@ const QA = {};
 function talkOf(t) {
   const d = detail && detail.id === t.id ? detail : null;
   if (d) QA[t.id] = (d.steps || []).filter(s => (s.tool === "ask_user" && /^The person answered: /.test(s.result || "")) || s.tool === "person")
-    .map(s => s.tool !== "person" ? {q: (s.args || {}).question || "", a: String(s.result).replace(/^The person answered: /, "")}
-      : /^The person took over/.test(s.result || "") ? {note: "You took over the browser, then gave it back."} : {a: s.result || ""});
+    .map(s => s.tool !== "person" ? {q: (s.args || {}).question || "", a: spokenOnly(String(s.result).replace(/^The person answered: /, "")), at: s.at}
+      : /^The person took over/.test(s.result || "") ? {note: "You took over the browser, then gave it back.", at: s.at} : {a: s.result || "", at: s.at})
+    // The chat and the call are one conversation: what was said on the call shows here too, in time order.
+    .concat((d.call_lines || []).map(l => ({call: l.who, text: l.text, at: l.at})))
+    .sort((x, y) => String(x.at || "").localeCompare(String(y.at || "")));
   // A take-over is a small note, not something you wrote (user 7 Dec: it showed as a big black message from you).
-  return (QA[t.id] || []).map(x => x.note ? `<div class="chatnote">${esc(x.note)}</div>`
+  return (QA[t.id] || []).map(x => x.call ? `<div class="callline ${x.call === "caller" ? "you" : ""}" dir="auto"><b>${x.call === "caller" ? "You (call)" : "Voice"}</b> ${esc(x.text)}</div>`
+    : x.note ? `<div class="chatnote">${esc(x.note)}</div>`
     : (x.q ? `<div class="msg agent qa" dir="auto">${linkify(x.q)}</div>` : "") + `<div class="msg user" dir="auto">${esc(x.a)}</div>`).join("");
 }
 function nowLine(t) {
@@ -849,6 +866,7 @@ $("#ask").onsubmit = async e => {
       const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
       conv = t.conversation_id; selected = t.id;
     }
+    liveFollow();   // the voice hears about what was typed: this chat and job become the call's
     view++; saveConv();
     lastShot = 0; $("#q").value = "";
   } catch (err) { alert("Could not start the task: " + err.message); }
@@ -1124,6 +1142,10 @@ async function play(blob, text, cutIn, meta) {
   V.out = src;
   src.onended = () => {
     if (V.out !== src) return;
+    // The agent's question was said aloud on the call: the call's voice then does not ask it a second time.
+    const m = V.cur;
+    if (V.live && m && m.qid) fetch("api/voice/said", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({task_id: m.task, question_id: m.qid})}).catch(() => {});
     V.out = null; V.cur = null; V.playing = false; V.tail = Date.now() + (OUT.loop ? 300 : 700); V.spokeAt = Date.now(); liveMic();
     if (V.next) playNext(); else if (detail) voiceWatch(detail);
   };
@@ -1164,7 +1186,7 @@ async function story(d, event) {
       if (j.last_step != null) V.seen.told = Math.max(V.seen.told || 0, j.last_step);
       if (j.text) { V.told = V.told.concat([j.text]).slice(-6); showLine("#vagent", "Agent", j.text); }
       if (j.text && j.audio && V.on && !V.hearing && d.id === selected) play(b64blob(j.audio), j.text, false,
-        {task: d.id, from, text: j.text, at: Date.now()});
+        {task: d.id, from, text: j.text, at: Date.now(), qid: j.question_id || null});
     }
   } catch {}
   V.storyBusy = false;
@@ -1182,17 +1204,20 @@ function voiceWatch(d) {
   }
   // The first seconds of a job: its plan in one sentence, as soon as it is made (a job under way: old news).
   const planned = Array.isArray(d.plan) ? d.plan.length > 0 : !!d.plan;
-  if (d.status === "running" && planned && !V.seen.plan && !V.playing && !V.hearing && !V.busy
-      && !(V.live && (V.callState !== "listening" || liveBusy()))) { V.seen.plan = true; return story(d, "plan"); }
+  // During a live call there is ONE voice (Siri's rule; local 9 Dec: the screen's story lines and fillers talked
+  // over the call's voice). The screen speaks only what the call cannot say by itself: a new question, an approval,
+  // or the end of the job, and only while the call is quiet. Plans, step stories and fillers stay on the screen.
+  if (d.status === "running" && planned && !V.seen.plan && !V.playing && !V.hearing && !V.busy && !V.live) {
+    V.seen.plan = true; return story(d, "plan"); }
   if (d.status !== V.seen.status) {
+    if (V.live && (V.callState !== "listening" || liveBusy() || V.playing)) return;   // said when the call is quiet
     V.seen.status = d.status;
     if (["waiting_user", "waiting_approval", "done", "failed"].includes(d.status)) return story(d, d.status);
     if (d.status === "paused") return sayLine(ar ? "وقفت. قل لي وش تبيني أسوي." : "Paused. Tell me what to do next.");
     if (d.status === "cancelled") return sayLine(ar ? "تمام، ألغيت المهمة." : "Okay, the task is cancelled.");
   }
   // While it works: the next line of the story when there is news and nobody is talking (at most every ~6 s).
-  if (d.status === "running" && lastN > (V.seen.told || 0) && !V.playing && !V.hearing && !V.busy
-      && !(V.live && (V.callState !== "listening" || liveBusy()))
+  if (d.status === "running" && lastN > (V.seen.told || 0) && !V.playing && !V.hearing && !V.busy && !V.live
       && Date.now() - (V.lastStory || 0) > 6000 && Date.now() - (V.spokeAt || 0) > 1200) story(d);
 }
 
@@ -1216,7 +1241,12 @@ function liveLang() {
   // Arabic when any recent message of this chat is Arabic (a form link or an English line alone is no sign).
   const recent = (tasks || []).slice(0, 5);
   if (recent.some(t => AR(t.request || "") || AR(t.answer || ""))) return "ar";
-  return recent.length ? "en" : ((navigator.language || "").startsWith("ar") ? "ar" : "en");
+  if (recent.length) return "en";
+  // A new chat: the language the person spoke in their last call (8 Dec: a new chat started an English call while
+  // they spoke Arabic), else the browser's.
+  try { const l = localStorage.getItem("wa_spoke"); if (l) return l; } catch {}
+  // No sign at all: Saudi Arabic (research: Saudi users get Saudi Arabic by default; the button switches).
+  return (navigator.language || "").startsWith("en") && !(navigator.languages || []).some(l => l.startsWith("ar")) ? "en" : "ar";
 }
 // The call hears nothing only while you paused the mic.
 function liveMic() { if (V.live && !V.live.closed) V.live.pushToTalk = V.paused; }
@@ -1257,29 +1287,14 @@ function earTick() {
 function liveBusy() { return EAR.talking || Date.now() - EAR.at < 1200; }   // talking, or just stopped
 
 // While the agent works and nobody speaks, the wait is never dead air: after 3 s of quiet a soft "working" sound
-// (two quiet notes, every 3 s), and after 12 s a short "still on it" line in the call's voice. Both stop the moment
-// anyone talks, and never play over the call, a story line or you.
-const FILL = {ar: ["لحظة، لسا أدور لك.", "شغال عليها، باقي شوي.", "أتأكد من المعلومة، ثواني.", "قاعد أقرأ الصفحة، لحظات."],
-              en: ["Still on it, one moment.", "Working on it, almost there.", "Checking the details, a few seconds.",
-                   "Reading the page now, just a moment."]};
+// (two quiet notes, every 3 s). It stops the moment anyone talks. No spoken "still on it" lines: a call has one
+// voice (local 9 Dec: the screen's fillers talked over the call's voice).
 function quietFor() { return Date.now() - Math.max(V.spokeAt || 0, EAR.at || 0, V.lastStory || 0, V.callSpokeAt || 0); }
 function workTick() {
   if (!V.live || !detail || detail.status !== "running" || V.paused) return;
   if (V.callState !== "listening" || V.playing || V.storyBusy || V.next || liveBusy()) return;
   const quiet = quietFor();
-  if (quiet > 12000 && Date.now() - (V.fillAt || 0) > 12000) {
-    const list = AR(detail.request) ? FILL.ar : FILL.en;
-    V.fillAt = V.lastStory = Date.now(); V.fillN = ((V.fillN || 0) + 1) % list.length;
-    return sayFill(list[V.fillN]);
-  }
   if (quiet > 3000 && Date.now() - (V.tickAt || 0) > 3000) { V.tickAt = Date.now(); workSound(); }
-}
-async function sayFill(text) {
-  try {
-    const r = await fetch("api/voice/speak", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
-    if (r.status === 200 && V.live && detail && detail.status === "running")
-      play(await r.blob(), text, false, {task: detail.id, at: Date.now(), fill: true});
-  } catch {}
 }
 async function workSound() {
   try { await setupOutput(); } catch { return; }
@@ -1324,7 +1339,11 @@ async function liveOn() {
           if (s.state === "listening" && V.next && !V.playing && !liveBusy()) playNext(); },
         caption: c => {
           if (c.progress) return;
-          if (c.speaker === "caller") { showLine("#vyou", "You", c.text); return; }
+          if (c.speaker === "caller") {
+            if ((c.text || "").trim().split(/\s+/).length >= 2) {
+              try { localStorage.setItem("wa_spoke", AR(c.text) ? "ar" : "en"); } catch {}
+            }
+            showLine("#vyou", "You", c.text); return; }
           if (V.agentLine.id !== c.reply_id) V.agentLine = {id: c.reply_id, text: ""};
           if (!c.cut) V.agentLine.text = (V.agentLine.text + " " + c.text).trim();
           // The story speaks the language the call itself speaks now (it can move when the caller switches).
@@ -1340,7 +1359,7 @@ async function liveOn() {
     catch (e) { late = e.late; throw e; }
     liveMic(); earOn(); V.work = setInterval(workTick, 500);
     $("#micl").textContent = "On call";
-    V.poll = setInterval(livePoll, 1500);
+    V.poll = setInterval(livePoll, 1000);
     if (detail) voiceWatch(detail);
   } catch (e) {
     voiceOff();
@@ -1359,12 +1378,43 @@ async function livePoll() {
   if (!V.live || !V.live.callId) return;
   try {
     const s = await api(`api/voice/call/${encodeURIComponent(V.live.callId)}`);
+    // A call that started before this chat existed takes the chat on the screen (8 Dec: it never saw the link).
+    if (!s.conversation_id && conv) return liveFollow();
     if (s.task_id && s.task_id !== selected) openTask(s.conversation_id, s.task_id);
+    showHeard(s.heard || null);
   } catch {}
+}
+// The value the call heard for the agent's question (a number, an email, a date): on screen at once, with Yes / No.
+// It is typed into the form only after a yes (local 8 Dec: "أربعة" was heard as "أربعون" and typed as 40).
+function showHeard(h) {
+  const el = $("#vheard");
+  if (!h) { el.hidden = true; el.innerHTML = ""; el.dataset.id = ""; return; }
+  if (el.dataset.id === h.id) return;
+  el.dataset.id = h.id; el.hidden = false;
+  const ar = V.lang === "ar";
+  const hint = h.offer === "type" ? (ar ? "تقدر تكتبه في خانة المحادثة تحت." : "You can also type it in the chat box below.")
+    : h.offer === "spell" ? (ar ? "لو ما ضبط، تهجّاه حرف حرف." : "If it is still wrong, spell it letter by letter.") : "";
+  el.innerHTML = `<span class="hf">${esc(h.field || "")}</span><span>${ar ? "سمعت:" : "I heard:"}</span><span class="hv" dir="auto">${esc(h.value)}</span>
+    <button type="button" class="hy">${ar ? "صح" : "Yes, correct"}</button><button type="button" class="hn">${ar ? "لا، غلط" : "No, wrong"}</button>
+    ${hint ? `<span class="hh">${esc(hint)}</span>` : ""}`;
+  const answer = ok => async () => {
+    el.querySelectorAll("button").forEach(b => b.disabled = true);
+    try { await api(`api/voice/call/${encodeURIComponent(V.live.callId)}/heard`, {method: "POST", body: JSON.stringify({ok, id: h.id})}); } catch {}
+    if (!ok) $("#q").focus({preventScroll: true});
+    showHeard(null); refresh();
+  };
+  el.querySelector(".hy").onclick = answer(true); el.querySelector(".hn").onclick = answer(false);
+  // One voice (local 9 Dec): the call's own voice reads the value back; the screen only shows it with Yes / No.
+}
+// The chat and the call are one conversation: what the person does in the chat becomes the call's chat and job.
+async function liveFollow() {
+  if (!V.live || !V.live.callId || !conv) return;
+  try { await api(`api/voice/call/${encodeURIComponent(V.live.callId)}/follow`, {method: "POST",
+    body: JSON.stringify({conversation_id: conv, task_id: selected || null})}); } catch {}
 }
 function liveOff() {
   clearInterval(V.poll); V.poll = null; clearInterval(V.work); V.work = null; earOff();
-  const c = V.live; V.live = null; V.callState = null;
+  const c = V.live; V.live = null; V.callState = null; showHeard(null);
   if (c && !c.closed) { try { c.hangup(); } catch {} }
   $("#vstop").hidden = true; $("#vlang").hidden = true;
 }

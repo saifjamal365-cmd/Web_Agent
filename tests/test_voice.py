@@ -116,7 +116,7 @@ def test_the_story_tells_what_happened_since_the_last_line_not_a_list():
 
     asking = {**task, "status": "waiting_user", "pending": {"kind": "question", "message": "Which city?"}}
     text, _ = V.narrate(asking, after_step=4, event="waiting_user", llm=TalkLLM(LLMError("down")))
-    assert text == "Which city?"   # a question is always heard, even if the narrator is down
+    assert text.endswith("Which city?")   # a question is always heard, even if the narrator is down
 
 
 def test_the_story_never_says_a_number_the_agent_did_not_see():

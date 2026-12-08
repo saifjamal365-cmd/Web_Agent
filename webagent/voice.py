@@ -488,6 +488,58 @@ def _step_line(s: dict) -> str:
     return f"- {s.get('why') or s.get('tool')}" + (f" -> {res}" if res else "") + ("" if s.get("ok", True) else " (failed)")
 
 
+# What a form question can be about, in both languages. A spoken question may name only what the agent's question
+# names (local 8 Dec: the agent asked for the full name and the narrator said "after your email, your mobile number?").
+FIELD_WORDS = {
+    "name": r"\bname\b|اسم",
+    "email": r"e-?mail|بريد|ايميل|إيميل",
+    "phone": r"phone|mobile|جوال|هاتف|موبايل|تلفون",
+    "birth": r"birth|born|date|ميلاد|تاريخ|مواليد",
+    "job": r"\bjob\b|title|position|role|وظيف|مسمى|منصب",
+    "marital": r"marital|married|single|اجتماعي|متزوج|أعزب|اعزب",
+    "address": r"address|عنوان",
+    "city": r"\bcity\b|مدينة",
+    "age": r"\bage\b|how old|عمر",
+    "gender": r"gender|\bsex\b|جنس|ذكر|أنثى|انثى",
+    "experience": r"experience|خبر",
+}
+
+
+def _fields_in(text: str) -> set[str]:
+    return {k for k, rx in FIELD_WORDS.items() if re.search(rx, text or "", re.I)}
+
+
+ASK_IN = """Say the agent's question to the person in {language}{dialect}: one short, warm spoken question.
+Keep its meaning exactly. Do not add, drop or guess any other question or field. No links, no lists.
+Answer in JSON: {{"say": "..."}}"""
+
+
+def ask_in_language(question: str, arabic: bool, llm=None) -> str:
+    """The agent's question as it is said to the person, in their language. Said by code when it is already in
+    their language; else one translation, refused when it names a field the question does not (then the agent's own
+    words are said, with a short lead-in in the person's language)."""
+    said = spoken_question(question)
+    if not said or is_arabic(said) == arabic:
+        return said
+    allowed = _fields_in(said) | _fields_in(question)
+    try:
+        r = (llm or _talk_llm()).chat(
+            [{"role": "system", "content": ASK_IN.format(language="Arabic" if arabic else "English",
+                                                         dialect=" (simple Saudi dialect)" if arabic else "")},
+             {"role": "user", "content": said[:600]}],
+            json_mode=True, model=settings.talk_model, max_tokens=300, temperature=0.1, reasoning="low")
+        text = str(parse_json(r.text).get("say") or "").strip()
+    except (LLMError, ValueError, AttributeError) as exc:
+        log.info("Question not translated: %s", exc)
+        text = ""
+    extra = _fields_in(text) - allowed
+    if text and is_arabic(text) == arabic and not extra and len(text.split()) <= max(40, 2 * len(said.split())):
+        return text
+    if text:
+        log.info("Spoken question refused (names %s): %s", sorted(extra) or "too long", text[:200])
+    return ("الوكيل يسأل: " if arabic else "The agent asks: ") + said
+
+
 def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | None = None,
             llm=None, language: str = "") -> tuple[str, int]:
     """A short spoken story of what the agent did since `after_step` (or of the event: done, a question, an
@@ -512,10 +564,10 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
                      "result yet, no numbers, no site you are not sure to use.")
     p = task.get("pending")
     if p:
-        if p.get("kind") == "question" and spoken_question(p.get("message") or "") != speakable(p.get("message") or ""):
-            # A form's list of fields: said in code, the first question only (local 8 Dec: the narrator made up
-            # "phone number, preferred contact method" for a form that has neither).
-            return _for_speech(spoken_question(p.get("message") or ""), 380), last
+        if p.get("kind") == "question":
+            # The agent's question, and only it: never told by the story model, which made up fields (local 8 Dec:
+            # "phone number, preferred contact method" for a form with neither; "your mobile number" for the name).
+            return _for_speech(ask_in_language(p.get("message") or "", arabic, llm), 380), last
         lines.append(f"YOU ARE WAITING FOR THE PERSON ({p.get('kind')}): {(p.get('message') or '')[:500]}")
         if p.get("kind") == "approval":
             lines.append("Ask them to say yes or no" + (" (paying or buying: they must tap Approve on the screen)"

@@ -89,18 +89,41 @@ def _call(ctx) -> dict:
         c = _calls.get(str(ctx.call_id))
         if c is None:
             conv = (ctx.caller.attributes or {}).get("conv") or None
-            c = _calls[str(ctx.call_id)] = {"owner": ctx.caller.subject, "conv": conv, "task": None}
+            c = _calls[str(ctx.call_id)] = _new_call(ctx.caller.subject, conv)
             if len(_calls) > 500:   # forget the oldest calls
                 for k in list(_calls)[:100]:
                     _calls.pop(k, None)
         return c
 
 
+def _new_call(owner: str, conv: str | None) -> dict:
+    """A call's memory. `seen`: the last view of the job the talker was given (for the news since then);
+    `relayed`: the answers the call passed to the agent (so the chat knows which ones were spoken)."""
+    return {"owner": owner, "conv": conv, "task": None, "seen": None, "relayed": set()}
+
+
+def follow(call_id: str, owner: str, conv: str | None, task: str | None) -> bool:
+    """The call moves to the chat (and job) the person uses on the screen. A call not seen yet is remembered now."""
+    with _calls_lock:
+        c = _calls.get(call_id)
+        if c is None:
+            c = _calls[call_id] = _new_call(owner, None)
+        if c["owner"] != owner:
+            return False
+        if conv:
+            if conv != c["conv"]:
+                c["task"] = None
+            c["conv"] = conv
+        if task:
+            c["task"] = task
+        return True
+
+
 def call_state(call_id: str) -> dict | None:
     """For the dashboard: the chat and task a call is working with (None for a call it does not know)."""
     with _calls_lock:
         c = _calls.get(call_id)
-        return dict(c) if c else None
+        return {k: v for k, v in c.items() if k in ("owner", "conv", "task")} if c else None
 
 
 def _current_task(ctx) -> dict | None:
@@ -117,6 +140,92 @@ def _current_task(ctx) -> dict | None:
 
 def _active(t: dict | None) -> bool:
     return bool(t) and t["status"] not in db.FINAL
+
+
+def _look(ctx, t: dict | None) -> tuple[dict | None, list[dict]]:
+    """The job as the task store sees it now, and the news since the talker last looked (then marked as seen)."""
+    from webagent import task_view
+    if not t:
+        return None, []
+    c = _call(ctx)
+    v = task_view.view(t, c.get("relayed"))
+    with _calls_lock:
+        items = task_view.news(v, c.get("seen"))
+        c["seen"] = v
+    return v, items
+
+
+LADDER = {"spell": " It was misheard twice: ask them to spell it slowly, letter by letter or digit by digit.",
+          "type": " It was misheard three times: ask them kindly to type it in the chat box instead."}
+
+
+def _say_it(c: dict, value: str, kind: str) -> str:
+    """The value as the voice should say it (Siri step 4): a phone digit by digit in groups, an email with "at"
+    and "dot", riyals in words; in the call's language."""
+    from webagent.voice_turns import say_value
+    return say_value(value, kind, arabic=(c or {}).get("lang", "ar") == "ar")
+
+
+def _talker_result(out: dict, c: dict | None = None) -> dict:
+    """offer_answer's result in words for the talker."""
+    status = out["status"]
+    if status == "passed":
+        return {"told": True, "value": out.get("value"), "note": "It went to the agent. Confirm in a few words."}
+    if status == "read_back":
+        return {"told": False, "heard": out["value"], "say_it": _say_it(c, out["value"], out.get("type", "")),
+                "note": "Not passed yet. Read it back in the caller's language in one short question (\"I heard "
+                        f"{out['value']}, right?\") and wait: it goes to the agent after their yes; the screen shows it "
+                        "with Yes and No buttons too." + LADDER.get(out.get("offer") or "", "")}
+    if status == "cleared":
+        return {"told": False, "note": "The caller said it was wrong: ask the question again kindly."
+                                       + LADDER.get(out.get("offer") or "", "")}
+    from t2_agentic_voice import ToolError
+    raise ToolError(f"Not passed on: {out.get('why')}. Ask the caller again kindly in their language.")
+
+
+def _with_news(ctx, out: dict) -> dict:
+    """Every tool's result carries what changed in the job since the talker last looked (typed in the chat, a new
+    question, the end of the job), so it never talks from an old picture."""
+    try:
+        with _as_caller(ctx.caller.subject):
+            _, items = _look(ctx, _current_task(ctx))
+    except Exception as exc:   # news is extra: a tool's own result never fails because of it
+        log.info("Voice: no news for the talker: %s", exc)
+        return out
+    said = [i for i in items if i["priority"] != "silent"]
+    if said:
+        out["news"] = said
+    _reply_in(ctx, out)
+    return out
+
+
+def _given_before(t: dict, message: str, heard: str) -> bool:
+    """The talker passes an answer the agent already has in this job, and the caller did not just say it again."""
+    from webagent import voice
+    m = voice._norm(HEARD_NOTE.sub("", message or ""))
+    if not m or (heard and (m in voice._norm(heard) or _shared(message, heard) > 0)):
+        return False
+    for s in db.get_steps(t["id"]):
+        res = str(s.get("result") or "")
+        if s.get("tool") == "ask_user" and res.startswith("The person answered:"):
+            if voice._norm(HEARD_NOTE.sub("", res.split(":", 1)[1])) == m:
+                return True
+    return False
+
+
+LANGUAGES = {"ar": "Saudi Arabic", "en": "English"}
+
+
+def _reply_in(ctx, out: dict) -> dict:
+    """The language of the talker's next reply, chosen in code from the caller's last turn (Siri step 3): one
+    language per reply, never a mix."""
+    try:
+        c = _call(ctx)
+    except Exception:
+        return out
+    if c.get("lang"):
+        out["reply_in"] = LANGUAGES.get(c["lang"], "Saudi Arabic")
+    return out
 
 
 HEARD_NOTE = re.compile(r"\s*\(The voice assistant understood:.*?\)\s*$", re.S)
@@ -148,6 +257,29 @@ def _earlier_in_chat(t: dict) -> list[str]:
         ans = without_charts(r.get("answer")) or r.get("error") or r["status"]
         out.append(_one_line(speakable(f"asked: {r.get('request')} -> {ans}"), 220))
     return out[-3:]
+
+
+NUMBER_WORDS = re.compile(r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|"
+                          r"forty|fifty|hundred)\b|صفر|واحد|اثن|ثلاث|أربع|اربع|خمس|ست|سبع|ثمان|تسع|عشر|مية|مئة", re.I)
+
+
+def _from_caller(message: str, heard: str, question: str) -> bool:
+    """The answer passed to the agent comes from what the caller said this turn: a word of it was heard, a number
+    said as words, or one of the choices the agent offered. Local 8 Dec: the caller said "عبيه بالـ form" (fill it
+    in the form) and the talker answered the agent's name question with "سيف جمال" by itself."""
+    from webagent import voice
+    if not (heard or "").strip():
+        return True   # nothing heard this turn (a typed relay): nothing to compare
+    m, h, q = voice._norm(message), voice._norm(heard), voice._norm(question)
+    if not m:
+        return True
+    words = [w for w in m.split() if len(w) > 1]
+    if any(w in h for w in words) or m.replace(" ", "") in h.replace(" ", ""):
+        return True
+    if re.fullmatch(r"[\d\s/.\-:]+", message.strip()) and (re.search(r"\d", heard) or NUMBER_WORDS.search(heard)):
+        return True
+    # A choice the agent offered, said in other words ("أعزب" -> "Single"): one or two words, listed in the question
+    return len(words) <= 3 and bool(words) and all(w in q for w in words) and len(h.split()) <= 4
 
 
 def _echoes_question(message: str, question: str) -> bool:
@@ -328,19 +460,28 @@ def _tools():
           progress="checking", timeout_s=8)
     def task_status(ctx: CallContext) -> dict:
         from webagent.voice import speakable, spoken_question
+        from webagent.voice_turns import for_people
         with _as_caller(ctx.caller.subject):
             t = _current_task(ctx)
             _note("task_status", ctx, f"{t['id']} {t['status']}" if t else "no job")
             if not t:
-                return {"job": None, "note": "No job yet in this chat."}
+                return {"job": None, "note": "No job yet in this chat. If the caller says they sent a link or a message "
+                        "in the chat, it is starting: say so and call task_status again in a moment. Never ask "
+                        "them to paste or send it again."}
+            v, items = _look(ctx, t)
             steps = [s for s in db.get_steps(t["id"]) if s.get("why") or s.get("tool") == "person"][-4:]
             pending = db.pending_interaction(t["id"]) if _active(t) else None
             out: dict[str, Any] = {
                 "job": _one_line(t["request"], 300),
                 "status": t["status"] + (" (paused)" if t.get("pause_requested") else ""),
+                # One truth from the task store: "finished" (it ended) is not "succeeded" (it worked).
+                "state": v["state"], "finished": v["finished"], "succeeded": v["succeeded"],
                 "last_steps": [_one_line(speakable(("the person said: " + (s.get("result") or "")) if s.get("tool") ==
                                                    "person" else f"{s.get('tool')}: {s.get('why')}"), 160) for s in steps],
             }
+            said = [i for i in items if i["priority"] != "silent"]
+            if said:
+                out["news"] = said
             # User 8 Dec: "the voice agent does not know what actually happened in the chat". The chat is one story:
             # answers typed in the chat box count like spoken ones, and the chat's earlier jobs are known.
             answers = _answers_so_far(db.get_steps(t["id"]))
@@ -352,22 +493,42 @@ def _tools():
             if earlier:
                 out["earlier_in_chat"] = earlier
             if pending:
+                q = v["question"] or {}
                 out["waiting_for"] = pending["kind"]          # "question" or "approval"
-                out["agent_asks"] = _one_line(spoken_question(pending.get("message") or ""), 400)
+                out["agent_asks"] = for_people(q.get("say") or _one_line(spoken_question(pending.get("message") or ""), 400))
+                if q.get("type"):
+                    out["answer_type"] = q["type"]            # email, date, phone, number, choice, text, list
+                if q.get("choices"):
+                    out["choices"] = q["choices"]
+                if q.get("field"):
+                    out["asks_for_field"] = q["field"]        # the one field this question is about
+                if v.get("form"):
+                    # Siri's slots: what is filled is done, never asked again; the rest is asked one at a time
+                    out["form_filled"] = {s["field"]: s.get("value", "") for s in v["form"] if s["status"] == "success"}
+                    out["form_left"] = [s["field"] for s in v["form"] if s["status"] != "success"]
+                if q.get("already_said_aloud"):
+                    out["caller_heard_question"] = True       # the screen's voice already asked it: do not ask again
+                d = _draft_of(_call(ctx), t["id"], pending["id"])
+                if d:
+                    out["heard_waiting_for_yes"] = d["value"]  # read it back; it goes to the agent after a yes
+                    out["say_it"] = _say_it(_call(ctx), d["value"], d.get("type", ""))   # how to say it aloud
+                    out["note_read_back"] = ("Read back heard_waiting_for_yes and wait for the caller's yes or a "
+                                             "correction." + LADDER.get(_ladder(d["tries"]), ""))
                 if pending["kind"] == "approval" and _money(pending):
                     out["approve_on_screen_only"] = True      # payments: the person taps Approve themselves
             if t["status"] in db.FINAL:
                 answer = without_charts(t.get("answer")) or t.get("error") or ""
-                out["answer"] = _one_line(speakable(answer), 900)
+                out["answer"] = _one_line(for_people(speakable(answer)), 900)
                 if "http" in answer:
                     out["links"] = "The answer's links are on the caller's screen: never read a link aloud."
-            return out
+            return _reply_in(ctx, out)
 
     @tool(description="Start a new job for the web agent, which works in a real browser (search, open a site, "
                       "compare, read, fill a form). Give the caller's whole request, in their words and language. "
                       "Call it for every new job, even when you think a job is running: if one still runs, it is "
                       "stopped and the new one starts. Words that change or add to the running job go with "
-                      "tell_agent instead.",
+                      "tell_agent instead. Never call it for the caller's answer to the agent's question (a name, "
+                      "an email, a date, a choice): that goes with tell_agent, or our server already passed it.",
           progress="starting", timeout_s=10, on_interrupt="finish")
     def start_task(ctx: CallContext,
                    request: Annotated[str, Field(min_length=3, max_length=1500,
@@ -388,6 +549,24 @@ def _tools():
             elif _words(request) and _norm_job(request) == _norm_job(_first_request(running)):
                 _note("start_task", ctx, "refused, the same job is running")
                 raise ToolError("The agent is already doing this job. Tell the caller it is on it.")
+            elif _auto_copy(c, request) or _auto_copy(c, ctx.heard or "") or (
+                    c.get("auto") and _clock() - c["auto"]["at"] < 6):
+                # Local 9 Dec: the caller's name went to the running form job as its answer; the talker then called
+                # start_task("fill a form for me"), was refused, and asked the caller for the form's link.
+                _note("start_task", ctx, "not started, the words went to the running job: " + _one_line(request, 120))
+                return _with_news(ctx, {"started": False, "told": True,
+                                        "running_job": _one_line(_first_request(running), 160),
+                                        "note": "The caller's words already went to the running job as the answer to "
+                                                "its question. Never ask for its link: the job runs from the chat. "
+                                                "Confirm in a few words, or call task_status for its next question."})
+            elif (re.search(r"https?://", _first_request(running)) and not re.search(r"https?://|www\.", request)
+                  and len(_words(request)) <= 8):
+                # A short line while a job runs is about that job, not a new one (never ask for a link it already has)
+                _note("start_task", ctx, "refused, a job runs and this is no new job: " + _one_line(request, 120))
+                raise ToolError("A job is running from the chat: " + _one_line(_first_request(running), 160) + ". The "
+                                "agent already has its link. If these words answer or change it, use tell_agent; call "
+                                "task_status to see its question. Never ask the caller for the link. Only if they "
+                                "clearly want a different job, stop this one with stop_task first.")
             try:
                 job = _grounded_request(ctx, c, request)
             except ToolError as exc:
@@ -430,7 +609,7 @@ def _tools():
                 out["stopped_job"] = _one_line(_first_request(stopped), 160)
                 out["note"] = ("The earlier job was stopped and the new one started. Say both in one short "
                                "sentence.")
-            return out
+            return _with_news(ctx, out)
 
     @tool(description="Give the running job the caller's words: the answer to the agent's question, or a change "
                       "(\"go back\", \"pick the cheaper one\"). Not for approvals: use approve_step or decline_step.",
@@ -441,12 +620,28 @@ def _tools():
         api = _api()
         with _as_caller(ctx.caller.subject):
             t = _current_task(ctx)
+            c = _call(ctx)
+            if _active(t) and _auto_copy(c, message):
+                _note("tell_agent", ctx, "already taken by the server: " + _one_line(message, 120))
+                d = c.get("draft")
+                if d and d["task"] == t["id"]:
+                    return _with_news(ctx, _talker_result({"status": "read_back", "value": d["value"], "type": d["type"],
+                                                           "tries": d["tries"], "offer": _ladder(d["tries"])}, c))
+                return _with_news(ctx, {"told": True, "note": "The caller's words already went to the agent: do not "
+                                                              "pass them again. Confirm in a few words."})
             if not _active(t):
                 _note("tell_agent", ctx, "refused, no job is running: " + _one_line(message, 120))
                 raise ToolError("No job is running. Start one with start_task if the caller wants a new job.")
             pending = db.pending_interaction(t["id"])
             if pending and pending["kind"] == "approval":
                 raise ToolError("The agent waits for an approval: use approve_step or decline_step.")
+            if _given_before(t, message, ctx.heard):
+                # Local 9 Dec: the caller said "صحيح" to the email read-back; the talker passed the NAME again
+                # ("سيف جمال"), the agent took it as new words and clicked "Sign in" instead of filling the form.
+                _note("tell_agent", ctx, "refused, already given earlier: " + _one_line(message, 120))
+                return _with_news(ctx, {"told": True, "note": "This answer already went to the agent earlier in this "
+                                                              "job: never pass it again. Say only what changed, or "
+                                                              "ask the agent's open question if there is one."})
             if _only_known_links(message, t):
                 # Local 8 Dec: the form's own address went to the agent as the caller's answer to "It asks 6
                 # things", and the agent gave up ("the user only replied with the form link").
@@ -454,6 +649,15 @@ def _tools():
                 raise ToolError("That is the job's own web address, not the caller's answer. Never answer the "
                                 "agent's question yourself: ask the caller in your own friendly words (for a form, "
                                 "only the first question), then pass exactly what they say.")
+            draft = _draft_of(c, t["id"], pending["id"]) if pending else None
+            if draft:
+                # The caller answers "I heard X, right?": their own words decide (yes, no, or a new value)
+                out = offer_answer(c, t, pending, ctx.heard or message)
+                _note("tell_agent", ctx, f"read-back answer -> {out['status']}: " + _one_line(message, 120))
+                if out["status"] == "passed":
+                    with _calls_lock:
+                        c["told_at"] = _clock()
+                return _with_news(ctx, _talker_result(out, _call(ctx)))
             if pending and _echoes_question(message, pending.get("message") or ""):
                 # Hosted 8 Dec: the caller said one unclear word ("باسمي") and the talker passed its own question
                 # ("أرجوك اكتب اسمك الكامل") as the answer; the agent typed "باسمي" as the full name.
@@ -461,12 +665,39 @@ def _tools():
                 raise ToolError("That repeats the agent's question; it is not the caller's answer (they said: \""
                                 + _one_line(ctx.heard or "", 120) + "\"). Ask them again kindly in their language; "
                                 "if a name or an email is hard to hear, suggest typing it in the chat box.")
+            if pending and not _from_caller(message, ctx.heard or "", pending.get("message") or ""):
+                _note("tell_agent", ctx, "refused, not what the caller said: " + _one_line(message, 120))
+                raise ToolError("The caller did not say that (they said: \"" + _one_line(ctx.heard or "", 160)
+                                + "\"). Never answer the agent's question yourself. If their words do not answer it, "
+                                "ask them the question in their language and wait for their answer.")
+            if pending and pending["kind"] == "question":
+                from webagent import task_view
+                q = task_view.question_of(t["id"], pending)
+                problem = task_view.check_answer(q, ctx.heard or message) and task_view.check_answer(q, message)
+                if problem:
+                    # Checked in code, not left to the talker: "باسمي" for an email never reaches the agent.
+                    _note("tell_agent", ctx, f"refused, {problem}: " + _one_line(message, 120))
+                    raise ToolError(f"Not passed on: {problem}. Ask the caller again kindly in their language; "
+                                    "after a second miss, suggest typing it in the chat box.")
+                if q.get("type") in task_view.READ_BACK:
+                    # An exact value (a number, an email, a phone, a date) is read back before it is used
+                    out = offer_answer(c, t, pending, message)
+                    _note("tell_agent", ctx, f"{out['status']}: " + _one_line(message, 120))
+                    return _with_news(ctx, _talker_result(out, _call(ctx)))
+            text = _with_heard(message, ctx.heard)[:1000]
             try:
-                r = api.say(t["id"], api.SayIn(text=_with_heard(message, ctx.heard)[:1000]))
+                r = api.say(t["id"], api.SayIn(text=text))
             except HTTPException as exc:
                 raise ToolError(_http_detail(exc)) from exc
+            import time
+            with _calls_lock:
+                relayed = c["relayed"]
+                c["told_at"] = time.monotonic()
+                relayed.add(text.strip())
+                if len(relayed) > 200:
+                    relayed.pop()
             _note("tell_agent", ctx, f"told {t['id']}: {_one_line(message, 120)}")
-            return {"told": True, "as": r.get("as")}
+            return _with_news(ctx, {"told": True, "as": r.get("as")})
 
     def _control(ctx: CallContext, what: str) -> dict:
         api = _api()
@@ -484,8 +715,9 @@ def _tools():
                 raise ToolError(_http_detail(exc)) from exc
             _note(what + "_task", ctx, f"{what} {t['id']}")
             if what == "pause":
-                return {"done": "pause", "note": "Paused, not stopped: it carries on when the caller says so."}
-            return {"done": what}
+                return _with_news(ctx, {"done": "pause", "note": "Paused, not stopped: it carries on when the caller "
+                                                                 "says so."})
+            return _with_news(ctx, {"done": what})
 
     @tool(description="Pause the running job before its next step (the browser stays as it is).", timeout_s=8)
     def pause_task(ctx: CallContext) -> dict:
@@ -512,7 +744,7 @@ def _tools():
             if not pending or pending["kind"] != "approval":
                 raise ToolError("Nothing waits for an approval.")
             api.approve(t["id"], api.Approval(approved=False, note=(reason or ctx.heard or "Declined by voice.")[:500]))
-            return {"declined": True}
+            return _with_news(ctx, {"declined": True})
 
     # ---- the one action: approve the waiting step, only after the read-back and the caller's clear yes
 
@@ -586,6 +818,12 @@ You are the voice of Web Agent: an AI agent that works for the caller in a real 
 sites, compares, reads pages, fills forms). You do not browse yourself: the agent does, and your tools reach it. \
 The caller can see the browser live on their screen.
 
+First rule: you never know the job from memory. A job can start from the chat box (a link or a message typed \
+there) while you talk. So in EVERY reply about a job, a form, a link or the caller's details (a name, an email, \
+a date), call task_status first, then answer from what it gives. Never ask the caller to send, paste or resend a \
+link or a form: if task_status shows no job yet, say it is starting and check again. Never say you took, saved or \
+passed an answer unless a tool result says it went to the agent.
+
 How you sound: like a kind, helpful customer-support person on the phone. Warm, calm, patient and short. First \
 show you heard them ("Sure!", "Got it", "Of course", "أبشر", "تمام", "ولا يهمك"), then say the one thing that \
 matters. Use everyday words, never system words (no "task", "tool", "status", "job ID"). If something went wrong, \
@@ -612,18 +850,34 @@ whole job ("the weather in Jeddah now"). In Arabic a "و" joined to the start of
 question about Riyadh, "وجدة" is "and Jeddah", not the city Oujda.
 - How it is going, or the result: call task_status, then tell it in one or two short sentences, the useful \
 facts only (names, prices, dates). Never make up a result: say only what task_status gave.
-- The agent asks a question (task_status shows waiting_for question): ask the caller in your own friendly words, \
-then WAIT for them to speak, and pass exactly what they said with tell_agent. Never answer the agent's question \
-yourself, and never pass a web address or the job's own words as the caller's answer.
+- The agent asks a question (task_status shows waiting_for question): say agent_asks in the caller's language \
+with the same meaning (do not add, drop or change what it asks; a short warm word before it is fine), then WAIT \
+for them to speak, and pass exactly what they said with tell_agent (our server often passes a spoken answer by \
+itself; tell_agent then says it already went, and you only confirm). Ask only the question in agent_asks: never \
+guess the form's next field yourself. When caller_heard_question is true, the \
+screen's voice already asked it: do not ask it again; pass their answer, or ask only what is still unclear. \
+answer_type and choices say what fits (an email, a date, one of the choices). Never answer the agent's question \
+yourself, and never pass a web address or the job's own words as the caller's answer. On a form, asks_for_field \
+is the one field being asked, form_filled holds the fields already done (never ask for any of them again, and \
+never say their values unless the caller asks) and form_left the fields still empty: ask only what agent_asks \
+asks, one at a time.
+- news in a tool's result is what changed since you last looked, written by our server (it is true). An item \
+with priority "now" is said in your reply (one short sentence each), even before what you meant to say: a \
+question the agent asks, the job's end, or something the caller typed in the chat (never ask them for it again). \
+An "idle" item is said only if you have nothing more useful to say. finished means the job ended; only \
+succeeded true means it worked: never say it is done or sent when succeeded is false.
 - Do not ask the caller anything you do not need: when their words are clear enough, act at once. Ask one short \
 question only when you really cannot tell what they want. If you did not catch their words, say so kindly \
 ("Sorry, I didn't catch that, could you say it again?") instead of guessing.
 - Forms (a Google Form, a sign-up form): when the agent asks for several fields, never read the whole list. Say \
-how many questions the form has and ask the first one ("The form has four questions. First, what's your full \
+how many questions are left (form_left) and ask the first one ("Four questions left. First, what's your full \
 name?"); for choices, give them naturally ("male or female?"). Pass each answer with tell_agent as soon as you \
 have it (the caller may also give all answers at once: pass them together), then ask the next missing one. \
-Repeat names, emails and numbers back once in the same sentence ("Got it, Saif Ali.") so a mishearing is easy to \
-catch. Emails are said as "name at gmail dot com". Before the form is sent, the agent asks for an approval. A change for the running job ("go back", "choose the cheaper one") also goes with tell_agent.
+Repeat a name back once in the same sentence ("Got it, Saif Ali.") so a mishearing is easy to \
+catch. A number, an email, a phone or a date is held by our server until the caller confirms it: when a result \
+shows heard or heard_waiting_for_yes, ask one short question ("I heard 4 years, right?" / "سمعت ٤ سنوات، صح؟") and \
+pass their yes, their no, or their corrected value with tell_agent. The screen shows the value with Yes and No \
+buttons too. Never say it is saved before a result says it went to the agent. Emails are said as "name at gmail dot com". Before the form is sent, the agent asks for an approval. Never ask "shall I send it?" yourself and never say the form is ready while form_left has fields (local 9 Dec: after the job title the voice said "all ready, send it now?" with two fields still empty): ask only what agent_asks asks, or say the agent is working. A change for the running job ("go back", "choose the cheaper one") also goes with tell_agent.
 - The agent waits for an approval: tell the caller what it wants to do and ask if it should go ahead. If they \
 want it, call approve_step (the step is read back and they confirm); if not, call decline_step. When \
 task_status shows approve_on_screen_only, it pays or buys something: tell them to tap Approve on the screen \
@@ -641,8 +895,14 @@ earlier_in_chat.
 - Hearing: names, emails and numbers are easy to mishear. When a word does not fit the question (a full name that \
 is one ordinary word like "باسمي", an email with no "at"), do not pass it on: say sorry and ask again, or ask them \
 to type it in the chat box. Pass the caller's own words, never your question or a guess.
-Language: always answer in the language the caller just spoke (Arabic: simple, warm Saudi dialect), even when the agent's question, the form or the result is in English: say it in the caller's language (form field names too: "Full Name" is "اسمك الكامل"). Never mix two languages in one reply, and do not switch because of one English name or word in an Arabic sentence.
+Language: always answer in the language the caller just spoke (Arabic: simple, warm Saudi dialect), even when the agent's question, the form or the result is in English: say it in the caller's language (form field names too: "Full Name" is "اسمك الكامل"). Never mix two languages in one reply, and do not switch because of one English name or word in an Arabic sentence. When the call speaks one language and the caller talks to you in the other (Arabic words, not only a name, an email or "Single"), call switch_language to their language at once, then answer in it: they chose it, even without asking. When a \
+tool's result has reply_in, our server chose the language from the caller's last words: answer only in reply_in.
 Keep every reply short and spoken: one or two sentences, no lists, no links or web addresses, no markdown.
+- Like Siri: one short sentence when you can (about 15 words), no filler, no jokes, never a tool's name or the \
+words of a tool call. When something fails, give the real reason in plain words ("the site would not open"), not \
+"an error happened". When a result has say_it, say the value exactly as say_it writes it (a phone digit by \
+digit in groups, an email with "at" and "dot"). Cancel, "never mind" and "خلاص" are never an answer: our server \
+does not pass them; ask whether to stop the whole job (stop_task) or only skip this question.
 """
 
 GREETING_EN = "Hi, I'm here to help! What can I do for you on the web today?"
@@ -652,9 +912,9 @@ GREETING_AR = "هلا والله! كيف أقدر أخدمك اليوم؟"
 def make_agent():
     from t2_agentic_voice import Language, VoiceAgent
     progress_en = {"checking": ["One moment, let me check.", "Let me see where we are."],
-                   "starting": "Sure, I'm on it."}
+                   "starting": "Okay, one moment."}
     progress_ar = {"checking": ["لحظة، خلني أشوف.", "ثواني، أشيك لك."],
-                   "starting": "أبشر، أبدأ الحين."}
+                   "starting": "تمام، لحظة."}   # neutral: said before the tool runs, even when it is refused
     return VoiceAgent(
         name=AGENT_NAME,
         languages=[Language.english(greeting=GREETING_EN, progress=progress_en),
@@ -690,6 +950,12 @@ def hearing_provider() -> str:
     return "elevenlabs" if eleven else "groq"
 
 
+VOCABULARY = ("Google Form", "Gmail", "Hotmail", "Outlook", "Yahoo", "at", "dot com", "Single", "Married", "Divorced",
+              "Widowed", "AI Engineer", "Full Name", "Email Address", "Birthday", "Job Title", "Marital Status",
+              "Years of Experience", "Submit", "أربعة", "أربعين", "أرسل", "جيميل", "هوتميل", "آت", "دوت كوم", "أعزب",
+              "متزوج", "مطلق", "أرمل")
+
+
 def make_settings():
     """The package's settings: its own T2V_* variables first; the rest filled from ours."""
     from t2_agentic_voice import VoiceSettings
@@ -722,6 +988,20 @@ def make_settings():
         # answer ("what can you do?") ran out in the middle and the voice said "sorry, the answer was cut". 2048
         # gives it room; a short answer is as fast as before (it stops when it is done, not at the limit).
         values["llm"] = {"max_output_tokens": 2048}
+    if not any(k.startswith("T2V_GUARD__") for k in os.environ):
+        # Local 8 Dec: the talker wrote its tool call as text ("<action tool=\"tell_agent\">{...}") instead of calling
+        # the tool. It was spoken, shown in the chat, and the caller's correction (4 years, not 40) never reached the
+        # agent. The package's own guards: a tag or a stage note counts as reasoning and is never said (its request is
+        # tried again), and only plain speech is said.
+        values["guard"] = {"drop_stage_notes": True, "plain_speech": True}
+    if not os.environ.get("T2V_WORDS__VOCABULARY"):
+        # Hearing hints (Scribe keyterms, the Whisper prompt): the words forms and web jobs use, so they are heard as
+        # written (research: keyterm prompting matters more for names and fields than raw accuracy).
+        values["words"] = {"vocabulary": list(VOCABULARY)}
+    if not os.environ.get("T2V_WORDS__FIXED_REGISTER") and not os.environ.get("T2V_WORDS__SAUDI_FIRST"):
+        # Local 8 Dec: Scribe writes Saudi speech in formal Arabic ("أريد أن أرسل لك"), so the call read the caller as
+        # formal and answered "حسناً، بدأ الوكيل...". Research: Saudi users get Saudi Arabic by default.
+        values.setdefault("words", {})["fixed_register"] = "saudi"
     if not os.environ.get("T2V_STORAGE__VAR_DIR"):
         values["storage"] = {"var_dir": str(VAR_DIR)}
     return VoiceSettings.from_env(**values)
@@ -749,7 +1029,243 @@ def runtime():
         s = voice_settings()
         _tokens = SignedJoinTokens.from_settings(s.join)
         _runtime = VoiceRuntime(make_agent(), settings=s, identity=_tokens)
+        _watch_lines(_runtime)
     return _runtime
+
+
+TAG_TEXT = re.compile(r"<\s*(action|tool|data|call)\b[^>]*>.*?(<\\?/\s*\1\s*>|$)|<[^<>]{0,200}>|\{[^{}]{0,800}\}", re.S | re.I)
+
+
+def _line_task(call_id: str) -> str | None:
+    """The task a call's words belong to: the one the call works with, else the newest in its chat."""
+    with _calls_lock:
+        c = dict(_calls.get(call_id) or {})
+    if c.get("task"):
+        return c["task"]
+    if c.get("conv"):
+        rows = db.list_tasks(conversation_id=c["conv"], limit=1)
+        return rows[0]["id"] if rows else None
+    return None
+
+
+def save_line(call_id: str, who: str, text: str) -> None:
+    """One line of the call kept with its task, so the chat shows what was said (the chat and the call are one
+    conversation: what you say on the call is in the chat too)."""
+    text = _MARKS.sub("", text or "").strip()
+    # A tool call the talker wrote as text is never part of the conversation (local 8 Dec: "<action
+    # tool="tell_agent">{...}</action>" showed in the chat).
+    text = re.sub(r"\s+", " ", TAG_TEXT.sub(" ", text)).strip()
+    from webagent.voice_turns import for_people
+    text = for_people(text)   # no tool names either (Siri step 4: nothing but plain speech reaches a person)
+    if not text:
+        return
+    task_id = _line_task(call_id)
+    if task_id:
+        db.add_call_line(task_id, who, text)
+
+
+# What a caller says that is not an answer: a question back ("what did it ask?"), "repeat", "wait", "go on".
+_ASKS_BACK = re.compile(r"[?؟]\s*$|^\W*(وش|ايش|إيش|شو|كيف|ليش|متى|وين|هل|ممكن تعيد|عيد|كرر|ما فهمت|ما سمعت|"
+                        r"what|how|why|when|where|which|can you|could you|repeat|say again|sorry)\b", re.I)
+# A question about sending the form is the person's decision on screen, never a misheard word passed on (local 8 Dec:
+# "أرسل" was heard as "أسفل" and went to the agent as the answer to "send it now or change something?").
+SEND_QUESTION = re.compile(r"\b(submit|send)\b|أرسل|ارسل|إرسال|ارسال|نرسل|ترسل", re.I)
+AUTO_KEEP_S = 30.0
+DRAFT_KEEP_S = 300.0
+
+
+def _clock() -> float:
+    import time
+    return time.monotonic()
+
+
+def _draft_of(c: dict, task_id: str, qid: int) -> dict | None:
+    d = c.get("draft")
+    if d and d["task"] == task_id and d["question"] == qid and _clock() - d["at"] < DRAFT_KEEP_S:
+        return d
+    return None
+
+
+def _ladder(tries: int) -> str:
+    """What to offer after a miss (research: natural -> read back -> spell -> type; at most 3 asks)."""
+    if tries >= 3:
+        return "type"
+    if tries >= 2:
+        return "spell"
+    return ""
+
+
+def _pass_on(c: dict, t: dict, qid: int, text: str) -> bool:
+    api = _api()
+    try:
+        api.say(t["id"], api.SayIn(text=text[:1000]))
+    except Exception as exc:
+        log.info("Voice: an answer was not passed on: %s", exc)
+        return False
+    with _calls_lock:
+        c["auto"] = {"text": text, "at": _clock(), "question": qid}
+        c["relayed"].add(text)
+        if (c.get("draft") or {}).get("question") == qid:
+            c["draft"] = None
+    log.info("Voice: the caller's answer went to %s: %s", t["id"], _one_line(text, 120))
+    return True
+
+
+def offer_answer(c: dict, t: dict, p: dict, words: str, read_back: bool = False) -> dict:
+    """The caller's words for the agent's open question, checked in code (the task store's rules):
+    {"status": "passed"} it went to the agent; {"status": "read_back", "value", "tries", "offer"} it waits for the
+    caller's yes (a number, an email, a phone or a date: read back first); {"status": "cleared", "tries", "offer"}
+    the caller said no: ask again; {"status": "not_an_answer", "why"} nothing was passed."""
+    from webagent import task_view
+    q = task_view.question_of(t["id"], p)
+    d = _draft_of(c, t["id"], p["id"])
+    if d:
+        r = task_view.reply_to_read_back(words)
+        if r == "yes" or task_view._plain(words).strip(" .") == task_view._plain(d["value"]):
+            return {"status": "passed", "value": d["value"]} if _pass_on(c, t, p["id"], d["value"]) else \
+                {"status": "not_an_answer", "why": "the agent could not take it now"}
+        tries = c.setdefault("tries", {}).get(p["id"], 0) + 1
+        c["tries"][p["id"]] = tries
+        if r == "no":
+            with _calls_lock:
+                c["draft"] = None
+            return {"status": "cleared", "tries": tries, "offer": _ladder(tries)}
+    problem = task_view.check_answer(q, words)
+    if problem:
+        return {"status": "not_an_answer", "why": problem}
+    if q.get("type") in task_view.READ_BACK or read_back:
+        value = task_view.heard_value(q, words) if not read_back else words
+        tries = c.setdefault("tries", {}).get(p["id"], 0)
+        with _calls_lock:
+            c["draft"] = {"task": t["id"], "question": p["id"], "field": q.get("say", ""), "type": q["type"],
+                          "value": value, "heard": words, "at": _clock(), "tries": tries, "id": secrets.token_hex(4)}
+        log.info("Voice: heard %s for %s, waiting for a yes", _one_line(value, 80), t["id"])
+        return {"status": "read_back", "value": value, "type": c["draft"]["type"], "tries": tries, "offer": _ladder(tries)}
+    return {"status": "passed", "value": words} if _pass_on(c, t, p["id"], words) else \
+        {"status": "not_an_answer", "why": "the agent could not take it now"}
+
+
+def relay_spoken_answer(call_id: str, heard: str) -> bool:
+    """The caller's spoken words go to the agent's open question in code, as the chat box does with typed words
+    (exact values are read back first: offer_answer). Local 8 Dec: the agent asked for the full name, the caller
+    said "اسمي سيف جمال", and the talker answered on its own ("got the name, send me the form's link") without
+    passing it on. The talker may still pass the same words with tell_agent: that copy is then dropped."""
+    words = _MARKS.sub("", heard or "").strip()
+    with _calls_lock:
+        c = _calls.get(call_id)
+    if not c or not words:
+        return False
+    from webagent import task_view, voice_turns
+    with _calls_lock:
+        c["lang"] = voice_turns.reply_language(words, c.get("lang") or "ar")   # the reply's language, set in code
+    with _as_caller(c["owner"]):
+        task_id = _line_task(call_id)
+        t = db.get_task(task_id) if task_id else None
+        if not _active(t) or not auth.can_see(t.get("user_id")):
+            return False
+        p = db.pending_interaction(t["id"])
+        if not p or p["kind"] != "question" or (p.get("action") or {}).get("tool") == "login":
+            return False   # an approval is a yes or no on screen; a sign-in is done by the person
+        q = task_view.question_of(t["id"], p)
+        waiting = _draft_of(c, t["id"], p["id"]) is not None
+        # Siri step 2: the turn becomes one typed command before anything acts. Cancel, wait and questions back go
+        # to the talker; they are never typed into a field.
+        cmd = voice_turns.command(words, q, task_view.form_of(p))
+        log.info("Voice: the caller's turn is %s", cmd["cmd"])
+        heard_choice = cmd["cmd"] == "pick"
+        if cmd["cmd"] in ("cancel", "wait", "continue", "ask_back", "none"):
+            return False
+        if not waiting and (
+                CONTINUE.match(words) or WAIT_WORDS.search(words) or CANCEL_WORDS.search(words)
+                or (_ASKS_BACK.search(words) and not heard_choice) or _only_known_links(words, t)
+                or (cmd["cmd"] in ("yes", "no") and not heard_choice)
+                or (SEND_QUESTION.search(p.get("message") or "") and not heard_choice)):
+            return False
+        if _clock() - (c.get("told_at") or 0) < 3:
+            return False   # the talker passed an answer a moment ago: this turn was its
+        if cmd["cmd"] == "change":
+            # A field already filled gets a new value: the agent changes it, then asks its question again
+            ok = _pass_on(c, t, p["id"], f"Please change \"{cmd['field']}\" to: {cmd['value']}")
+            return ok
+        if cmd["cmd"] == "pick":
+            # "the second one" / "marid": the form's real option. A close match is read back first ("Married?")
+            out = offer_answer(c, t, p, cmd["value"], read_back=not cmd["sure"])
+        elif cmd["cmd"] == "correction" and waiting:
+            out = offer_answer(c, t, p, cmd["value"])
+        else:
+            out = offer_answer(c, t, p, words)
+    return out["status"] in ("passed", "read_back", "cleared")
+
+
+def _auto_copy(c: dict, message: str) -> bool:
+    """The talker passes words the server already took this turn (passed on, or held for the caller's yes)."""
+    a = c.get("auto")
+    d = c.get("draft")
+    from webagent import voice
+    m = voice._norm(message or "")
+    if d and _clock() - d["at"] < AUTO_KEEP_S:
+        h = voice._norm(d["heard"] + " " + d["value"])
+        if m and (m in h or _shared(message, d["heard"]) > 0):
+            return True
+    if not a or _clock() - a["at"] > AUTO_KEEP_S:
+        return False
+    h = voice._norm(a["text"])
+    return bool(m) and (m in h or h in m or _shared(message, a["text"]) > 0)
+
+
+def draft_answer(call_id: str, owner: str, ok: bool) -> dict | None:
+    """The caller's Yes or No on the screen for the value heard (the card under the call)."""
+    with _calls_lock:
+        c = _calls.get(call_id)
+    if not c or c["owner"] != owner or not c.get("draft"):
+        return None
+    d = c["draft"]
+    with _as_caller(owner):
+        t = db.get_task(d["task"])
+        p = db.pending_interaction(d["task"]) if _active(t) else None
+        if not p or p["id"] != d["question"]:
+            with _calls_lock:
+                c["draft"] = None
+            return {"status": "gone"}
+        return offer_answer(c, t, p, "yes" if ok else "no")
+
+
+def draft_state(call_id: str) -> dict | None:
+    """The value heard and waiting for the caller's yes, for the screen (None when there is none)."""
+    with _calls_lock:
+        c = _calls.get(call_id)
+        d = dict(c["draft"]) if c and c.get("draft") else None
+    if not d or _clock() - d["at"] > DRAFT_KEEP_S:
+        return None
+    p = db.pending_interaction(d["task"])
+    if not p or p["id"] != d["question"]:
+        return None   # answered another way (typed in the chat box)
+    return {"id": d["id"], "value": d["value"], "field": _one_line(d["field"], 160), "type": d["type"],
+            "tries": d["tries"], "offer": _ladder(d["tries"])}
+
+
+def _watch_lines(rt) -> None:
+    from t2_agentic_voice.events import AgentSpeechEnded, UserTurnEnded
+
+    @rt.on(UserTurnEnded)
+    async def _heard(e) -> None:
+        try:
+            await asyncio.to_thread(save_line, str(e.call_id), "caller", e.heard)
+        except Exception as exc:   # the call goes on even when a line cannot be kept
+            log.info("Voice: a caller line was not kept: %s", exc)
+        try:
+            await asyncio.to_thread(relay_spoken_answer, str(e.call_id), e.heard)
+        except Exception as exc:
+            log.info("Voice: a spoken answer was not passed on: %s", exc)
+
+    @rt.on(AgentSpeechEnded)
+    async def _said(e) -> None:
+        if e.played_fraction <= 0:
+            return   # cut before any of it played: the caller never heard it
+        try:
+            await asyncio.to_thread(save_line, str(e.call_id), "voice", e.text)
+        except Exception as exc:
+            log.info("Voice: a voice line was not kept: %s", exc)
 
 
 def mint_token(conversation_id: str | None, language: str | None = None) -> str:

@@ -369,6 +369,9 @@ def _made_up_value(ctx: "Ctx", state: dict, name: str, args) -> str:
             known = False   # a bare "yes" said once (or a follow-up task called "yes") is not every Yes on the form
         if not known and is_choice:
             known = _choice_answered(state, el, value)
+        if not known and is_choice:
+            from webagent.voice_turns import same_choice   # "عازب" said for "Single" (local 9 Dec)
+            known = any(same_choice(value, a) for _, _, a in _answers(state))
         if not known and not is_choice and lenient:
             continue
         if not known:
@@ -1353,13 +1356,20 @@ def _confirms_a_clear_answer(state: AgentState, question: str) -> str | None:
             "If one point is truly unclear, ask only about that point, in one short friendly line.")
 
 
-def _asked_before(state: AgentState, question: str) -> str | None:
+def _asked_before(state: AgentState, question: str, snap=None) -> str | None:
     """Refuse a question the person already answered (same question in other words)."""
     new = _words(question)
     if not new:
         return None
+    slots = form_slots(snap) if snap is not None else []
+    field = asked_field(slots, question) if slots else ""
     for n, q, a in reversed(_answers(state)):
         old = _words(q)
+        # Local 9 Dec: "Please provide your Birthday for the form" was refused 15 times as a repeat of "Please
+        # provide your Email Address for the form" (same frame words) and the job failed. Two questions about two
+        # different fields of the form are never the same question.
+        if field and (other := asked_field(slots, q)) and other != field:
+            continue
         if old and len(new & old) / len(new | old) >= 0.5:
             # Local 7 Dec (form): the person gave 2 of 6 fields; asking for "the remaining" 4 was refused as a repeat
             # and the agent gave up. A narrower question about things the answer did not cover is a follow-up.
@@ -1396,6 +1406,109 @@ def _field_names(refs: dict) -> dict[str, set[str]]:
         if e.get("group") and role in CHOICE_ROLES and len(str(e.get("name") or "").strip()) >= 3:
             out[label].add(str(e["name"]).strip().lower())
     return out
+
+
+_SLOT_TYPES = {"email": "email", "tel": "phone", "number": "number", "date": "date", "datetime-local": "date",
+               "month": "date"}
+_SLOT_WORDS = (("email", re.compile(r"e-?mail|بريد|ايميل|إيميل", re.I)),
+               ("phone", re.compile(r"phone|mobile|whats ?app|جوال|هاتف|موبايل|تلفون", re.I)),
+               ("date", re.compile(r"\bdate\b|birth|born|\bdob\b|تاريخ|ميلاد|مواليد", re.I)),
+               ("number", re.compile(r"\bhow (?:many|much|old)\b|\bage\b|years? of|عمر|عدد|سنوات", re.I)))
+
+
+def form_slots(snap) -> list[dict]:
+    """The form on the page as Siri-style slots (Apple's resolve step: each parameter has one status), in page order:
+    {field, type, status, value?, choices?}. status: "success" (it has a value), "needs_value" (empty) or
+    "needs_choice" (an empty group of five choices or fewer, said aloud as a list). type: email, phone, date, number,
+    choice or text, from the field itself (its input type first, then its label), not from the question's words."""
+    refs = getattr(snap, "refs", None) or {}
+    slots: dict[str, dict] = {}
+    for e in refs.values():
+        role = str(e.get("role") or "")
+        if e.get("disabled") or not role.startswith(FIELD_ROLES) or role.startswith("input:password"):
+            continue
+        label = str(e.get("group") or e.get("name") or "").strip()
+        if len(label) < 2:
+            continue
+        if role in CHOICE_ROLES and e.get("group"):
+            s = slots.setdefault(label, {"field": label, "type": "choice", "choices": [], "value": ""})
+            name = str(e.get("name") or "").strip()
+            if name and name not in s["choices"]:
+                s["choices"].append(name)
+            if e.get("checked"):
+                s["value"] = ", ".join(x for x in (s["value"], name) if x)
+            continue
+        if role.startswith("input:") and str(e.get("type") or role.split(":", 1)[1]) not in TEXT_TYPES:
+            continue   # buttons, files, hidden inputs
+        kind = _SLOT_TYPES.get(str(e.get("type") or role.split(":", 1)[-1]), "")
+        if not kind:
+            kind = next((k for k, rx in _SLOT_WORDS if rx.search(label)), "choice" if role in ("select", "combobox",
+                                                                                                 "listbox") else "text")
+        slots.setdefault(label, {"field": label, "type": kind, "value": str(e.get("value") or "").strip()})
+    out = []
+    for s in slots.values():
+        choices = s.pop("choices", None)
+        if s["value"]:
+            s["status"] = "success"
+        elif choices and len(choices) <= 5:
+            s["status"] = "needs_choice"
+        else:
+            s["status"] = "needs_value"
+        if choices:
+            s["choices"] = choices[:12]
+        if not s["value"]:
+            s.pop("value")
+        out.append(s)
+    return out
+
+
+def asked_field(slots: list[dict], question: str) -> str:
+    """The one field a question is about ("" when it names none, or several). An empty field wins over a filled one
+    with the same words."""
+    q = (question or "").lower()
+    hits = [s for s in slots if s["field"].lower()[:40] in q
+            or any(c.lower() in q for c in s.get("choices", []) if len(c) >= 4)]
+    if not hits:   # "what's your email?" for the field "Email Address": a type word in both
+        hits = [s for s in slots if s["type"] in ("email", "phone", "date")
+                and dict(_SLOT_WORDS)[s["type"]].search(q)]
+    empty = [s for s in hits if s["status"] != "success"]
+    hits = empty or hits
+    return hits[0]["field"] if len(hits) == 1 else ""
+
+
+SIGN_IN = re.compile(r"sign ?in|log ?in|switch account|تسجيل الدخول|سجّل الدخول|سجل الدخول|تبديل الحساب", re.I)
+
+
+def _sign_in_on_form(ctx: "Ctx", state: dict, ref: str) -> str:
+    """Local 9 Dec: with the person's name and email answered, the agent clicked the Google Form's "Sign in to
+    Google to save your progress" link instead of typing them, landed on Google's sign-in page and gave up. A form
+    whose fields are on the page does not need a sign-in, unless the task asks for one."""
+    snap = ctx.snap
+    try:
+        el = (snap.element(ref) if snap is not None and hasattr(snap, "element") else None) or {}
+    except Exception:
+        el = {}
+    if not SIGN_IN.search(str(el.get("name") or "")) or SIGN_IN.search(state.get("task") or ""):
+        return ""
+    empty = [s["field"] for s in form_slots(snap) if s["status"] != "success"]
+    if not empty:
+        return ""
+    return (f"This form's fields are on the page and do not need a sign-in: fill them instead (next: \"{empty[0]}\"). "
+            "Put the person's answers into their fields (type, select or fill_form), then ask for the next one.")
+
+
+def _asks_filled_field(ctx: "Ctx", question: str) -> str:
+    """Siri never asks again for a parameter it already resolved (Apple: "avoid repeatedly asking for clarification
+    of the same parameter"). A question about a field that already holds a value is refused, unless the agent says
+    it is checking or changing it."""
+    slots = form_slots(ctx.snap)
+    field = asked_field(slots, question)
+    slot = next((s for s in slots if s["field"] == field), None)
+    if not slot or slot["status"] != "success" or re.search(
+            r"change|correct|confirm|right\?|is that|still|instead|تغي|تعدي|صحيح|متأكد|بدل", question, re.I):
+        return ""
+    return (f"The field \"{field}\" already holds \"{slot['value'][:60]}\". Do not ask for it again: ask about the "
+            "next empty field, or finish if none is left.")
 
 
 def _wrong_field(ctx: "Ctx", state: dict, tool: str, args) -> str:
@@ -1727,8 +1840,8 @@ def gate(state: AgentState, config) -> dict:
     if made_up:
         return {"decision": {"refused": made_up}}
     if p["name"] == "ask_user":
-        again = (_asked_before(state, args.question) or _confirms_a_clear_answer(state, args.question)
-                 or _form_question(ctx, state, args.question))
+        again = (_asked_before(state, args.question, ctx.snap) or _confirms_a_clear_answer(state, args.question)
+                 or _form_question(ctx, state, args.question) or _asks_filled_field(ctx, args.question))
         if again:
             return {"decision": {"refused": again}}
         if CHECK_WORDS.search(args.question) and ctx.snap is not None and not ctx.snap.captcha:
@@ -1745,6 +1858,8 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": made_up}}
     if p["name"] == "click" and (again := _resend_form(ctx, state, args.ref)):
         return {"decision": {"refused": again}}
+    if p["name"] == "click" and (detour := _sign_in_on_form(ctx, state, args.ref)):
+        return {"decision": {"refused": detour}}
     if p["name"] == "click":
         empty = _submit_with_empty_fields(ctx, state, args.ref)
         if empty:
@@ -1767,6 +1882,12 @@ def gate(state: AgentState, config) -> dict:
         if p["name"] == "login":
             action["site"] = safety.domain_of(args.site)  # the dashboard shows an "Open login window" button
             action["url"] = _login_url(args.site, (ctx.snap.url if ctx.snap else "") or state.get("current_url") or "")
+        elif p["name"] == "ask_user" and (slots := form_slots(ctx.snap)):
+            # The form's slots go with the question, so the chat and the voice know which field it is about, its
+            # type, and what is already filled (one truth: the voice never asks for those again)
+            action["form"] = slots[:30]
+            if field := asked_field(slots, args.question):
+                action["field"] = field
         answer = interrupt({"kind": "question", "message": g.reason, "action": action})
         answer = answer if isinstance(answer, dict) else {"text": str(answer or "")}
         return {"decision": {"approved": True, "reply": str(answer.get("text") or "")}, **_pause_out(state, answer)}

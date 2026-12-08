@@ -390,3 +390,531 @@ def test_story_voice_tries_once_more_when_the_connection_drops(monkeypatch, tmp_
         finally:
             await voice_call.close_speech()
     assert asyncio.run(once()).startswith(b"RIFF") and fake.tries == 2
+
+
+# ---------------------------------------------------------------- step 1: one truth for the chat and the call
+
+def test_the_task_store_knows_the_type_of_the_agents_question():
+    from webagent import task_view
+    assert task_view.question_type("What is your email address?") == ("email", [])
+    assert task_view.question_type("ما هو تاريخ ميلادك؟")[0] == "date"
+    assert task_view.question_type("What's your mobile number?")[0] == "phone"
+    assert task_view.question_type("Marital status (Single / Married / Divorced)?") == (
+        "choice", ["Single", "Married", "Divorced"])
+    assert task_view.question_type("Date of birth (dd/mm/yyyy)?")[0] == "date"   # a format, not choices
+    assert task_view.question_type("The form asks:\n1. Name\n2. Email\n3. Phone")[0] == "list"
+    assert task_view.question_type("What is your full name?")[0] == "text"
+
+
+def test_an_answer_that_cannot_fit_the_question_is_caught_in_code():
+    """Hosted 8 Dec: one unclear word ("باسمي") went to the agent as the caller's email."""
+    from webagent import task_view
+    email = {"kind": "question", "type": "email"}
+    assert task_view.check_answer(email, "باسمي")
+    assert not task_view.check_answer(email, "saif at gmail dot com")
+    assert not task_view.check_answer(email, "saif@gmail.com")
+    assert not task_view.check_answer(email, "skip")            # skipping is always an answer
+    date = {"kind": "question", "type": "date"}
+    assert task_view.check_answer(date, "yes please") and not task_view.check_answer(date, "21 February 2004")
+    assert not task_view.check_answer(date, "واحد وعشرين اثنين ألفين وأربعة")
+    assert not task_view.check_answer({"kind": "question", "type": "text"}, "anything")
+
+
+def test_what_was_typed_in_the_chat_reaches_the_voice_as_news(tools):
+    """Local 8 Dec: the voice asked for a link and an answer the caller had already given in the chat."""
+    c = ctx(heard="fill the job form for me")
+    run(tools["start_task"], c, request="fill the job form for me")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_user")
+    db.open_interaction(tid, "question", "What is your full name?")
+    st = run(tools["task_status"], c)
+    assert st["state"] == "waiting_for_answer" and st["answer_type"] == "text"
+    assert [n for n in st.get("news", []) if "The agent asks" in n["what"]]   # a new question: said now
+    # The caller types the answer in the chat box; the agent moves on and asks the next question
+    main.say(tid, main.SayIn(text="Saif Ali"))
+    db.add_step(tid, "execute", "ask_user", {"question": "What is your full name?"}, result="The person answered: Saif Ali")
+    db.open_interaction(tid, "question", "What is your email address?")
+    st = run(tools["task_status"], c)
+    news = " | ".join(n["what"] for n in st["news"] if n["priority"] == "now")
+    assert "typed in the chat" in news and "Saif Ali" in news and "email" in news
+    assert st["answer_type"] == "email"
+    assert "news" not in run(tools["task_status"], c)   # told once: nothing new now
+
+
+def test_the_voice_never_passes_an_answer_that_cannot_be_an_email(tools):
+    c = ctx(heard="fill the job form")
+    run(tools["start_task"], c, request="fill the job form")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_user")
+    db.open_interaction(tid, "question", "What is your email address?")
+    bad = ctx(heard="باسمي")
+    bad.call_id = c.call_id
+    with pytest.raises(ToolError, match="email"):
+        run(tools["tell_agent"], bad, message="باسمي")
+    assert db.pending_interaction(tid)["kind"] == "question"   # still waiting: nothing wrong was passed
+    good = ctx(heard="saif at gmail dot com")
+    good.call_id = c.call_id
+    out = run(tools["tell_agent"], good, message="saif@gmail.com")
+    assert out["told"] is False and out["heard"] == "saif@gmail.com"   # read back first
+    yes = ctx(heard="ايوه صح")
+    yes.call_id = c.call_id
+    assert run(tools["tell_agent"], yes, message="نعم")["told"] is True
+    assert db.pending_interaction(tid) is None
+
+
+def test_finished_is_not_succeeded(tools):
+    """A job that ended is not always a job that worked: the voice must not say "sent" for a failed form."""
+    c = ctx(heard="send the contact form")
+    run(tools["start_task"], c, request="send the contact form")
+    tid = voice_call.call_state(c.call_id)["task"]
+    run(tools["task_status"], c)
+    db.update_task(tid, status="failed", error="The form did not open.")
+    st = run(tools["task_status"], c)
+    assert st["finished"] is True and st["succeeded"] is False and st["state"] == "failed"
+    assert any(n["priority"] == "now" and "failed" in n["what"] for n in st["news"])
+
+
+def test_a_question_said_aloud_on_screen_is_not_asked_again(tools):
+    c = ctx(heard="fill the form")
+    run(tools["start_task"], c, request="fill the form")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_user")
+    qid = db.open_interaction(tid, "question", "What is your full name?")
+    assert "caller_heard_question" not in run(tools["task_status"], c)
+    assert main.voice_said(main.SaidIn(task_id=tid, question_id=qid))["ok"] is True
+    assert run(tools["task_status"], c)["caller_heard_question"] is True
+    assert main.voice_said(main.SaidIn(task_id=tid, question_id=qid + 99))["ok"] is False   # not the open one
+
+
+def test_what_is_said_on_the_call_shows_in_the_chat(tools):
+    c = ctx(heard="find the weather in Riyadh")
+    run(tools["start_task"], c, request="the weather in Riyadh")
+    tid = voice_call.call_state(c.call_id)["task"]
+    voice_call.save_line(c.call_id, "caller", "‫وش الطقس في الرياض؟‬")
+    voice_call.save_line(c.call_id, "voice", "أبشر، أشوف لك الحين.")
+    voice_call.save_line(c.call_id, "voice", "   ")   # nothing said: nothing kept
+    lines = main.get_task(tid)["call_lines"]
+    assert [(x["who"], x["text"]) for x in lines] == [("caller", "وش الطقس في الرياض؟"), ("voice", "أبشر، أشوف لك الحين.")]
+
+
+def _waiting_form(tools, question="Please provide your Full Name for the form:"):
+    link = "https://docs.google.com/forms/d/e/abc123/viewform"
+    c = ctx(heard=link)
+    run(tools["start_task"], c, request=link)
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_user")
+    db.open_interaction(tid, "question", question)
+    return c, tid, link
+
+
+def test_a_spoken_answer_reaches_the_agent_even_when_the_talker_forgets(tools):
+    """Local 8 Dec: the caller said "اسمي سيف جمال"; the talker said "got the name, send me the form" and never
+    passed it on. The server now passes spoken answers in code, as the chat box does with typed ones."""
+    c, tid, _ = _waiting_form(tools)
+    assert voice_call.relay_spoken_answer(c.call_id, "‫اسمي سيف جمال.‬") is True
+    assert db.pending_interaction(tid) is None
+    with db.session() as s:
+        got = s.query(db.Interaction).filter_by(task_id=tid).one().answer
+    assert got == {"text": "اسمي سيف جمال."}
+    # The talker passes the same words a moment later: not a second time
+    again = ctx(heard="اسمي سيف جمال")
+    again.call_id = c.call_id
+    out = run(tools["tell_agent"], again, message="سيف جمال")
+    assert out["told"] is True and "already" in out["note"]
+    assert not db.has_instructions(tid)
+
+
+def test_words_that_are_not_an_answer_are_left_to_the_talker(tools):
+    c, tid, link = _waiting_form(tools)
+    for words in ("وش قال؟", "انتظر شوي", "كمل", "تمام", link, "can you repeat that"):
+        assert voice_call.relay_spoken_answer(c.call_id, words) is False, words
+    assert db.pending_interaction(tid)["kind"] == "question"
+    c2, tid2, _ = _waiting_form(tools, "What is your email address?")
+    assert voice_call.relay_spoken_answer(c2.call_id, "باسمي") is False   # cannot be an email
+    assert voice_call.relay_spoken_answer(c2.call_id, "saif at gmail dot com") is True
+    c3, tid3, _ = _waiting_form(tools, "Do you agree to the terms? (Yes / No)")
+    assert voice_call.relay_spoken_answer(c3.call_id, "yes") is True        # here a yes is the answer
+
+
+def test_the_jobs_own_link_typed_again_is_not_an_answer(tools):
+    """Local 8 Dec: the form's link, pasted again in the chat, became the answer to "What is your full name?"."""
+    from fastapi import HTTPException
+    _, tid, link = _waiting_form(tools)
+    with pytest.raises(HTTPException) as e:
+        main.reply(tid, main.ReplyIn(text=link))
+    assert e.value.status_code == 409 and "answer its question" in e.value.detail
+    with pytest.raises(HTTPException):
+        main.say(tid, main.SayIn(text=link + " "))
+    assert db.pending_interaction(tid)["kind"] == "question"
+    assert main.reply(tid, main.ReplyIn(text="Saif Jamal"))["ok"] is True
+
+
+def test_the_narrator_asks_only_the_agents_question():
+    """Local 8 Dec: asked for the full name, the narrator said "after your email, can you give me your mobile?"."""
+    from webagent import voice
+
+    class Says:
+        def __init__(self, text):
+            self.text = text
+
+        def chat(self, *a, **k):
+            return SimpleNamespace(text='{"say": "%s"}' % self.text)
+
+    q = "Please provide your Full Name for the form:"
+    assert voice.ask_in_language(q, True, Says("ممكن تعطيني اسمك الكامل؟")) == "ممكن تعطيني اسمك الكامل؟"
+    made_up = voice.ask_in_language(q, True, Says("حلو، بعد بريدك الإلكتروني، ممكن تعطيني رقم جوالك؟"))
+    assert "جوال" not in made_up and q in made_up                      # refused: the agent's own words are said
+    assert voice.ask_in_language("وش اسمك الكامل؟", True, Says("x")) == "وش اسمك الكامل؟"   # same language: no model
+    task = {"request": "form", "status": "waiting_user", "steps": [],
+            "pending": {"id": 1, "kind": "question", "message": q}}
+    text, _ = voice.narrate(task, 0, "waiting_user", [], llm=Says("حلو، بعد بريدك، وش رقم جوالك؟"), language="ar")
+    assert "جوال" not in text and "Full Name" in text
+
+
+# ---------------------------------------------------------------- steps 2-4: read back, screen, language, hearing
+
+def test_spoken_numbers_and_emails_become_the_value_typed():
+    from webagent import task_view as tv
+    assert tv.spoken_number("أربعة") == "4" and tv.spoken_number("أربعون") == "40"
+    assert tv.spoken_number("واحد وعشرين") == "21" and tv.spoken_number("forty two") == "42"
+    assert tv.spoken_number("عندي ٤ سنوات") == "4" and tv.spoken_number("ثلاث عشر") == "13"
+    assert tv.spoken_number("خمسطعش سنة") == "15" and tv.spoken_number("ما أدري") == ""
+    email = {"kind": "question", "type": "email"}
+    assert tv.heard_value(email, "Emaily: sfjamal@gmail.com") == "sfjamal@gmail.com"
+    assert tv.heard_value(email, "saif jamal at gmail dot com") == "saifjamal@gmail.com"
+    assert tv.heard_value({"type": "date"}, "21/2/2004.") == "21/2/2004"
+    assert tv.reply_to_read_back("ايوه صح") == "yes" and tv.reply_to_read_back("لا") == "no"
+    assert tv.reply_to_read_back("لا، أربعة") == ""   # a correction: the new value counts
+
+
+def test_a_misheard_number_is_read_back_and_corrected_before_it_is_typed(tools):
+    """Local 8 Dec: "أربعة" (4 years) was heard as "أربعون" and typed as 40; the correction was lost."""
+    c, tid, _ = _waiting_form(tools, "Please enter your Years of Professional Experience:")
+    assert voice_call.relay_spoken_answer(c.call_id, "أربعون.") is True
+    assert db.pending_interaction(tid) is not None                 # held: not typed yet
+    heard = voice_call.draft_state(c.call_id)
+    assert heard["value"] == "40" and heard["tries"] == 0
+    assert main.voice_call_state(c.call_id)["heard"]["value"] == "40"   # the screen shows it at once
+    assert voice_call.relay_spoken_answer(c.call_id, "لا، أربعة") is True
+    assert voice_call.draft_state(c.call_id)["value"] == "4"
+    assert voice_call.relay_spoken_answer(c.call_id, "صح") is True
+    assert db.pending_interaction(tid) is None and voice_call.draft_state(c.call_id) is None
+    with db.session() as s:
+        assert s.query(db.Interaction).filter_by(task_id=tid).one().answer == {"text": "4"}
+
+
+def test_the_screen_yes_and_no_decide_the_heard_value(tools):
+    c, tid, _ = _waiting_form(tools, "What is your email address?")
+    voice_call.relay_spoken_answer(c.call_id, "saif at gmail dot com")
+    d = voice_call.draft_state(c.call_id)
+    out = main.voice_call_heard(c.call_id, main.DraftIn(ok=False, id=d["id"]))
+    assert out["status"] == "cleared" and voice_call.draft_state(c.call_id) is None
+    voice_call.relay_spoken_answer(c.call_id, "saif at hotmail dot com")
+    voice_call.relay_spoken_answer(c.call_id, "لا")
+    voice_call.relay_spoken_answer(c.call_id, "saif at outlook dot com")
+    d = voice_call.draft_state(c.call_id)
+    assert d["tries"] == 2 and d["offer"] == "spell"                # second miss: spell it
+    assert main.voice_call_heard(c.call_id, main.DraftIn(ok=True, id="old"))["status"] == "gone"
+    assert main.voice_call_heard(c.call_id, main.DraftIn(ok=True, id=d["id"]))["status"] == "passed"
+    assert db.pending_interaction(tid) is None
+
+
+def test_a_question_about_sending_is_never_answered_by_a_misheard_word(tools):
+    """Local 8 Dec: "أرسل" was heard as "أسفل" and went to the agent as the answer to "send it now?"."""
+    c, tid, _ = _waiting_form(tools, "هل تريد إرسال النموذج الآن أم تعديل شيء آخر؟")
+    assert voice_call.relay_spoken_answer(c.call_id, "أسفل.") is False
+    assert db.pending_interaction(tid)["kind"] == "question"
+
+
+def test_a_tool_call_written_as_text_is_never_said_or_shown(tools):
+    """Local 8 Dec: '<action tool="tell_agent">{...}</action>' was spoken and shown in the chat."""
+    s = voice_call.make_settings()
+    assert s.guard.drop_stage_notes and s.guard.plain_speech      # the package never says a tag
+    assert s.words.fixed_register == "saudi" and "Gmail" in s.words.vocabulary
+    c = ctx(heard="the weather in Riyadh")
+    run(tools["start_task"], c, request="the weather in Riyadh")
+    tid = voice_call.call_state(c.call_id)["task"]
+    voice_call.save_line(c.call_id, "voice", r'ثواني. <action tool="start_task">{"request":"x"}<\/action>تم، بدأت.')
+    assert main.get_task(tid)["call_lines"][-1]["text"] == "ثواني. تم، بدأت."
+
+
+# ---------------------------------------------------------------- Siri step 1: form slots with fixed statuses
+
+def _form_snap():
+    return SimpleNamespace(url="https://docs.google.com/forms/d/x/viewform", refs={
+        "e1": {"role": "input:text", "name": "Full Name", "type": "text", "value": "Saif Ali"},
+        "e2": {"role": "input:email", "name": "Email Address", "type": "email", "value": ""},
+        "e3": {"role": "input:text", "name": "Date of Birth", "type": "text", "value": ""},
+        "e4": {"role": "input:text", "name": "Mobile Number", "type": "text", "value": ""},
+        "e5": {"role": "input:radio", "name": "Single", "group": "Marital Status", "checked": False},
+        "e6": {"role": "input:radio", "name": "Married", "group": "Marital Status", "checked": False},
+        "e7": {"role": "button", "name": "Submit"},
+    })
+
+
+def test_form_slots_have_siri_statuses_and_real_types():
+    from webagent.agent.graph import form_slots
+    slots = {s["field"]: s for s in form_slots(_form_snap())}
+    assert set(slots) == {"Full Name", "Email Address", "Date of Birth", "Mobile Number", "Marital Status"}
+    assert slots["Full Name"]["status"] == "success" and slots["Full Name"]["value"] == "Saif Ali"
+    assert slots["Email Address"] == {"field": "Email Address", "type": "email", "status": "needs_value"}
+    assert slots["Date of Birth"]["type"] == "date"          # 8 Dec: a birthday was taken as a phone number
+    assert slots["Mobile Number"]["type"] == "phone"
+    assert slots["Marital Status"]["status"] == "needs_choice"
+    assert slots["Marital Status"]["choices"] == ["Single", "Married"]
+
+
+def test_asked_field_names_the_one_field_a_question_is_about():
+    from webagent.agent.graph import asked_field, form_slots
+    slots = form_slots(_form_snap())
+    assert asked_field(slots, "Great! What's your date of birth?") == "Date of Birth"
+    assert asked_field(slots, "And your email?") == "Email Address"
+    assert asked_field(slots, "Are you single or married?") == "Marital Status"
+    assert asked_field(slots, "What do you think of the weather?") == ""
+
+
+def test_a_filled_field_is_never_asked_again():
+    from webagent.agent.graph import _asks_filled_field
+    c = SimpleNamespace(snap=_form_snap())
+    assert "already holds" in _asks_filled_field(c, "What's your full name?")
+    assert _asks_filled_field(c, "Is Saif Ali your full name, or should I change it?") == ""
+    assert _asks_filled_field(c, "What's your email address?") == ""
+
+
+def test_the_question_takes_its_type_from_the_field_not_its_words():
+    from webagent import task_view
+    from webagent.agent.graph import form_slots
+    slots = form_slots(_form_snap())
+    pending = {"id": 7, "kind": "question", "message": "What's your mobile birthday date?",
+               "action": {"tool": "ask_user", "form": slots, "field": "Date of Birth"}}
+    q = task_view.question_of("t-slots", pending)
+    assert q["field"] == "Date of Birth" and q["type"] == "date"
+    pick = task_view.question_of("t-slots", {**pending, "message": "Single or married?",
+                                             "action": {**pending["action"], "field": "Marital Status"}})
+    assert pick["type"] == "choice" and pick["choices"] == ["Single", "Married"]
+    form = task_view.form_of(pending)
+    assert {"field": "Full Name", "status": "success", "value": "Saif Ali", "type": "text"} in form
+    assert task_view.form_of({"action": {}}) is None
+
+
+def test_the_voice_sees_which_fields_are_filled_and_which_are_left(tools):
+    from webagent.agent.graph import form_slots
+    c = ctx(heard="fill the job form for me")
+    run(tools["start_task"], c, request="fill the job form for me")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="waiting_user")
+    db.open_interaction(tid, "question", "Nice! When were you born?",
+                        {"tool": "ask_user", "form": form_slots(_form_snap()), "field": "Date of Birth"})
+    st = run(tools["task_status"], c)
+    assert st["asks_for_field"] == "Date of Birth" and st["answer_type"] == "date"
+    assert st["form_filled"] == {"Full Name": "Saif Ali"}
+    assert st["form_left"] == ["Email Address", "Date of Birth", "Mobile Number", "Marital Status"]
+
+
+# ---------------------------------------------------------------- Siri step 2: one clear command per turn
+
+MARITAL = {"choices": ["Single", "Married", "Divorced", "Widowed"]}
+FORM = [{"field": "Full Name", "status": "success", "type": "text"},
+        {"field": "Email Address", "status": "success", "type": "email"},
+        {"field": "Mobile Number", "status": "needs_value", "type": "phone"}]
+# (what the caller said, the question's choices, the command, its value)
+TURNS = [
+    ("cancel", None, "cancel", None), ("never mind", None, "cancel", None), ("خلاص", None, "cancel", None),
+    ("لا بس", None, "cancel", None), ("ألغها", None, "cancel", None), ("forget it", None, "cancel", None),
+    ("wait", None, "wait", None), ("لحظة", None, "wait", None), ("كمل", None, "continue", None),
+    ("yes", None, "yes", None), ("ايه", None, "yes", None), ("صح", None, "yes", None),
+    ("no", None, "no", None), ("لا", None, "no", None),
+    ("لا، أربعة", None, "correction", "أربعة"), ("no, 0781234567", None, "correction", "0781234567"),
+    ("I mean Sara", None, "correction", "Sara"), ("أقصد سارة", None, "correction", "سارة"),
+    ("actually it's 4", None, "correction", "4"),
+    ("the second one", MARITAL, "pick", "Married"), ("الثاني", MARITAL, "pick", "Married"),
+    ("the last one", MARITAL, "pick", "Widowed"), ("married", MARITAL, "pick", "Married"),
+    ("single please", MARITAL, "pick", "Single"), ("marid", MARITAL, "pick", "Married"),
+    ("change my email to a@b.com", None, "change", "a@b.com"), ("غير الايميل إلى a@b.com", None, "change", "a@b.com"),
+    ("what?", None, "ask_back", None), ("وش قال؟", None, "ask_back", None),
+    ("سيف جمال", None, "answer", "سيف جمال"), ("saif at gmail dot com", None, "answer", "saif at gmail dot com"),
+]
+
+
+@pytest.mark.parametrize("words,question,cmd,value", TURNS)
+def test_each_turn_becomes_one_clear_command(words, question, cmd, value):
+    from webagent.voice_turns import command
+    got = command(words, question, FORM)
+    assert got["cmd"] == cmd, got
+    if value is not None:
+        assert got["value"] == value
+
+
+def test_a_close_name_is_read_back_and_a_place_is_sure():
+    from webagent.voice_turns import pick_choice
+    assert pick_choice("marid", MARITAL["choices"]) == ("Married", False)
+    assert pick_choice("the third one", MARITAL["choices"]) == ("Divorced", True)
+    assert pick_choice("banana", MARITAL["choices"]) == ("", False)
+
+
+def test_cancel_is_never_written_into_a_field(tools):
+    c, tid, _ = _waiting_form(tools)
+    for words in ("cancel", "خلاص", "لا بس", "never mind"):
+        assert voice_call.relay_spoken_answer(c.call_id, words) is False, words
+    assert db.pending_interaction(tid)["kind"] == "question"
+
+
+def test_the_second_one_goes_to_the_agent_as_the_real_option(tools):
+    c, tid, _ = _waiting_form(tools, "What is your marital status? (Single / Married / Divorced)")
+    assert voice_call.relay_spoken_answer(c.call_id, "the second one") is True
+    with db.session() as s:
+        got = s.query(db.Interaction).filter_by(task_id=tid).one().answer
+    assert got["text"] == "Married"
+
+
+def test_a_close_option_waits_for_a_yes(tools):
+    c, tid, _ = _waiting_form(tools, "What is your marital status? (Single / Married / Divorced)")
+    assert voice_call.relay_spoken_answer(c.call_id, "marid") is True
+    assert db.pending_interaction(tid) is not None                       # not passed yet
+    assert voice_call.draft_state(c.call_id)["value"] == "Married"       # "Did you mean Married?" on screen too
+    assert voice_call.relay_spoken_answer(c.call_id, "yes") is True
+    assert db.pending_interaction(tid) is None
+
+
+# ---------------------------------------------------------------- Siri step 3: the reply's language, in code
+
+def test_the_reply_language_is_chosen_in_code():
+    from webagent.voice_turns import reply_language
+    assert reply_language("ok", "en") == "en"                              # short: keeps the call's language
+    assert reply_language("Saif", "ar") == "ar"
+    assert reply_language("I want to fill the job form please", "ar") == "en"
+    assert reply_language("ابغى اعبي الفورم وهذا ايميلي saif@gmail.com", "en") == "ar"   # the email does not count
+
+
+def test_the_talker_is_told_which_language_to_answer_in(tools):
+    c, tid, _ = _waiting_form(tools)
+    voice_call.relay_spoken_answer(c.call_id, "can you please tell me what it asked")
+    st = run(tools["task_status"], c)
+    assert st["reply_in"] == "English"
+    voice_call.relay_spoken_answer(c.call_id, "طيب وش سأل الوكيل الحين")
+    assert run(tools["task_status"], c)["reply_in"] == "Saudi Arabic"
+
+
+# ---------------------------------------------------------------- Siri step 4: speaking, never leaking
+
+def test_values_are_written_the_way_they_are_said():
+    from webagent.voice_turns import say_value
+    assert say_value("0791234567", "phone") == "0 7 9, 1 2 3, 4 5 6 7"
+    assert say_value("0791234567", "phone", arabic=True).startswith("صفر سبعة تسعة،")
+    assert say_value("saif.j@gmail.com") == "saif dot j at gmail dot com"
+    assert say_value("SAR 150") == "150 riyals" and say_value("150 ريال", arabic=True) == "150 ريال"
+    assert say_value("Riyadh") == "Riyadh"
+
+
+def test_no_tool_text_reaches_a_person(tools):
+    from webagent.voice_turns import for_people
+    assert for_people('تم <action tool="tell_agent">{"m":"x"}</action> بدأت.') == "تم بدأت."
+    assert for_people("I called task_status() and tell_agent, it is done.") == "I called and, it is done."
+    c = ctx(heard="the weather in Riyadh")
+    run(tools["start_task"], c, request="the weather in Riyadh")
+    tid = voice_call.call_state(c.call_id)["task"]
+    voice_call.save_line(c.call_id, "voice", "Let me check with task_status. It is working.")
+    assert main.get_task(tid)["call_lines"][-1]["text"] == "Let me check with. It is working."
+
+
+def test_a_read_back_says_the_phone_digit_by_digit(tools):
+    c, tid, _ = _waiting_form(tools, "What is your mobile number?")
+    voice_call.relay_spoken_answer(c.call_id, "0791234567")
+    st = run(tools["task_status"], c)
+    assert st["heard_waiting_for_yes"] == "0791234567"
+    assert st["say_it"] == "صفر سبعة تسعة، واحد اثنين ثلاثة، أربعة خمسة ستة سبعة"   # the call is in Arabic
+
+
+# ---------------------------------------------------------------- local 9 Dec call (birthday, عازب, two voices)
+
+def _bday_snap():
+    return SimpleNamespace(url="https://docs.google.com/forms/d/e/x/viewform", refs={
+        "e3": {"role": "input:text", "name": "Full Name", "type": "text", "value": "سيف الدين جمال"},
+        "e4": {"role": "input:email", "name": "Email Address", "type": "email", "value": "safjamal@gmail.com"},
+        "e5": {"role": "input:date", "name": "التاريخ", "group": "Birthday", "type": "date", "value": ""},
+        "e6": {"role": "input:text", "name": "Job Title", "type": "text", "value": ""},
+    })
+
+
+def test_the_birthday_question_is_not_a_repeat_of_the_email_question():
+    """Local 9 Dec: "Please provide your Birthday ... for the form" was refused 15 times as a repeat of "Please
+    provide your Email Address for the form" and the job failed."""
+    from webagent.agent import graph
+    state = {"task": "https://docs.google.com/forms/d/e/x/viewform", "steps": [
+        {"n": 3, "tool": "ask_user", "args": {"question": "Please provide your Full Name for the form:"},
+         "result": "The person answered: سيف الدين جمال."},
+        {"n": 4, "tool": "ask_user", "args": {"question": "Please provide your Email Address for the form:"},
+         "result": "The person answered: safjamal@gmail.com"}]}
+    bday = "Please provide your Birthday (date) for the form in YYYY-MM-DD format:"
+    assert graph._asked_before(state, bday, _bday_snap()) is None
+    assert "already asked" in str(graph._asked_before(state, "Please provide your Email Address for the form:",
+                                                       _bday_snap()))
+
+
+def test_arabic_choice_words_count_as_the_english_option():
+    from webagent.voice_turns import pick_choice, same_choice
+    choices = ["Single", "Married", "Divorced", "Widowed", "Prefer not to say"]
+    assert pick_choice("عازب.", choices) == ("Single", True)
+    assert pick_choice("متزوج", choices) == ("Married", True)
+    assert same_choice("Single", "أنا أعزب") and not same_choice("Married", "عازب")
+
+
+def test_the_agent_may_tick_single_when_the_person_said_azib():
+    from webagent.agent import graph
+    snap = SimpleNamespace(url="https://docs.google.com/forms/d/e/x/viewform", refs={
+        "e3": {"role": "input:radio", "name": "Single", "group": "Marital Status", "checked": False},
+        "e4": {"role": "input:radio", "name": "Married", "group": "Marital Status", "checked": False}},
+        element=lambda ref: snap.refs.get(ref))
+    state = {"task": "https://docs.google.com/forms/d/e/x/viewform", "steps": [
+        {"n": 32, "tool": "ask_user", "args": {"question": "ما هي حالتك الاجتماعية؟ اختر: Single, Married"},
+         "result": "The person answered: عازب."}]}
+    c = SimpleNamespace(snap=snap)
+    assert graph._made_up_value(c, state, "click", SimpleNamespace(ref="e3")) == ""
+    assert graph._made_up_value(c, state, "click", SimpleNamespace(ref="e4"))   # Married was never said
+
+
+def test_a_date_is_read_back_as_a_date():
+    from webagent.voice_turns import say_value
+    assert say_value("21/2/2004", "date") == "21 February 2004"
+    assert say_value("21/2/2004", "date", arabic=True) == "21 فبراير 2004"
+    assert say_value("2004-02-21") == "21 February 2004"
+
+
+# ---------------------------------------------------------------- local 9 Dec, second call (name not filled)
+
+def test_the_talker_cannot_pass_the_name_again_after_the_email(tools):
+    """The caller said "صحيح" to the email read-back; the talker passed the name again and confused the agent."""
+    c, tid, _ = _waiting_form(tools)
+    db.add_step(tid, "execute", "ask_user", {"question": "Please provide your Full Name for the form:"},
+                result="The person answered: سيف جمال.")
+    db.update_task(tid, status="running")
+    db.answer_interaction(tid, {"text": "سيف جمال."})
+    again = ctx(heard="صحيح.")
+    again.call_id = c.call_id
+    out = run(tools["tell_agent"], again, message="سيف جمال")
+    assert out["told"] is True and "already went to the agent earlier" in out["note"]
+    assert not db.has_instructions(tid)
+
+
+def test_after_the_name_went_the_talker_never_asks_for_the_link(tools):
+    """The name went to the running form job; the talker then called start_task and asked for the form's link."""
+    c, tid, link = _waiting_form(tools)
+    assert voice_call.relay_spoken_answer(c.call_id, "سيف جمال.") is True
+    again = ctx(heard="سيف جمال.")
+    again.call_id = c.call_id
+    out = run(tools["start_task"], again, request="أبيك تعبي لي Form")
+    assert out["started"] is False and out["told"] is True and "Never ask for its link" in out["note"]
+    assert voice_call.call_state(c.call_id)["task"] == tid       # the form job still runs
+
+
+def test_a_form_does_not_send_the_agent_to_sign_in():
+    from webagent.agent import graph
+    refs = {"e2": {"role": "link", "name": "Sign in to Google to save your progress"},
+            "e3": {"role": "input:text", "name": "Full Name", "type": "text", "value": ""},
+            "e4": {"role": "input:email", "name": "Email Address", "type": "email", "value": ""}}
+    snap = SimpleNamespace(url="https://docs.google.com/forms/d/e/x/viewform", refs=refs, element=refs.get)
+    c = SimpleNamespace(snap=snap)
+    state = {"task": "https://docs.google.com/forms/d/e/x/viewform"}
+    assert "do not need a sign-in" in graph._sign_in_on_form(c, state, "e2")
+    assert graph._sign_in_on_form(c, {"task": "sign in to my Google account"}, "e2") == ""
+    assert graph._sign_in_on_form(c, state, "e3") == ""

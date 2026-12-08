@@ -148,7 +148,7 @@ def health() -> dict:
 
 
 async def _speak(text: str) -> bytes:
-    """A line read aloud: in the live call's voice when it runs (ElevenLabs v4 Turbo with its key), else Groq."""
+    """A line read aloud: in the live call's voice when it runs (Groq Orpheus, or ElevenLabs if chosen), else Groq."""
     if _voice_started:
         t = voice._for_speech(text)
         try:
@@ -159,7 +159,7 @@ async def _speak(text: str) -> bytes:
 
 
 async def _hear(audio: bytes, name: str, task: dict | None) -> str:
-    """What the person said: with the live call's speech-to-text when it runs (ElevenLabs Scribe v3), else Groq."""
+    """What the person said: with the live call's speech-to-text when it runs (Groq Whisper, or ElevenLabs), else Groq."""
     if _voice_started and name.endswith(".wav"):
         try:
             words, confidence = await voice_call.transcribe(audio)

@@ -287,7 +287,7 @@ def test_a_pause_mid_sentence_is_joined_to_the_rest(voice_client, monkeypatch):
 def test_narrate_route_returns_the_story_and_audio(voice_client, monkeypatch):
     t = db.create_task("ابحث عن لابتوبات", None, None)
     got = {}
-    monkeypatch.setattr(main.voice, "narrate", lambda task, after, event, told: (
+    monkeypatch.setattr(main.voice, "narrate", lambda task, after, event, told, language="": (
         got.update(after=after, event=event, told=told), ("فتحت موقع لينوفو.", 7))[1])
     r = voice_client.post("/api/voice/narrate", json={"task_id": t["id"], "after_step": 3, "event": "",
                                                       "told": ["بدأت"]}).json()

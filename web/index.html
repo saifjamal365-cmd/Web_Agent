@@ -393,8 +393,17 @@ async function api(path, opts = {}) {
   if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = j.detail ? (typeof j.detail === "string" ? j.detail : j.detail.map(d => d.msg).join("; ")) : m; } catch {} throw new Error(m); }
   return r.status === 204 ? null : r.json();
 }
+// The person's own words only: the voice adds what it understood for the agent ("(The voice assistant
+// understood: ...)"), which the chat does not show (user 8 Dec: keep what I said as it is).
+const spokenOnly = s => String(s || "").split("\n(The voice assistant understood")[0].split("\n(A short follow-up")[0];
 const esc = s => (s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const linkify = s => esc(s).replace(/(https?:\/\/[^\s<)\]]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+// Links read like a person wrote them: [label](address) shows the label, and a bare address shows its short form
+// ("amazon.eg/dp/B0C…") with the whole address on hover. The link itself always opens the full, real address.
+const shortUrl = u => { try { const x = new URL(u.replace(/&amp;/g, "&")); const s = x.hostname.replace(/^www\./, "") + (x.pathname === "/" ? "" : x.pathname) + (x.search ? "?…" : ""); return s.length > 48 ? s.slice(0, 45) + "…" : s; } catch (e) { return u; } };
+const A = (u, text) => `<a href="${u}" target="_blank" rel="noopener noreferrer" title="${u}">${text}</a>`;
+const linkify = s => esc(s)
+  .replace(/\[([^\]\n]{1,120})\]\((https?:\/\/[^\s<)]+)\)/g, (m, label, u) => A(u, label))
+  .replace(/(^|[^"=])(https?:\/\/[^\s<)\]]+)/g, (m, pre, u) => pre + A(u, shortUrl(u)));
 // An answer as the agent wrote it (Markdown-like) drawn safely: every piece of text is escaped first.
 // Tables (| a | b | with a |---| line), **bold**, # headings and - / * bullets. Everything else stays as text.
 const inline = s => linkify(s).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
@@ -519,7 +528,9 @@ function renderChat() {
     const body = t.status === "done" || t.status === "failed" || t.status === "cancelled"
       ? `<span class="ans" dir="auto">${richText(t.answer || t.error || "")}</span>`
       : t.status === "queued" ? "Waiting for a free browser…"
-      : t.status === "waiting_user" ? "<b>The agent asks you a question.</b> Answer in the yellow box below, or just type in the chat box."
+      : t.status === "waiting_user" ? (detail && detail.id === t.id && detail.pending && detail.pending.message
+          ? `<span class="ans" dir="auto">${richText(detail.pending.message)}</span><div class="meta">Answer in the chat box below.</div>`
+          : "<b>The agent asks you a question.</b> Answer in the chat box below.")
       : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Decide in the yellow box below." + nowLine(t)
       : t.status === "paused" ? "<b>Paused.</b> Tell it what to do, or press Continue."
       : "Working on it…" + nowLine(t);
@@ -530,7 +541,7 @@ function renderChat() {
       ? `<div class="editbox"><textarea id="edittext" dir="auto" maxlength="2000" aria-label="Edit your message">${esc(t.request)}</textarea>
          <div class="row2"><span class="note">The agent does it again with the new words. This answer is replaced.</span>
          <button class="btn ghost small" data-editcancel>Cancel</button><button class="btn small" data-editsave="${t.id}">Save &amp; ask again</button></div></div>`
-      : `<div class="msg user">${esc(t.request)}</div>` + (!done ? "" : MSG.confirm === t.id
+      : `<div class="msg user" dir="auto">${esc(spokenOnly(t.request))}</div>` + (!done ? "" : MSG.confirm === t.id
         ? `<div class="macts user"><span class="ask">Delete this message and its answer?</span><button class="danger" data-delyes="${t.id}">Delete</button><button data-delno>Cancel</button></div>`
         : `<div class="macts user"><button data-edit="${t.id}" title="Change your words and ask again">Edit</button><button data-retry="${t.id}" title="Ask the same again (this answer stays)">Retry</button><button class="danger" data-delmsg="${t.id}" title="Delete this message and its answer">Delete</button></div>`);
     const copy = done && (t.answer || "").trim() ? `<div class="macts agent"><button data-copy="${t.id}">${MSG.copied === t.id ? MSG.copyText : "Copy answer"}</button></div>` : "";
@@ -568,6 +579,11 @@ function renderDetail(d) {
     card.innerHTML = `<h3>The agent wants to do something that may not be undoable</h3><div>${esc(p.message)}</div><div class="what">${esc((p.action || {}).what || "")}</div>${(p.action || {}).why ? `<div style="font-size:13px;color:var(--muted)">Agent's reason: ${esc(p.action.why)}</div>` : ""}<div class="row"><input id="note" placeholder="Optional note to the agent"><button class="btn ok" id="yes">Approve</button><button class="btn bad" id="no">Reject</button></div>`;
     $("#yes").onclick = () => decide(d.id, true); $("#no").onclick = () => decide(d.id, false);
     $("#chat").scrollTop = $("#chat").scrollHeight;
+  } else if (p && p.kind === "question" && !((p.action || {}).tool === "login" || (!agentEdge && HANDS.test(p.message || "")))) {
+    // User 8 Dec: one place to answer. A plain question shows in the chat; the answer goes in the chat box.
+    card.style.display = "none"; card.innerHTML = "";
+    if (document.activeElement !== $("#q") && !MSG.edit) $("#q").focus({preventScroll: true});
+    $("#chat").scrollTop = $("#chat").scrollHeight;
   } else if (p && p.kind === "question") {
     card.style.display = "block";
     const site = (p.action || {}).tool === "login" ? ((p.action || {}).site || "") : "";
@@ -584,11 +600,11 @@ function renderDetail(d) {
       <div class="row"><button class="btn" id="handsbtn">${driving ? "I'm done, continue" : asked ? "Taking over… (wait a second)" : "Take over"}</button>
         ${driving ? "" : `<button class="btn ghost" id="skipbtn" title="The agent tries without it">Skip this</button>`}</div>
       ${driving ? `<div class="loginstate wait">You are in control now. The agent waits and does not see what you type.</div>` : ""}`;
-    card.innerHTML = `<h3>${hands ? "The agent needs your help" : "The agent asks you"}</h3><div class="askmsg" dir="auto">${linkify(p.message)}</div>${howto}${site ? `<div class="row">${window_ ? `<button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button>` : ""}</div><div id="loginstate" class="loginstate"></div>` : ""}<div class="row"><input id="replytext" placeholder="Your answer"><button class="btn" id="replybtn">Reply</button></div>`;
+    card.innerHTML = `<h3>${hands ? "The agent needs your help" : "The agent asks you"}</h3><div class="askmsg" dir="auto">${linkify(p.message)}</div>${howto}${site ? `<div class="row">${window_ ? `<button class="btn sec" id="loginbtn">${agentEdge ? `Show the ${esc(site)} sign-in page in the agent's Edge` : `Open login window for ${esc(site)}`}</button>` : ""}</div><div id="loginstate" class="loginstate"></div>` : ""}`;
     if (hands) {
       $("#handsbtn").disabled = asked;
       $("#handsbtn").onclick = () => driving ? giveBack(d.id) : takeOver(d.id);
-      if (!driving) $("#skipbtn").onclick = () => { $("#replytext").value = "skip"; sendReply(d.id); };
+      if (!driving) $("#skipbtn").onclick = () => sendReply(d.id, "skip");
     }
     if (window_) $("#loginbtn").onclick = async () => {
       try { await api("api/logins", {method: "POST", body: JSON.stringify({url: (p.action || {}).url || site})});
@@ -597,9 +613,6 @@ function renderDetail(d) {
         setTimeout(() => updateLoginState(p), 1500);
       } catch (e) { $("#loginstate").className = "loginstate bad"; $("#loginstate").textContent = "Could not open the login window: " + e.message; }
     };
-    $("#replybtn").onclick = () => sendReply(d.id);
-    $("#replytext").onkeydown = e => { if (e.key === "Enter") sendReply(d.id); };
-    if (document.activeElement !== $("#q")) $("#replytext").focus({preventScroll: true});
     $("#chat").scrollTop = $("#chat").scrollHeight;
     updateLoginState(p);
   } else { card.style.display = "none"; card.innerHTML = ""; }
@@ -694,8 +707,8 @@ async function decide(id, ok) {
   try { await api(`api/tasks/${id}/approve`, {method: "POST", body: JSON.stringify({approved: ok, note: ($("#note") || {}).value || null})}); } catch (e) { alert(e.message); }
   refresh();
 }
-async function sendReply(id) {
-  const text = ($("#replytext") || {}).value || ""; if (!text.trim()) return;
+async function sendReply(id, text) {
+  if (!(text || "").trim()) return;
   try { await api(`api/tasks/${id}/reply`, {method: "POST", body: JSON.stringify({text})}); } catch (e) { alert(e.message); }
   refresh();
 }
@@ -814,7 +827,9 @@ async function refresh() {
 
 $("#ask").onsubmit = async e => {
   e.preventDefault();
-  const request = $("#q").value.trim(); if (request.length < 3) return;
+  const request = $("#q").value.trim();
+  // An answer may be one word ("no", "لا"); a new task needs a few letters.
+  if (!request || (request.length < 3 && !(parseInt($("#every").value, 10) <= 0 && tasks.find(t => t.status === "waiting_user")))) return;
   const every = parseInt($("#every").value, 10);
   $("#send").disabled = true;
   // The agent waits for your answer in this chat: what you write here is that answer, not a new task.

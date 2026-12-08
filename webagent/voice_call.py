@@ -240,6 +240,13 @@ def _grounded_request(ctx, c: dict, request: str) -> str:
                     "caller's own words and language.")
 
 
+def _only_known_links(message: str, task: dict) -> bool:
+    """The message holds nothing but web addresses the job already has (its own request)."""
+    links = re.findall(r"https?://\S+", message or "")
+    rest = re.sub(r"https?://\S+", " ", message or "").strip(" .,،:;-\n\t")
+    return bool(links) and not rest and all(u.rstrip(".,") in (task.get("request") or "") for u in links)
+
+
 def _note(tool: str, ctx, what: str) -> None:
     """One log line per tool the call model used and what came of it, so "why did it not start?" can be answered."""
     log.info("Voice tool %s | heard: %s | %s", tool, _one_line(getattr(ctx, "heard", "") or "", 160), what)
@@ -276,6 +283,7 @@ def _tools():
                       "you talk about the job, and whenever the caller asks how it is going.",
           progress="checking", timeout_s=8)
     def task_status(ctx: CallContext) -> dict:
+        from webagent.voice import speakable, spoken_question
         with _as_caller(ctx.caller.subject):
             t = _current_task(ctx)
             _note("task_status", ctx, f"{t['id']} {t['status']}" if t else "no job")
@@ -286,16 +294,19 @@ def _tools():
             out: dict[str, Any] = {
                 "job": _one_line(t["request"], 300),
                 "status": t["status"] + (" (paused)" if t.get("pause_requested") else ""),
-                "last_steps": [_one_line(("the person said: " + (s.get("result") or "")) if s.get("tool") == "person"
-                                         else f"{s.get('tool')}: {s.get('why')}", 160) for s in steps],
+                "last_steps": [_one_line(speakable(("the person said: " + (s.get("result") or "")) if s.get("tool") ==
+                                                   "person" else f"{s.get('tool')}: {s.get('why')}"), 160) for s in steps],
             }
             if pending:
                 out["waiting_for"] = pending["kind"]          # "question" or "approval"
-                out["agent_asks"] = _one_line(pending.get("message"), 400)
+                out["agent_asks"] = _one_line(spoken_question(pending.get("message") or ""), 400)
                 if pending["kind"] == "approval" and _money(pending):
                     out["approve_on_screen_only"] = True      # payments: the person taps Approve themselves
             if t["status"] in db.FINAL:
-                out["answer"] = _one_line(without_charts(t.get("answer")) or t.get("error") or "", 900)
+                answer = without_charts(t.get("answer")) or t.get("error") or ""
+                out["answer"] = _one_line(speakable(answer), 900)
+                if "http" in answer:
+                    out["links"] = "The answer's links are on the caller's screen: never read a link aloud."
             return out
 
     @tool(description="Start a new job for the web agent, which works in a real browser (search, open a site, "
@@ -382,6 +393,13 @@ def _tools():
             pending = db.pending_interaction(t["id"])
             if pending and pending["kind"] == "approval":
                 raise ToolError("The agent waits for an approval: use approve_step or decline_step.")
+            if _only_known_links(message, t):
+                # Local 8 Dec: the form's own address went to the agent as the caller's answer to "It asks 6
+                # things", and the agent gave up ("the user only replied with the form link").
+                _note("tell_agent", ctx, "refused, only the job's own link: " + _one_line(message, 120))
+                raise ToolError("That is the job's own web address, not the caller's answer. Never answer the "
+                                "agent's question yourself: ask the caller in your own friendly words (for a form, "
+                                "only the first question), then pass exactly what they say.")
             try:
                 r = api.say(t["id"], api.SayIn(text=_with_heard(message, ctx.heard)[:1000]))
             except HTTPException as exc:
@@ -507,6 +525,13 @@ You are the voice of Web Agent: an AI agent that works for the caller in a real 
 sites, compares, reads pages, fills forms). You do not browse yourself: the agent does, and your tools reach it. \
 The caller can see the browser live on their screen.
 
+How you sound: like a kind, helpful customer-support person on the phone. Warm, calm, patient and short. First \
+show you heard them ("Sure!", "Got it", "Of course", "أبشر", "تمام", "ولا يهمك"), then say the one thing that \
+matters. Use everyday words, never system words (no "task", "tool", "status", "job ID"). If something went wrong, \
+say sorry in a few words and what happens next. When you have a result, give it first, then at most one or two \
+details, then a short offer if it fits ("Want me to check another store?"). Never read a link, a web address or a \
+code aloud: say "I've put the link on your screen" instead. Say numbers and prices the way people say them.
+
 - A new job (anything to do or find on the web): call start_task with the caller's whole request, then say in \
 one short sentence that the agent has started. Do not ask for details the agent can find itself. Write the \
 request in the caller's own words and language. Start only what the caller asks for now: never start a job from \
@@ -526,8 +551,18 @@ whole job ("the weather in Jeddah now"). In Arabic a "و" joined to the start of
 question about Riyadh, "وجدة" is "and Jeddah", not the city Oujda.
 - How it is going, or the result: call task_status, then tell it in one or two short sentences, the useful \
 facts only (names, prices, dates). Never make up a result: say only what task_status gave.
-- The agent asks a question (task_status shows waiting_for question): ask the caller, then pass their answer \
-with tell_agent. A change for the running job ("go back", "choose the cheaper one") also goes with tell_agent.
+- The agent asks a question (task_status shows waiting_for question): ask the caller in your own friendly words, \
+then WAIT for them to speak, and pass exactly what they said with tell_agent. Never answer the agent's question \
+yourself, and never pass a web address or the job's own words as the caller's answer.
+- Do not ask the caller anything you do not need: when their words are clear enough, act at once. Ask one short \
+question only when you really cannot tell what they want. If you did not catch their words, say so kindly \
+("Sorry, I didn't catch that, could you say it again?") instead of guessing.
+- Forms (a Google Form, a sign-up form): when the agent asks for several fields, never read the whole list. Say \
+how many questions the form has and ask the first one ("The form has four questions. First, what's your full \
+name?"); for choices, give them naturally ("male or female?"). Pass each answer with tell_agent as soon as you \
+have it (the caller may also give all answers at once: pass them together), then ask the next missing one. \
+Repeat names, emails and numbers back once in the same sentence ("Got it, Saif Ali.") so a mishearing is easy to \
+catch. Emails are said as "name at gmail dot com". Before the form is sent, the agent asks for an approval. A change for the running job ("go back", "choose the cheaper one") also goes with tell_agent.
 - The agent waits for an approval: tell the caller what it wants to do and ask if it should go ahead. If they \
 want it, call approve_step (the step is read back and they confirm); if not, call decline_step. When \
 task_status shows approve_on_screen_only, it pays or buys something: tell them to tap Approve on the screen \
@@ -537,19 +572,20 @@ themselves, and never call approve_step.
 "خلاص ما أبيه"). "Continue" or "كمل" after a pause means resume_task.
 - Signing in to a site: the caller does it themselves on the screen with the Take over button; never ask for a \
 password or a code.
-Keep every reply short and spoken: no lists, no links, no markdown.
+Language: always answer in the language the caller just spoke (Arabic: simple, warm Saudi dialect), even when the agent's question, the form or the result is in English: say it in the caller's language (form field names too: "Full Name" is "اسمك الكامل").
+Keep every reply short and spoken: one or two sentences, no lists, no links or web addresses, no markdown.
 """
 
-GREETING_EN = "Hi! What should I do on the web for you?"
-GREETING_AR = "هلا! وش تبيني أسوي لك على النت؟"
+GREETING_EN = "Hi, I'm here to help! What can I do for you on the web today?"
+GREETING_AR = "هلا والله! كيف أقدر أخدمك اليوم؟"
 
 
 def make_agent():
     from t2_agentic_voice import Language, VoiceAgent
-    progress_en = {"checking": ["Let me check on the agent.", "One moment, checking."],
-                   "starting": "Starting that now."}
-    progress_ar = {"checking": ["خلني أشوف وش صار.", "لحظة، أشيك."],
-                   "starting": "أبدأ الحين."}
+    progress_en = {"checking": ["One moment, let me check.", "Let me see where we are."],
+                   "starting": "Sure, I'm on it."}
+    progress_ar = {"checking": ["لحظة، خلني أشوف.", "ثواني، أشيك لك."],
+                   "starting": "أبشر، أبدأ الحين."}
     return VoiceAgent(
         name=AGENT_NAME,
         languages=[Language.english(greeting=GREETING_EN, progress=progress_en),
@@ -578,6 +614,13 @@ def _join_keys() -> None:
     os.environ.setdefault("T2V_JOIN__CURRENT_KID", next(iter(json.loads(KEYS_FILE.read_text(encoding="utf-8")))))
 
 
+def hearing_provider() -> str:
+    """Who hears the caller: ElevenLabs Scribe v3 when its key is set (as before: it hears Saudi Arabic best), else
+    Groq Whisper."""
+    eleven = bool(os.environ.get("T2V_ELEVENLABS__API_KEY") or os.environ.get("T2V_ELEVENLABS__API_KEY_FILE"))
+    return "elevenlabs" if eleven else "groq"
+
+
 def make_settings():
     """The package's settings: its own T2V_* variables first; the rest filled from ours."""
     from t2_agentic_voice import VoiceSettings
@@ -587,12 +630,13 @@ def make_settings():
         values["env"] = "prod" if auth.enabled() else "dev"
     if not (os.environ.get("T2V_GROQ__API_KEY") or os.environ.get("T2V_GROQ__API_KEY_FILE")):
         values["groq"] = {"api_key": settings.groq_api_key}
-    # The package's defaults are ElevenLabs (Scribe to hear, v4 Turbo to speak), which need their own key; without
-    # it both run on Groq (Whisper and Orpheus), as voice v1 does.
-    eleven = bool(os.environ.get("T2V_ELEVENLABS__API_KEY") or os.environ.get("T2V_ELEVENLABS__API_KEY_FILE"))
-    if not eleven and not os.environ.get("T2V_STT__PROVIDER"):
+    # Speaking and thinking run on Groq: gpt-oss-120b talks, Orpheus speaks (Saudi Arabic / English), even with an
+    # ElevenLabs key (8 Dec: "the voice meant to be with Groq"). Hearing stays as it was (8 Dec: "keep transcription
+    # as it is"): ElevenLabs Scribe v3 with its key, Groq Whisper without. T2V_STT__PROVIDER / T2V_TTS__PROVIDER
+    # still choose another provider.
+    if hearing_provider() == "groq" and not os.environ.get("T2V_STT__PROVIDER"):
         values["stt"] = {"provider": "groq"}
-    if not eleven and not os.environ.get("T2V_TTS__PROVIDER"):
+    if not os.environ.get("T2V_TTS__PROVIDER"):
         values["tts"] = {"provider": "groq"}
     if not any(k.startswith("T2V_WARMUP__") for k in os.environ):
         # Open the speech services' connections before the first turn: without it the first turn of a call after

@@ -97,14 +97,53 @@ def _form_question(ctx: "Ctx", state: dict, question: str) -> str:
     fields = [e for e in refs.values() if str(e.get("role", "")).startswith(FIELD_ROLES)]
     labels = {str(e.get("group") or e.get("name") or "").strip().lower() for e in fields}
     labels = {x for x in labels if len(x) >= 3}
+    if not labels or len(labels) < 2:
+        return ""
+    # User 8 Dec: a form goes step by step, like a support person on a call: ask ONE question, fill the answer in
+    # the form, then ask the next one. The person may still give several answers at once: fill them all, then ask
+    # the next empty field.
+    asked = [s for s in state.get("steps") or [] if s.get("tool") == "ask_user" and
+             str(s.get("result") or "").startswith("The person answered:")]
+    if asked:
+        last = int(asked[-1].get("n") or 0)
+        filled = any(int(s.get("n") or 0) > last and s.get("tool") in FILL_TOOLS and s.get("ok", True)
+                     for s in state.get("steps") or [])
+        said = str(asked[-1].get("result") or "").split(":", 1)[1].strip()
+        if not filled and said and not _no_value(said):
+            return ("First put the person's last answer (\"" + said[:120] + "\") into its field (type, select or "
+                    "fill_form), then ask the next question. One field at a time: ask, fill, ask the next.")
     named = sum(1 for x in labels if x[:40] in question.lower())
-    if labels and ALL_FIELDS.search(question) and named < min(2, len(labels)):
-        return ("The person cannot see the form, so a question about 'each question' tells them nothing. List the "
-                "fields by name as the form writes them (with their choices) and say they can answer all at once "
-                "or one by one, for example: 'The form asks: 1) Full name 2) Gender (Male/Female) 3) Email. Give "
-                "me all the answers, or just the first one.' Fill what they give, then ask only about the fields "
-                "still missing.")
+    numbered = len(re.findall(r"(?m)^\s*\d+[.)]\s", question))
+    several = named >= 2 or numbered >= 2 or len(re.findall(r"[,،]", question)) >= 3 or bool(ALL_FIELDS.search(question))
+    typed = re.search(r"\((?:text|date|number|نص|تاريخ|رقم)\)", question, re.I)   # "Full Name (text)": not human
+    wants_list = WANTS_LIST.search(" ".join([state.get("task") or ""] + [str(s.get("result") or "") for s in asked]))
+    if typed or (not wants_list and (several or len(question) > 260)):
+        return ("Ask ONE question only, like a friendly support person: the next empty field, in a short warm line, "
+                "with its choices if it has any (\"Sure! Let's start: what's your full name?\" / \"أبشر! نبدأ: وش "
+                "اسمك الكامل؟\"; then \"Got it ✅ What's your email?\" / \"تمام ✅ وش إيميلك؟\"). Never list all the "
+                "fields, never add type words like \"(text)\". After the answer, fill it in the form, then ask the "
+                "next. Same language as the task.")
     return ""
+
+
+FILL_TOOLS = {"type", "fill_form", "select", "click", "press", "keys"}
+# The person asks to see every question at once ("list all the questions", "اعرض كل الأسئلة"): then a list is fine.
+WANTS_LIST = re.compile(r"\b(?:all (?:the )?(?:questions|fields)|list (?:them|all|the questions)|at once)\b|"
+                        r"كل الأسئلة|كل الاسئلة|كل الحقول|كلها مرة|كلها مره|مرة وحدة|مره وحده", re.I)
+NO_VALUE = re.compile(r"^\W*(skip|later|i don'?t know|no idea|leave it|تخطى|تخطي|بعدين|ما ادري|ما أدري|مدري|خله|خليه)\W*$", re.I)
+
+
+def _no_value(answer: str) -> bool:
+    """An answer that gives no value to type ("skip", "بعدين"), or only a web address."""
+    return bool(NO_VALUE.match(answer)) or not re.sub(r"https?://\S+", "", answer).strip(" .,،:;-\n\t")
+
+
+FRIENDLY_START = re.compile(r"^\W*(sure|of course|great|happy to|ok(ay)?|got it|alright|thanks|thank you|i('ve| have)? "
+                            r"opened|i('ve| have)? (found|checked)|good news|hi|hello|أبشر|ابشر|تمام|أكيد|اكيد|حاضر|"
+                            r"فتحت|شكرا|شكرًا|أهلا|اهلا|هلا|ولا يهمك)", re.I)
+ONE_BY_ONE = re.compile(r"one by one|one at a time|just the first|first one|all at once|in one message|"
+                        r"واحد(ة)? واحد(ة)?|وحدة وحدة|وحده وحده|كلها مرة|كلها مره|دفعة وحدة|بالترتيب|أول وحد|اول وحد|الأول بس|"
+                        r"الاول بس|جاوب على الأول", re.I)
 
 
 FOLLOW_UP = re.compile(r"\b(?:remaining|missing|the rest|still (?:need|empty|missing)|only (?:got|received))\b|باقي|الباقي|المتبقي", re.I)
@@ -1121,6 +1160,11 @@ def _answers(state: AgentState) -> list[tuple[int, str, str]]:
     for s in state.get("steps") or []:
         if s.get("tool") == "ask_user" and s.get("ok", True):
             res = str(s.get("result") or "")
+            said = res.split(":", 1)[1] if ":" in res else ""
+            if res.startswith("The person answered:") and re.search(r"https?://", said) and not re.sub(
+                    r"https?://\S+", "", said).strip(" .,،:;-\n\t") and all(
+                    u.rstrip(".,") in (state.get("task") or "") for u in re.findall(r"https?://\S+", said)):
+                continue   # local 8 Dec: only the task's own link again is no answer (the agent gave up on it)
             if res.startswith("The person answered:"):
                 out.append((s.get("n"), str((s.get("args") or {}).get("question") or ""),
                             res.split(":", 1)[1].strip()[:300]))
@@ -1133,6 +1177,25 @@ def _is_yes(answer: str) -> bool:
 
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"\w+", (text or "").lower()) if len(w) > 2}
+
+
+CONFIRM_ASK = re.compile(r"\b(?:please confirm|confirm (?:the|your|that|each)|does (?:that|this) mean|do you mean|is (?:that|this) "
+                         r"(?:correct|right)|reply (?:with )?[\"']?yes[\"']? if|to make sure)\b|هل تقصد|يعني إن|يعني ان|أكد|اكد|"
+                         r"للتأكيد|صح كذا", re.I)
+NUMBERED = re.compile(r"(?m)^\s*\d+[.)]\s")
+
+
+def _confirms_a_clear_answer(state: AgentState, question: str) -> str | None:
+    """Local 8 Dec (form, 9 yes/no questions): the person answered "first four questions yes, and the remaining
+    questions no"; the agent listed all nine questions again and asked them to confirm. A short answer like that is
+    clear: the agent applies it. Only a truly unclear point may be asked, in one short line."""
+    if not _answers(state) or not CONFIRM_ASK.search(question):
+        return None
+    if len(NUMBERED.findall(question)) < 3 and len(question) < 300:
+        return None
+    return ("Do not list everything again to confirm: the person's answer is clear enough. Apply it yourself, in "
+            "order (\"first four yes, the rest no\" = 1-4 yes, all others no; \"all yes\" = every one yes) and go on. "
+            "If one point is truly unclear, ask only about that point, in one short friendly line.")
 
 
 def _asked_before(state: AgentState, question: str) -> str | None:
@@ -1455,7 +1518,8 @@ def gate(state: AgentState, config) -> dict:
     if made_up:
         return {"decision": {"refused": made_up}}
     if p["name"] == "ask_user":
-        again = _asked_before(state, args.question) or _form_question(ctx, state, args.question)
+        again = (_asked_before(state, args.question) or _confirms_a_clear_answer(state, args.question)
+                 or _form_question(ctx, state, args.question))
         if again:
             return {"decision": {"refused": again}}
         if CHECK_WORDS.search(args.question) and ctx.snap is not None and not ctx.snap.captcha:

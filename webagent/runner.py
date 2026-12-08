@@ -10,7 +10,7 @@ from typing import Callable
 from langgraph.types import Command
 
 from webagent import control, files, tracing
-from webagent.agent import safety
+from webagent.agent import safety, smalltalk
 from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer, start_plan_early
 from webagent.charts import without_charts
 from webagent.browser.session import DISPLAY_SIZES, BrowserSession, display_viewport
@@ -288,6 +288,12 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
     if task["status"] in db.FINAL:
         return task
     db.update_task(task_id, status="running", error=None)
+    friendly = None if resume or task.get("watch_id") else smalltalk.reply(task.get("request") or "")
+    if friendly:   # "hi", "thanks", "good boy": answered at once, no browser (user 8 Dec: 7 steps for "good boy")
+        db.add_step(task_id, node="act", tool="finish", args={}, why="A friendly reply: no web work needed",
+                    result=friendly, ok=True, url=None)
+        db.update_task(task_id, status="done", answer=friendly, sources=[], error=None)
+        return db.get_task(task_id)
     tracing.setup()
     try:
         llm = llm or GroqLLM()

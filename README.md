@@ -392,10 +392,10 @@ With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) pa
   chat model tells it, the call's voice says it (in Saudi Arabic or English), and the package's clause cache keeps
   each line, so one said before plays again with no request. The v1 voice (when a call cannot connect) hears and
   speaks with the call's parts too. So you hear one voice, not two. If one of them fails, Groq takes that line.
-- **Providers**: hear with ElevenLabs **Scribe v3**, think with Groq **`openai/gpt-oss-120b`** (up to 2048 tokens an
-  answer, thinking included, so a longer answer is not cut: `T2V_LLM__MAX_OUTPUT_TOKENS`), speak with
-  ElevenLabs **v4 Turbo** (the package's defaults, its best for Arabic) when `T2V_ELEVENLABS__API_KEY` is set;
-  without it, Groq only (Whisper to hear, Orpheus to speak). `/api/health` shows which (`voice`). The package's other
+- **Providers**: think with Groq **`openai/gpt-oss-120b`** (up to 2048 tokens an answer, thinking included, so a
+  longer answer is not cut: `T2V_LLM__MAX_OUTPUT_TOKENS`) and speak with Groq **Orpheus** (Saudi Arabic `fahad`,
+  English `troy`). Hear with ElevenLabs **Scribe v3** when `T2V_ELEVENLABS__API_KEY` is set (it hears Saudi Arabic
+  best), else Groq **Whisper**. `/api/health` shows which (`voice`). The package's other
   providers (Speechmatics, Cohere, Telnyx, HUMAIN, Nabrah, OpenAI) are used only when chosen with
   `T2V_STT__PROVIDER`, `T2V_TTS__PROVIDER` or `T2V_LLM__PROVIDER`; their keys are not needed otherwise.
 - **Windows**: the API must run on a selector event loop (`--loop asyncio:SelectorEventLoop`, which

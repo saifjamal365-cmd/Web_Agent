@@ -1999,12 +1999,13 @@ def test_a_finish_answer_with_links_never_seen_is_refused_twice_at_most():
 
 
 def test_a_form_is_asked_about_field_by_field_after_it_is_opened():
-    # User 7 Dec (production): for a Google Form link the agent asked "Please provide the answers for each question
-    # in the Google Form, listed in order" before it opened the form. Now: open it, then one field at a time.
+    # User 7 Dec (production): the agent asked for "each question in the Google Form" before it opened the form.
+    # User 8 Dec: step by step, like a support person on a call: ask one field, fill it, then ask the next.
     from webagent.agent import graph
     from webagent.browser.session import Snapshot
     form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx-XLTwImJSU1jMmUfcZLjl2ovc6JnOJZla1MS1Qg/viewform"
-    fields = {"e1": {"role": "input:text", "name": "Full name"}, "e2": {"role": "radio", "name": "Male", "group": "Gender"}}
+    fields = {"e1": {"role": "input:text", "name": "Full name"}, "e2": {"role": "radio", "name": "Male", "group": "Gender"},
+              "e3": {"role": "input:text", "name": "Email"}}
 
     def ask(question, steps=(), url="about:blank", refs=None):
         ctx = graph.Ctx(task_id="t-form", browser=None, llm=None)
@@ -2021,15 +2022,35 @@ def test_a_form_is_asked_about_field_by_field_after_it_is_opened():
     first = ask("Please provide the answers for each question in the Google Form, listed in order.")
     assert "Open the form first" in str(first.get("refused"))
     opened = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True}]
-    all_at_once = ask("Please provide the answers for each question, listed in order.", opened, form, fields)
-    assert "List the fields by name" in str(all_at_once.get("refused"))
     ctx = graph.Ctx(task_id="t-form", browser=None, llm=None)
     ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=fields)
     state = {"task": f"I want to fill this form {form}", "steps": opened}
-    assert graph._form_question(ctx, state, 'What should I write in "Full name"?') == ""
-    # The person may answer all at once: a question that names the fields is fine.
-    assert graph._form_question(ctx, state, "The form asks: 1) Full name 2) Gender (Male/Female). Give me all the "
-                                            "answers in order, or just the first one.") == ""
+    one = "ONE question only"
+    # A list of every field (even a friendly one), "each question", or type words: one question at a time instead.
+    assert one in graph._form_question(ctx, state, "Please provide the answers for each question, listed in order.")
+    assert one in graph._form_question(ctx, state, "Sure! The form has 3 questions:\n1. Full name\n2. Gender (Male/"
+                                                   "Female)\n3. Email\nSend them all at once, or one by one.")
+    assert one in graph._form_question(ctx, state, "من فضلك زودني بالإجابات المطلوبة: الاسم الكامل، الجنس، البريد، "
+                                                   "العمر.")
+    assert one in graph._form_question(ctx, state, "What's your full name (text)?")
+    assert graph._form_question(ctx, state, "Sure! Let's start: what's your full name?") == ""
+    assert graph._form_question(ctx, state, "أبشر! نبدأ: وش اسمك الكامل؟") == ""
+    # The person asked to see every question: a list is fine then.
+    listing = {"task": f"fill this form {form}, list all the questions first", "steps": opened}
+    assert graph._form_question(ctx, listing, "Sure! The form asks:\n1. Full name\n2. Gender (Male/Female)\n3. Email") == ""
+    # After an answer, it goes into the form before the next question.
+    answered = opened + [{"n": 2, "tool": "ask_user", "args": {"question": "What's your full name?"},
+                          "result": "The person answered: Saif Jamal", "ok": True}]
+    next_q = "Got it ✅ What's your email?"
+    assert "First put the person's last answer" in graph._form_question(ctx, {**state, "steps": answered}, next_q)
+    typed = answered + [{"n": 3, "tool": "type", "args": {"ref": "e1", "text": "Saif Jamal"}, "result": "Typed", "ok": True}]
+    assert graph._form_question(ctx, {**state, "steps": typed}, next_q) == ""
+    skipped = opened + [{"n": 2, "tool": "ask_user", "args": {"question": "What's your full name?"},
+                         "result": "The person answered: skip", "ok": True}]
+    assert graph._form_question(ctx, {**state, "steps": skipped}, next_q) == ""   # nothing to type after "skip"
+    cold = ask("Please provide the answers for the form fields:\n1. Full name\n2. Gender (Male/Female)\nYou can reply "
+               "with the values separated by line breaks.", opened, form, fields)
+    assert one in str(cold.get("refused"))
 
 
 def test_decide_keeps_every_link_address_of_the_page():
@@ -2763,3 +2784,103 @@ def test_a_sheet_dashboard_plan_never_changes_the_persons_sheet():
     # not a sheet: nothing changes
     other = {"task": "Create a new sheet in Excel online and add charts", "steps": []}
     assert _plan_without_sheet_edits(other, steps) == steps
+
+
+def test_small_talk_is_answered_at_once_without_the_browser():
+    """User 8 Dec: "good boy" ran the whole agent (7 steps, ~30k tokens) and its check judged "Thank you!" against
+    the old task. Small talk is answered at once; a message with a real job in it still runs."""
+    from webagent.agent.smalltalk import reply
+    from webagent.runner import run_task
+    for text in ("good boy", "Hello!", "thanks 🙏", "Thank you so much", "great job bro", "good morning",
+                 "شكرا وكفو", "السلام عليكم", "كيف حالك؟", "perfect!!"):
+        assert reply(text), text
+    assert "Hi" in reply("good morning") and "kind" in reply("good boy")
+    assert any("؀" <= ch <= "ۿ" for ch in reply("شكرا"))
+    for text in ("ok", "sure", "yes add it", "thanks, now find flights to Cairo", "hi, what is the weather in Amman",
+                 "افتح جوجل", "hello https://example.com", ""):
+        assert reply(text) is None, text
+
+    def no_browser(task_id):
+        raise AssertionError("small talk must not open a browser")
+    t = db.create_task("good boy", None, None)
+    out = run_task(t["id"], llm=object(), browser_factory=no_browser, poll=0.1)
+    assert out["status"] == "done" and "glad" in out["answer"]
+    assert len(db.get_steps(t["id"])) == 1 and out.get("tokens", 0) in (0, None)
+
+
+def test_the_voice_never_reads_links_aloud():
+    from webagent.voice import _for_speech, speakable, task_view
+    said = speakable("Cheapest is X at 500 EGP ([Amazon page](https://amazon.eg/dp/B0C1234567)). "
+                     "Link: https://x.com/a?b=1 . Also amazon.eg/dp/B0C99 on amazon.eg.")
+    assert "http" not in said and "/dp/" not in said and "Amazon page" in said and "500 EGP" in said
+    assert "Link:" not in said and ".." not in said and "amazon.eg." in said   # a plain site name may be said
+    assert "http" not in _for_speech("See https://www.oanda.com/currency-converter/en/?from=USD&to=EGP now")
+    view = task_view({"request": "rates", "status": "done",
+                      "answer": "1 USD = 53.9 EGP ([OANDA](https://www.oanda.com/x?from=USD))"})
+    assert "http" not in view and "53.9 EGP" in view and "links are on the screen" in view
+
+
+def test_the_voice_call_speaks_with_groq_and_hears_as_before(monkeypatch):
+    """User 8 Dec: the voice (talking, speaking) on Groq; the hearing as it was (ElevenLabs Scribe with its key)."""
+    from webagent import voice_call
+    monkeypatch.delenv("T2V_STT__PROVIDER", raising=False)
+    monkeypatch.delenv("T2V_TTS__PROVIDER", raising=False)
+    monkeypatch.setenv("T2V_ELEVENLABS__API_KEY", "not-a-real-key")
+    s = voice_call.make_settings()
+    assert s.tts.provider == "groq" and s.llm.provider == "groq" and s.stt.provider == "elevenlabs"
+    monkeypatch.delenv("T2V_ELEVENLABS__API_KEY")
+    assert voice_call.hearing_provider() == "groq"
+    assert "always answer in the language the caller just spoke" in voice_call.INSTRUCTIONS
+    assert "never read a link" in voice_call.INSTRUCTIONS.lower() or "Never read a link" in voice_call.INSTRUCTIONS
+    assert "how many questions the form has" in voice_call.INSTRUCTIONS
+
+
+def test_a_clear_short_answer_is_applied_not_confirmed_with_the_whole_list():
+    """Local 8 Dec: "first fourth questions yes, and the remaining questions no" got all nine questions listed again
+    with "Please confirm ... Does that mean 1-4 yes and 5-9 no?"."""
+    from webagent.agent import graph
+    asked = {"n": 3, "tool": "ask_user", "args": {"question": "The form has 9 yes/no questions: ..."},
+             "result": "The person answered: first fourth questions yes, and the remaining questions no", "ok": True}
+    state = {"task": "fill the deepfake survey", "steps": [asked]}
+    listed = "\n".join(f"{i}) Question {i}?" for i in range(1, 10))
+    q = f"Please confirm the answers for each of the nine questions in order:\n{listed}\nDoes that mean 1-4 are yes?"
+    assert "Apply it yourself" in graph._confirms_a_clear_answer(state, q)
+    assert graph._confirms_a_clear_answer(state, "Just to check: is question 5 about blurry images a no?") is None
+    assert graph._confirms_a_clear_answer({"task": "x", "steps": []}, q) is None   # nothing answered yet
+
+
+def test_the_voice_asks_a_form_one_question_at_a_time():
+    from webagent.voice import spoken_question, task_view
+    form = ("Sure! I opened the form. It asks 6 things:\n1. Full Name (text)\n2. Email Address (text)\n"
+            "3. Birthday (date, format YYYY-MM-DD)\n4. Job Title\n5. Marital Status (Single, Married)\n6. Years\n\n"
+            "Send them all in one message, or just the first one.")
+    said = spoken_question(form)
+    assert "6 questions" in said and "Full Name?" in said and "Email" not in said and "Sure!" in said
+    assert "6 أسئلة" in spoken_question("أبشر! فتحت النموذج، فيه:\n" + "\n".join(f"{i}) سؤال {i}" for i in range(1, 7)))
+    assert spoken_question("What is your full name?") == "What is your full name?"
+    view = task_view({"request": "fill", "status": "waiting_user", "pending": {"kind": "question", "message": form}})
+    assert "Email Address" not in view and "6 questions" in view
+
+
+def test_the_voice_hears_each_language_and_never_answers_a_form_with_its_link():
+    """Local 8 Dec voice call: every turn went to Whisper as Arabic (English came out wrong), the form's own link
+    went to the agent as the caller's answer, the agent gave up, and the narrator made up two form fields."""
+    import os
+    from webagent import voice_call
+    from webagent.agent import graph
+    from webagent.voice import narrate
+    form = "https://docs.google.com/forms/d/e/1FAIpQ/viewform"
+    assert voice_call._only_known_links(form, {"request": form})
+    assert not voice_call._only_known_links("Saif Ali", {"request": form})
+    link_only = {"n": 4, "tool": "ask_user", "args": {"question": "It asks 6 things"},
+                 "result": "The person answered: " + form, "ok": True}
+    assert graph._answers({"task": form, "steps": [link_only]}) == []
+
+    class NoLLM:
+        def chat(self, *a, **k):
+            raise AssertionError("a form's question is said in code, not made up by the narrator")
+    question = "Sure! I opened the form. It asks 6 things:\n" + "\n".join(f"{i}. Field {i}" for i in range(1, 7))
+    said, _ = narrate({"request": form, "status": "waiting_user", "steps": [],
+                       "pending": {"kind": "question", "message": question}}, event="waiting_user", llm=NoLLM())
+    assert "6 questions" in said and "Field 1?" in said and "Field 2" not in said
+

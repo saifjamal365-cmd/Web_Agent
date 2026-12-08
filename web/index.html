@@ -1157,7 +1157,8 @@ async function story(d, event) {
   const from = (V.seen && V.seen.told) || 0;
   try {
     const r = await fetch("api/voice/narrate", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({task_id: d.id, after_step: V.seen.told || 0, event: event || "", told: V.told.slice(-3)})});
+      body: JSON.stringify({task_id: d.id, after_step: V.seen.told || 0, event: event || "", told: V.told.slice(-3),
+        language: V.live ? (V.lang || "") : ""})});
     const j = await r.json();
     if (r.ok) {
       if (j.last_step != null) V.seen.told = Math.max(V.seen.told || 0, j.last_step);
@@ -1210,9 +1211,12 @@ function liveLoad() {   // fetched ahead, so the call starts inside the click
   return liveModule;
 }
 function liveLang() {
-  try { const l = localStorage.getItem("wa_vlang"); if (l) return l; } catch {}
-  const last = (tasks || [])[0];
-  return last ? (AR(last.request) ? "ar" : "en") : ((navigator.language || "").startsWith("ar") ? "ar" : "en");
+  // The language button's pick holds for this tab only (8 Dec: an old pick kept every later call in English).
+  try { const l = sessionStorage.getItem("wa_vlang"); if (l) return l; } catch {}
+  // Arabic when any recent message of this chat is Arabic (a form link or an English line alone is no sign).
+  const recent = (tasks || []).slice(0, 5);
+  if (recent.some(t => AR(t.request || "") || AR(t.answer || ""))) return "ar";
+  return recent.length ? "en" : ((navigator.language || "").startsWith("ar") ? "ar" : "en");
 }
 // The call hears nothing only while you paused the mic.
 function liveMic() { if (V.live && !V.live.closed) V.live.pushToTalk = V.paused; }
@@ -1298,7 +1302,7 @@ function earOff() {
 }
 async function liveOn() {
   const lang = liveLang();
-  V.on = true; V.baseTask = null; V.callState = "thinking"; V.agentLine = {id: null, text: ""};
+  V.on = true; V.baseTask = null; V.callState = "thinking"; V.agentLine = {id: null, text: ""}; V.lang = lang;
   $("#mic").classList.add("on"); $("#micl").textContent = "Calling…"; $("#voicebar").hidden = false;
   $("#vstop").hidden = false; $("#vlang").hidden = false; $("#vlang").textContent = lang === "ar" ? "English" : "عربي";
   setVState("Connecting…");
@@ -1323,6 +1327,8 @@ async function liveOn() {
           if (c.speaker === "caller") { showLine("#vyou", "You", c.text); return; }
           if (V.agentLine.id !== c.reply_id) V.agentLine = {id: c.reply_id, text: ""};
           if (!c.cut) V.agentLine.text = (V.agentLine.text + " " + c.text).trim();
+          // The story speaks the language the call itself speaks now (it can move when the caller switches).
+          if ((c.text || "").trim().split(/\s+/).length >= 2) V.lang = AR(c.text) ? "ar" : "en";
           remember(c.text); showLine("#vagent", "Agent", V.agentLine.text + (c.cut ? " …" : ""));
         },
         notice: n => showLine("#vagent", "Agent", n.text),
@@ -1478,7 +1484,7 @@ document.addEventListener("keyup", e => { if (V.on && e.code === "Space" && !typ
 $("#vstop").onclick = e => { if (V.live) V.live.stop(); stopPlayback(); e.currentTarget.blur(); };
 $("#vlang").onclick = async e => {   // switch the call's language: hang up and call again in the other one
   const next = liveLang() === "ar" ? "en" : "ar";
-  try { localStorage.setItem("wa_vlang", next); } catch {}
+  try { sessionStorage.setItem("wa_vlang", next); } catch {}
   e.currentTarget.blur(); voiceOff(); await liveOn();
 };
 $("#vmute").onclick = () => { V.narrate = !V.narrate; $("#vmute").textContent = V.narrate ? "Narration on" : "Narration off"; if (!V.narrate) { V.next = null; } };

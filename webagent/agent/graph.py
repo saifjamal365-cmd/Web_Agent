@@ -109,7 +109,13 @@ def _form_question(ctx: "Ctx", state: dict, question: str) -> str:
         filled = any(int(s.get("n") or 0) > last and s.get("tool") in FILL_TOOLS and s.get("ok", True)
                      for s in state.get("steps") or [])
         said = str(asked[-1].get("result") or "").split(":", 1)[1].strip()
-        if not filled and said and not _no_value(said):
+        last_q = str((asked[-1].get("args") or {}).get("question") or "")
+        names = _field_names(refs)
+        about = lambda text: {lab for lab, ws in names.items() if any(w in text.lower() for w in ws)}
+        again = bool(about(last_q) & about(question)) or (
+            _words(last_q) and len(_words(last_q) & _words(question)) / len(_words(last_q) | _words(question)) >= 0.5)
+        # Asking the same field again (the answer did not fit it, like "2004" for marital status) is not skipping it.
+        if not filled and said and not _no_value(said) and not again:
             return ("First put the person's last answer (\"" + said[:120] + "\") into its field (type, select or "
                     "fill_form), then ask the next question. One field at a time: ask, fill, ask the next.")
     if _refusals(state, ONE_QUESTION) >= 2:
@@ -1349,12 +1355,64 @@ def _asked_before(state: AgentState, question: str) -> str | None:
             # and the agent gave up. A narrower question about things the answer did not cover is a follow-up.
             if (len(new) < len(old) or FOLLOW_UP.search(question)) and len(new & _words(a)) <= 0.2 * len(new):
                 continue
+            # Local 8 Dec: to "what's your marital status? (Single, Married, ...)" the person said "2004". The agent
+            # wanted to ask again; this refusal made it type "2004" as the years of experience. An answer that does
+            # not fit may be asked about once more (not a yes: those repeat approval questions).
+            latest = _answers(state)[-1][0] == n
+            times = sum(1 for _, q2, _ in _answers(state) if _words(q2) and
+                        len(new & _words(q2)) / len(new | _words(q2)) >= 0.5)
+            one_field = not re.search(r"(?m)^\s*\d+[.)]\s", question) and len(question) <= 260
+            if latest and times < 2 and one_field and not _is_yes(a):
+                return None
             follow = (" They said yes: do it now. If it was a message to send, type exactly that text in the message "
                       "box and send it; the system does not ask again for the text the person approved."
                       if _is_yes(a) else " Act on that answer.")
             return (f"You already asked this at step {n} and the person answered: \"{a}\". Never ask it again."
                     + follow)
     return None
+
+
+def _field_names(refs: dict) -> dict[str, set[str]]:
+    """Each field's words to know it by: its label, and for a choice group its options too."""
+    out: dict[str, set[str]] = {}
+    for e in refs.values():
+        role = str(e.get("role", ""))
+        if not role.startswith(FIELD_ROLES):
+            continue
+        label = str(e.get("group") or e.get("name") or "").strip().lower()
+        if len(label) < 3:
+            continue
+        out.setdefault(label, {label})
+        if e.get("group") and role in CHOICE_ROLES and len(str(e.get("name") or "").strip()) >= 3:
+            out[label].add(str(e["name"]).strip().lower())
+    return out
+
+
+def _wrong_field(ctx: "Ctx", state: dict, tool: str, args) -> str:
+    """The person's last answer goes only into the field it was asked for. Local 8 Dec: "2004", said to the marital
+    status question, was typed into Years of Professional Experience."""
+    answers = _answers(state)
+    refs = getattr(ctx.snap, "refs", None) or {}
+    if not answers or not refs or tool not in ("type", "fill_form"):
+        return ""
+    _, q, a = answers[-1]
+    pairs = ([(f.get("ref"), f.get("value")) if isinstance(f, dict) else (getattr(f, "ref", None), getattr(f, "value", None))
+              for f in (getattr(args, "fields", None) or [])] if tool == "fill_form" else
+             [(getattr(args, "ref", None), getattr(args, "text", None))])
+    names = _field_names(refs)
+    asked = {lab for lab, words in names.items() if any(w in q.lower() for w in words)}
+    if not asked:
+        return ""
+    for ref, value in pairs:
+        el = refs.get(str(ref)) or {}
+        label = str(el.get("group") or el.get("name") or "").strip().lower()
+        if label and label not in asked and _norm_text(str(value or "")) == _norm_text(a):
+            field = next(iter(asked))
+            return (f"\"{a}\" was the person's answer to your question about \"{field}\", not about \"{label}\". "
+                    "Put an answer only into the field you asked about. If it does not fit that field (not one of "
+                    "its choices, or a value that makes no sense there), ask again kindly in your own words and say "
+                    "what you need, e.g. \"Sorry, I meant your marital status: single, married…?\".")
+    return ""
 
 
 def _norm_text(text: str) -> str:
@@ -1668,7 +1726,8 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": "This page shows no CAPTCHA or bot check (the browser checked it), so "
                                             "there is nothing for the person to pass. Do not ask about one: go on "
                                             "with the task on this page."}}
-    if p["name"] in ("type", "fill_form") and (bad := _not_an_email(ctx, p["name"], args, state)):
+    if p["name"] in ("type", "fill_form") and (bad := _not_an_email(ctx, p["name"], args, state)
+                                               or _wrong_field(ctx, state, p["name"], args)):
         return {"decision": {"refused": bad}}
     if p["name"] in ("type", "select", "click", "fill_form"):
         made_up = _made_up_value(ctx, state, p["name"], args)

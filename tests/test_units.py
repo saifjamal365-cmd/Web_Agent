@@ -3050,3 +3050,33 @@ def test_an_answer_given_before_is_used_and_dates_in_any_order():
     args = type("A", (), {"ref": "e4", "text": "ارسلتلك ياه من قبل"})()
     assert "saif@t2.sa" in graph._not_an_email(ctx, "type", args, state)
     assert "Got it ✅" not in prompts.SYSTEM if hasattr(prompts, "SYSTEM") else True
+
+
+def test_an_answer_that_does_not_fit_is_asked_again_not_put_elsewhere():
+    """Local 8 Dec: to the marital status question the person said "2004"; the agent was refused a second ask
+    ("never ask again", "first fill the last answer") and typed 2004 as the years of experience."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9/viewform"
+    refs = {"e6": {"role": "input:text", "name": "Job Title"},
+            "e13": {"role": "input:text", "name": "Years of Professional Experience"}}
+    for i, n in enumerate(["Single", "Married", "Divorced", "Widowed", "Prefer not to say"], start=7):
+        refs[f"e{i}"] = {"role": "radio", "name": n, "group": "Marital Status", "checked": False}
+    ctx = graph.Ctx(task_id="t-fit", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="F", text="", captcha=False, refs=refs)
+    q = "ما هي الحالة الاجتماعية التي تريد اختيارها؟ الخيارات: Single, Married, Divorced, Widowed, Prefer not to say"
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened"},
+             {"n": 12, "tool": "ask_user", "args": {"question": "ما هو المسمى الوظيفي؟"}, "result": "The person answered: ai engineer"},
+             {"n": 13, "tool": "type", "ok": True, "result": "Typed into e6."},
+             {"n": 14, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: 2004"}]
+    state = {"task": form, "steps": steps}
+    again = "عذرًا، 2004 يبدو سنة 🙂 قصدت حالتك الاجتماعية: Single, Married, Divorced, Widowed, Prefer not to say؟"
+    assert graph._asked_before(state, q) is None          # one more ask is fine
+    assert graph._form_question(ctx, state, again) == ""   # asking the same field again is not skipping it
+    typed = type("A", (), {"ref": "e13", "text": "2004"})()
+    assert "Marital Status".lower() in graph._wrong_field(ctx, state, "type", typed).lower()
+    ok = type("A", (), {"ref": "e6", "text": "ai engineer"})()
+    assert graph._wrong_field(ctx, {"task": form, "steps": steps[:3]}, "type", ok) == ""
+    # A third time is refused: no loops
+    loop = steps + [{"n": 15, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: 2004"}]
+    assert graph._asked_before({"task": form, "steps": loop}, q)

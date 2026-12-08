@@ -116,6 +116,17 @@ class Instruction(Base):
     taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class CallLine(Base):
+    """One thing said on the live voice call while it worked on a task: the caller's words or the voice's reply. The
+    chat shows them, so the chat and the call are one conversation."""
+    __tablename__ = "call_lines"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
+    who: Mapped[str] = mapped_column(String(10))   # caller | voice
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class Skill(Base):
     """Something the agent learned about a website ("search box is at the top, results show price under title")."""
     __tablename__ = "skills"
@@ -285,7 +296,7 @@ def delete_task(task_id: str) -> bool:
         t = s.get(Task, task_id)
         if not t:
             return False
-        for model in (Step, Interaction, Instruction):   # also where the database does not cascade
+        for model in (Step, Interaction, Instruction, CallLine):   # also where the database does not cascade
             s.execute(model.__table__.delete().where(model.task_id == task_id))
         s.delete(t)
         return True
@@ -448,6 +459,18 @@ def get_steps(task_id: str) -> list[dict]:
         q = select(Step).where(Step.task_id == task_id).order_by(Step.n)
         return [{"n": r.n, "node": r.node, "tool": r.tool, "args": r.args, "why": r.why, "result": r.result,
                  "ok": r.ok, "url": r.url, "at": r.created_at.isoformat()} for r in s.scalars(q)]
+
+
+def add_call_line(task_id: str, who: str, text_: str) -> None:
+    with session() as s:
+        if s.get(Task, task_id):
+            s.add(CallLine(task_id=task_id, who=who, text=(text_ or "")[:1000]))
+
+
+def call_lines(task_id: str, limit: int = 60) -> list[dict]:
+    with session() as s:
+        q = select(CallLine).where(CallLine.task_id == task_id).order_by(CallLine.id.desc()).limit(limit)
+        return [{"who": r.who, "text": r.text, "at": r.created_at.isoformat()} for r in reversed(list(s.scalars(q)))]
 
 
 # ---------------------------------------------------------------- interactions
@@ -708,7 +731,7 @@ def delete_chat(conversation_id: str) -> list[str]:
     with session() as s:
         ids = list(s.scalars(select(Task.id).where(Task.conversation_id == conversation_id)))
         if ids:
-            for model in (Step, Interaction, Instruction):
+            for model in (Step, Interaction, Instruction, CallLine):
                 s.execute(model.__table__.delete().where(model.task_id.in_(ids)))
             s.execute(Task.__table__.delete().where(Task.id.in_(ids)))
         s.execute(Watch.__table__.delete().where(Watch.conversation_id == conversation_id))

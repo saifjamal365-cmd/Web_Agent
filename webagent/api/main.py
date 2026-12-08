@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import auth, control, files, scheduler, tracing, voice, voice_call
+from webagent import auth, control, files, scheduler, task_view, tracing, voice, voice_call
 from webagent.agent import safety
 from webagent.charts import without_charts
 from webagent.config import ROOT, settings
@@ -208,7 +209,8 @@ def _own_chat(conversation_id: str | None) -> None:
 def get_task(task_id: str) -> dict:
     t = _task_or_404(task_id)
     place = dispatch.position(task_id) if t["status"] == "queued" else None
-    return {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id), "queue_position": place}
+    return {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id), "queue_position": place,
+            "call_lines": db.call_lines(task_id)}
 
 
 @app.post("/api/tasks/{task_id}/approve")
@@ -220,9 +222,24 @@ def approve(task_id: str, body: Approval) -> dict:
     return {"ok": True}
 
 
+def _only_job_links(task: dict, text_: str) -> bool:
+    """The text holds nothing but web addresses the job already has. Local 8 Dec: the form's link, pasted again in the
+    chat, became the answer to "What is your full name?"."""
+    links = re.findall(r"https?://\S+", text_ or "")
+    rest = re.sub(r"https?://\S+", " ", text_ or "").strip(" .,،:;-\n\t")
+    return bool(links) and not rest and all(u.rstrip(".,") in (task.get("request") or "") for u in links)
+
+
+def _not_an_answer(task: dict, text_: str) -> None:
+    p = db.pending_interaction(task["id"])
+    if p and p["kind"] == "question" and _only_job_links(task, text_):
+        raise HTTPException(409, "The agent already has this link and is working on it. Please answer its question: "
+                                 + (p.get("message") or "")[:300])
+
+
 @app.post("/api/tasks/{task_id}/reply")
 def reply(task_id: str, body: ReplyIn) -> dict:
-    _task_or_404(task_id)
+    _not_an_answer(_task_or_404(task_id), body.text)
     if not db.answer_interaction(task_id, {"text": body.text}, kind="question"):
         raise HTTPException(409, "This task is not waiting for a reply.")
     _continue_if_parked(task_id)
@@ -246,6 +263,7 @@ def say(task_id: str, body: SayIn) -> dict:
     if t["status"] in db.FINAL:
         raise HTTPException(409, "This task has already ended. Start a new one.")
     text_ = body.text.strip()
+    _not_an_answer(t, text_)
     pending = db.pending_interaction(task_id)
     if pending and pending["kind"] == "question":
         db.answer_interaction(task_id, {"text": text_}, kind="question")
@@ -448,7 +466,44 @@ def voice_call_state(call_id: str) -> dict:
     me_ = auth.current()
     if not state or state["owner"] != (me_["id"] if me_ else voice_call.LOCAL_SUBJECT):
         return {"conversation_id": None, "task_id": None}
-    return {"conversation_id": state["conv"], "task_id": state["task"]}
+    # The value heard and waiting for the caller's yes: the screen shows it with Yes / No (research: show the value
+    # on screen at once, so a mishearing is caught before it is typed)
+    return {"conversation_id": state["conv"], "task_id": state["task"],
+            "heard": voice_call.draft_state(call_id[:80])}
+
+
+class DraftIn(BaseModel):
+    ok: bool
+    id: str = Field(default="", max_length=16)
+
+
+@app.post("/api/voice/call/{call_id}/heard")
+def voice_call_heard(call_id: str, body: DraftIn) -> dict:
+    """The caller's Yes (it goes to the agent) or No (ask again) on the screen for the value the call heard."""
+    me_ = auth.current()
+    now_ = voice_call.draft_state(call_id[:80])
+    if not now_ or (body.id and body.id != now_["id"]):
+        return {"status": "gone"}
+    out = voice_call.draft_answer(call_id[:80], me_["id"] if me_ else voice_call.LOCAL_SUBJECT, body.ok)
+    return out or {"status": "gone"}
+
+
+class CallFollowIn(BaseModel):
+    conversation_id: str | None = Field(default=None, max_length=64)
+    task_id: str | None = Field(default=None, max_length=64)
+
+
+@app.post("/api/voice/call/{call_id}/follow")
+def voice_call_follow(call_id: str, body: CallFollowIn) -> dict:
+    """Voice v2: the chat the person works in on the screen becomes the call's chat (8 Dec: the call started before
+    the chat existed, so it never saw the form link pasted in the chat and kept asking for it)."""
+    _own_chat(body.conversation_id)
+    if body.task_id:
+        _task_or_404(body.task_id)
+    me_ = auth.current()
+    ok = voice_call.follow(call_id[:80], me_["id"] if me_ else voice_call.LOCAL_SUBJECT,
+                           body.conversation_id, body.task_id)
+    return {"followed": ok}
 
 
 @app.post("/api/voice/speak")
@@ -577,7 +632,27 @@ async def voice_narrate(body: NarrateIn) -> dict:
             spoken = base64.b64encode(wav).decode() if wav else ""
         except Exception as exc:
             log.warning("Voice speak failed: %s", exc)
-    return {"text": text, "last_step": last, "audio": spoken}
+    p = task.get("pending")
+    out = {"text": text, "last_step": last, "audio": spoken}
+    if text and p and p.get("kind") == "question":
+        out["question_id"] = p["id"]   # the page says when this line has played (/api/voice/said)
+    return out
+
+
+class SaidIn(BaseModel):
+    task_id: str = Field(min_length=1, max_length=64)
+    question_id: int = Field(ge=1)
+
+
+@app.post("/api/voice/said")
+def voice_said(body: SaidIn) -> dict:
+    """The screen's voice has said the agent's question aloud on the call: the call's talker does not ask it again."""
+    _task_or_404(body.task_id)
+    p = db.pending_interaction(body.task_id)
+    if p and p["id"] == body.question_id:
+        task_view.mark_said_aloud(body.task_id, body.question_id)
+        return {"ok": True}
+    return {"ok": False}
 
 
 @app.post("/api/voice/turn")

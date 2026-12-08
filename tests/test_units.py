@@ -2832,7 +2832,7 @@ def test_the_voice_call_speaks_with_groq_and_hears_as_before(monkeypatch):
     assert voice_call.hearing_provider() == "groq"
     assert "always answer in the language the caller just spoke" in voice_call.INSTRUCTIONS
     assert "never read a link" in voice_call.INSTRUCTIONS.lower() or "Never read a link" in voice_call.INSTRUCTIONS
-    assert "how many questions the form has" in voice_call.INSTRUCTIONS
+    assert "how many questions are left (form_left)" in voice_call.INSTRUCTIONS
 
 
 def test_a_clear_short_answer_is_applied_not_confirmed_with_the_whole_list():
@@ -3098,3 +3098,31 @@ def test_the_same_field_with_a_new_ref_is_not_another_field():
     state = {"task": form, "steps": steps}
     assert graph._made_up_value(ctx, state, "type", NS(ref="e17", text="saif jamal")) == ""
     assert "another field" in graph._made_up_value(ctx, state, "type", NS(ref="e4", text="saif jamal"))
+
+
+def test_the_call_follows_the_chat_on_the_screen():
+    """Local 8 Dec: the call started before the chat existed, so it never saw the form link pasted in the chat and
+    kept asking "please paste the link"; each paste went to the agent as the answer to its name question."""
+    from webagent import voice_call
+    cid = "call-follow-test"
+    assert voice_call.follow(cid, "u1", "conv-1", "task-1")
+    assert voice_call.call_state(cid)["conv"] == "conv-1" and voice_call.call_state(cid)["task"] == "task-1"
+    assert voice_call.follow(cid, "u1", "conv-2", None)          # another chat: its job is found again
+    assert voice_call.call_state(cid)["conv"] == "conv-2" and voice_call.call_state(cid)["task"] is None
+    assert not voice_call.follow(cid, "someone-else", "conv-3", None)   # never another person's call
+    assert voice_call.call_state(cid)["conv"] == "conv-2"
+
+
+def test_the_voice_passes_only_what_the_caller_said():
+    """Local 8 Dec: the caller said "عبيه بالـ form" and the talker told the agent "سيف جمال" as the full name."""
+    from webagent import voice_call
+    name_q, mail_q = "Please provide your Full Name to complete the form:", "Please provide your Email Address:"
+    marital = "ما هي الحالة الاجتماعية؟ الخيارات: Single, Married, Divorced, Widowed, Prefer not to say"
+    assert not voice_call._from_caller("سيف جمال", "‫عبيه بالـ form.‬", name_q)
+    assert voice_call._from_caller("سيف جمال", "اسمي سيف جمال", name_q)
+    assert voice_call._from_caller("saf@gmail.com", "‫اكتب: saf@gmail.com.‬", mail_q)
+    assert voice_call._from_caller("21/2/2004", "21/2/2004.", "ما هو تاريخ ميلادك؟")
+    assert voice_call._from_caller("4", "أربعة.", "كم سنة خبرة؟")
+    assert voice_call._from_caller("Single", "أعزب", marital)
+    assert voice_call._from_caller("AI Engineer", "AI Engineer.", "ما هو المسمى الوظيفي؟")
+    assert voice_call._from_caller("anything", "", name_q)   # nothing heard this turn: nothing to compare

@@ -2675,7 +2675,7 @@ def test_a_form_value_the_person_never_gave_is_refused():
     from webagent.agent import graph
     from webagent.browser.session import Snapshot
     form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx-XLTwImJSU1jMmUfcZLjl2ovc6JnOJZla1MS1Qg/viewform"
-    refs = {"e3": {"role": "input:text", "name": "Full Name", "type": "text"},
+    refs = {"e3": {"role": "input:text", "name": "Full Name", "type": "text", "value": "Test User"},
             "e4": {"role": "input:email", "name": "Email Address", "type": "email"},
             "e5": {"role": "input:date", "name": "Birthday", "type": "date"},
             "e7": {"role": "radio", "name": "Prefer not to say", "group": "Marital Status", "checked": False},
@@ -3080,3 +3080,21 @@ def test_an_answer_that_does_not_fit_is_asked_again_not_put_elsewhere():
     # A third time is refused: no loops
     loop = steps + [{"n": 15, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: 2004"}]
     assert graph._asked_before({"task": form, "steps": loop}, q)
+
+
+def test_the_same_field_with_a_new_ref_is_not_another_field():
+    """Local 8 Dec: after "Single" was ticked the page added a "clear selection" button and the refs moved (Full Name
+    e3 -> e17). Typing the name into e17 was refused as "another field", and the person was asked their name twice."""
+    from types import SimpleNamespace as NS
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9/viewform"
+    refs = {"e17": {"role": "input:text", "name": "Full Name", "value": "saif jamal"},
+            "e4": {"role": "input:email", "name": "Email Address", "value": "saif@gmail.com"}}
+    ctx = graph.Ctx(task_id="t-moved", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="F", text="", captcha=False, refs=refs)
+    steps = [{"n": 5, "tool": "ask_user", "args": {"question": "ما هو الاسم الكامل؟"}, "result": "The person answered: saif jamal"},
+             {"n": 7, "tool": "type", "ok": True, "args": {"ref": "e3", "text": "saif jamal"}, "result": "Typed into e3."}]
+    state = {"task": form, "steps": steps}
+    assert graph._made_up_value(ctx, state, "type", NS(ref="e17", text="saif jamal")) == ""
+    assert "another field" in graph._made_up_value(ctx, state, "type", NS(ref="e4", text="saif jamal"))

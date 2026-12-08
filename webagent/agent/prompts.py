@@ -231,6 +231,11 @@ product pages back and forth for 40 steps, and nothing was added to the cart).
 For analysis or a dashboard of a Google Sheet, plan to read the sheet and build the dashboard IN THE ANSWER (the app
 draws the charts): never plan to add a tab, sheet, chart or formula to the person's sheet unless they asked to change
 the sheet itself.
+A message that is only a form's link (a Google Form, a sign-up form), or a link with "fill it" in any words, means:
+fill this form with the person and send it. Plan: open it; ask the person one field at a time, filling each answer;
+send it (the person approves). Never plan to list or extract the form's questions for the person (local 8 Dec:
+given only the link, the agent planned "extract the questions and present them", and at the end tried twice to
+answer with a table of the questions instead of sending the filled form).
 Never plan to type the person's credentials: if the site needs their account, the step is "use the login tool for
 <site> (the person logs in themselves)".
 Use what you know from LESSONS if they apply.

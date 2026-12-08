@@ -278,7 +278,11 @@ def _form_left_unfinished(ctx: "Ctx", state: dict) -> str:
     snap = ctx.snap
     if snap is None or not FORM_URL.search(state.get("task") or "") or not FORM_URL.search(snap.url or ""):
         return ""
-    if SENT_PAGE.search(getattr(snap, "text", "") or "") or _refusals(state, FORM_LEFT) >= 2:
+    # Two refusals since the person last answered (local 8 Dec: two refusals before the first answer used up the
+    # limit, and after an unclear answer the agent "finished" with a list of the questions).
+    last = max([int(n or 0) for n, _, _ in _answers(state)] or [0])
+    since = sum(1 for st in state.get("steps") or [] if int(st.get("n") or 0) > last and FORM_LEFT in str(st.get("result") or ""))
+    if SENT_PAGE.search(getattr(snap, "text", "") or "") or since >= 2:
         return ""
     if any(STOP_FORM.search(a) for _, _, a in _answers(state)) or STOP_FORM.search(state.get("task") or ""):
         return ""
@@ -371,7 +375,13 @@ def _made_up_value(ctx: "Ctx", state: dict, name: str, args) -> str:
             return (f"{MADE_UP_VALUE}: \"{value}\" for \"{label}\". Never invent a value for a form. Leave this field "
                     "as it is and ask the person for it (name the field), or ask if they want to send the form "
                     "without it.")
-        if not is_choice and len(v) > 3 and typed.get(v, {ref}) - {ref} and source.count(v) < 2:
+        # Local 8 Dec: after a choice was ticked the page added a button and the refs moved (Full Name e3 -> e17), so
+        # "typed into another ref" refused the same field and the person was asked their name twice. Another field
+        # is one that holds this value NOW, under another label.
+        holders = {str(e.get("group") or e.get("name") or r) for r, e in (getattr(snap, "refs", None) or {}).items()
+                   if r != ref and _norm_value(e.get("value")) == v}
+        if (not is_choice and len(v) > 3 and typed.get(v, {ref}) - {ref} and source.count(v) < 2
+                and holders - {label}):
             return (f"{MADE_UP_VALUE} for \"{label}\": you already typed \"{value}\" into another field, and the "
                     "person gave it once, for one field. Ask the person for the value of this field.")
     return ""

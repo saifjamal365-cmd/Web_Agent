@@ -733,6 +733,27 @@ def _fmt(v: float) -> str:
 
 
 ISO_DATE = re.compile(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b")
+DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def date_for_input(text: str) -> str:
+    """A date box (<input type=date>) takes only YYYY-MM-DD. Hosted 8 Dec: "2004-2-21" and "21/2/2004" were typed
+    as keys into a mm/dd/yyyy box and the field stayed wrong. Day first unless the second number is over 12."""
+    t = str(text).translate(DIGITS).strip()
+    m = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", t)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if mo > 12 >= d:   # hosted 8 Dec: "2004/21/2" (year/day/month) became month 21
+            mo, d = d, mo
+    else:
+        m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", t)
+        if not m:
+            return text
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        d, mo = (b, a) if b > 12 else (a, b)
+    if not (1 <= mo <= 12 and 1 <= d <= 31):
+        return text
+    return f"{y:04d}-{mo:02d}-{d:02d}"
 
 
 def _sheet_columns(head: list[str], body: list[list[str]]) -> tuple[list[str], list[int], list[int], int | None,
@@ -1636,6 +1657,8 @@ class BrowserSession:
                 elif role == "input:file":
                     raise BrowserError("this is a file field: use upload_file")
                 else:
+                    if role == "input:date":
+                        value = date_for_input(value)
                     loc.scroll_into_view_if_needed(timeout=5000)
                     loc.fill(value, timeout=8000)
                 done.append(f"{ref} ({el.get('name') or role}) = {value}")
@@ -2072,6 +2095,8 @@ class BrowserSession:
             return self._set_slider(ref, text)
         if role == "textbox" and not role.startswith("input") and "\n" in text:
             return self.keys(text, ref, clear=True)  # rich text editor: real line breaks
+        if role == "input:date":
+            text = date_for_input(text)
         loc = self._locator(ref)
         before_url, before_pages = self.url, len(self.pages)
         before_lines = self._body_lines() if submit else None

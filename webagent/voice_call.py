@@ -119,6 +119,50 @@ def _active(t: dict | None) -> bool:
     return bool(t) and t["status"] not in db.FINAL
 
 
+HEARD_NOTE = re.compile(r"\s*\(The voice assistant understood:.*?\)\s*$", re.S)
+
+
+def _answers_so_far(steps: list[dict]) -> list[str]:
+    """The person's answers to the agent in this job, spoken or typed: "question -> answer", newest last."""
+    from webagent.voice import speakable
+    out = []
+    for s in steps:
+        res = str(s.get("result") or "")
+        if s.get("tool") == "ask_user" and res.startswith("The person answered:"):
+            said = HEARD_NOTE.sub("", res.split(":", 1)[1]).strip()
+            q = (s.get("args") or {}).get("question") or ""
+            out.append(_one_line(speakable(f"{q} -> {said}"), 160))
+    return out[-8:]
+
+
+def _earlier_in_chat(t: dict) -> list[str]:
+    """The chat's earlier jobs (before this one), oldest first: what was asked and how it ended."""
+    from webagent.voice import speakable
+    if not t.get("conversation_id"):
+        return []
+    rows = db.list_tasks(conversation_id=t["conversation_id"], limit=4, user_id=auth.owner_filter())
+    out = []
+    for r in reversed(rows):
+        if r["id"] == t["id"] or r["status"] not in db.FINAL:
+            continue
+        ans = without_charts(r.get("answer")) or r.get("error") or r["status"]
+        out.append(_one_line(speakable(f"asked: {r.get('request')} -> {ans}"), 220))
+    return out[-3:]
+
+
+def _echoes_question(message: str, question: str) -> bool:
+    """The talker's message only says the agent's question again (or asks the caller): not an answer."""
+    from webagent import voice
+    m, q = voice._norm(message or ""), voice._norm(question or "")
+    if not m:
+        return False
+    asks = re.search(r"(أرجوك|ارجوك|من فضلك|لو سمحت|please)\s+(اكتب|أدخل|ادخل|عطني|أعطني|قل|type|enter|give|tell)|"
+                     r"(what(?:'s| is) your|وش|ما هو|ما هي|كم)\b.*[?؟]\s*$", message.strip(), re.I)
+    words = [w for w in m.split() if len(w) > 1]
+    shared = sum(1 for w in words if w in q.split())
+    return bool(asks) or (len(words) >= 3 and shared >= 0.7 * len(words))
+
+
 def _with_heard(text: str, heard: str) -> str:
     """The person's own words come first (the talk model's short version can drop details or flip them)."""
     from webagent import voice
@@ -297,6 +341,16 @@ def _tools():
                 "last_steps": [_one_line(speakable(("the person said: " + (s.get("result") or "")) if s.get("tool") ==
                                                    "person" else f"{s.get('tool')}: {s.get('why')}"), 160) for s in steps],
             }
+            # User 8 Dec: "the voice agent does not know what actually happened in the chat". The chat is one story:
+            # answers typed in the chat box count like spoken ones, and the chat's earlier jobs are known.
+            answers = _answers_so_far(db.get_steps(t["id"]))
+            if answers:
+                out["answers_so_far"] = answers
+                out["note"] = ("Answers typed in the chat box count like spoken ones: never ask again for something "
+                               "already in answers_so_far.")
+            earlier = _earlier_in_chat(t)
+            if earlier:
+                out["earlier_in_chat"] = earlier
             if pending:
                 out["waiting_for"] = pending["kind"]          # "question" or "approval"
                 out["agent_asks"] = _one_line(spoken_question(pending.get("message") or ""), 400)
@@ -400,6 +454,13 @@ def _tools():
                 raise ToolError("That is the job's own web address, not the caller's answer. Never answer the "
                                 "agent's question yourself: ask the caller in your own friendly words (for a form, "
                                 "only the first question), then pass exactly what they say.")
+            if pending and _echoes_question(message, pending.get("message") or ""):
+                # Hosted 8 Dec: the caller said one unclear word ("باسمي") and the talker passed its own question
+                # ("أرجوك اكتب اسمك الكامل") as the answer; the agent typed "باسمي" as the full name.
+                _note("tell_agent", ctx, "refused, it repeats the agent's question: " + _one_line(message, 120))
+                raise ToolError("That repeats the agent's question; it is not the caller's answer (they said: \""
+                                + _one_line(ctx.heard or "", 120) + "\"). Ask them again kindly in their language; "
+                                "if a name or an email is hard to hear, suggest typing it in the chat box.")
             try:
                 r = api.say(t["id"], api.SayIn(text=_with_heard(message, ctx.heard)[:1000]))
             except HTTPException as exc:
@@ -572,7 +633,15 @@ themselves, and never call approve_step.
 "خلاص ما أبيه"). "Continue" or "كمل" after a pause means resume_task.
 - Signing in to a site: the caller does it themselves on the screen with the Take over button; never ask for a \
 password or a code.
-Language: always answer in the language the caller just spoke (Arabic: simple, warm Saudi dialect), even when the agent's question, the form or the result is in English: say it in the caller's language (form field names too: "Full Name" is "اسمك الكامل").
+- The chat and the call are one conversation: the caller may type in the chat box at any time (an answer, a new \
+request). task_status shows it all: answers_so_far (spoken or typed) and earlier_in_chat (jobs done before in \
+this chat). Call task_status before you ask the caller anything about the job, and never ask again for what is \
+already there. When they refer to something earlier ("the form from before", "same as last time"), use \
+earlier_in_chat.
+- Hearing: names, emails and numbers are easy to mishear. When a word does not fit the question (a full name that \
+is one ordinary word like "باسمي", an email with no "at"), do not pass it on: say sorry and ask again, or ask them \
+to type it in the chat box. Pass the caller's own words, never your question or a guess.
+Language: always answer in the language the caller just spoke (Arabic: simple, warm Saudi dialect), even when the agent's question, the form or the result is in English: say it in the caller's language (form field names too: "Full Name" is "اسمك الكامل"). Never mix two languages in one reply, and do not switch because of one English name or word in an Arabic sentence.
 Keep every reply short and spoken: one or two sentences, no lists, no links or web addresses, no markdown.
 """
 
@@ -636,6 +705,12 @@ def make_settings():
     # still choose another provider.
     if hearing_provider() == "groq" and not os.environ.get("T2V_STT__PROVIDER"):
         values["stt"] = {"provider": "groq"}
+    if not os.environ.get("T2V_STT__LIVE_LANGUAGE"):
+        # Hosted 8 Dec: the call started in English (the chat's last line was English) while the caller spoke Arabic,
+        # so it heard Arabic as English and answered in both. Scribe v3 reports the language it heard: "hinted" hears
+        # the call's language with the other one beside it and moves the call when the caller speaks the other one.
+        # Whisper (no ElevenLabs key) gives no probability: "detected" sends a long turn a second time unnamed.
+        values.setdefault("stt", {})["live_language"] = "hinted" if hearing_provider() == "elevenlabs" else "detected"
     if not os.environ.get("T2V_TTS__PROVIDER"):
         values["tts"] = {"provider": "groq"}
     if not any(k.startswith("T2V_WARMUP__") for k in os.environ):

@@ -558,6 +558,7 @@ class NarrateIn(BaseModel):
     after_step: int = Field(default=0, ge=0)
     event: str = Field(default="", max_length=32)
     told: list[str] = Field(default_factory=list, max_length=10)
+    language: str = Field(default="", max_length=8)   # the call's language now ("ar"/"en"): the story speaks it
 
 
 @app.post("/api/voice/narrate")
@@ -568,7 +569,7 @@ async def voice_narrate(body: NarrateIn) -> dict:
     # With the live call running, its own chat model tells the story (voice_call.StoryChat), as its voice says it.
     kw = {"llm": voice_call.StoryChat(asyncio.get_running_loop())} if _voice_started else {}
     text, last = await run_in_threadpool(voice.narrate, task, body.after_step, body.event,
-                                         [x[:400] for x in body.told], **kw)
+                                         [x[:400] for x in body.told], language=body.language, **kw)
     spoken = ""
     if text:
         try:

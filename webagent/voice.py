@@ -489,7 +489,7 @@ def _step_line(s: dict) -> str:
 
 
 def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | None = None,
-            llm=None) -> tuple[str, int]:
+            llm=None, language: str = "") -> tuple[str, int]:
     """A short spoken story of what the agent did since `after_step` (or of the event: done, a question, an
     approval). Returns (text to speak, the last step it covers). "" when there is nothing worth saying."""
     steps = task.get("steps") or []
@@ -498,7 +498,9 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
     status = task.get("status")
     if not new and not event:
         return "", last
-    arabic = is_arabic(task.get("request") or "")
+    # Hosted 8 Dec: the call spoke Arabic and the story English (the chat's request was English). The story speaks
+    # the language the person last spoke on the call (the page sends it), else the request's.
+    arabic = language[:2] == "ar" if language[:2] in ("ar", "en") else is_arabic(task.get("request") or "")
     lines = [f"THE PERSON ASKED: {task.get('request')}", f"STATUS: {status}"]
     if new:
         lines.append("WHAT YOU DID SINCE YOU LAST SPOKE:\n" + "\n".join(_step_line(s) for s in new[-6:]))

@@ -2675,7 +2675,7 @@ def test_a_form_value_the_person_never_gave_is_refused():
     from webagent.agent import graph
     from webagent.browser.session import Snapshot
     form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx-XLTwImJSU1jMmUfcZLjl2ovc6JnOJZla1MS1Qg/viewform"
-    refs = {"e3": {"role": "input:text", "name": "Full Name", "type": "text"},
+    refs = {"e3": {"role": "input:text", "name": "Full Name", "type": "text", "value": "Test User"},
             "e4": {"role": "input:email", "name": "Email Address", "type": "email"},
             "e5": {"role": "input:date", "name": "Birthday", "type": "date"},
             "e7": {"role": "radio", "name": "Prefer not to say", "group": "Marital Status", "checked": False},
@@ -2884,3 +2884,217 @@ def test_the_voice_hears_each_language_and_never_answers_a_form_with_its_link():
                        "pending": {"kind": "question", "message": question}}, event="waiting_user", llm=NoLLM())
     assert "6 questions" in said and "Field 1?" in said and "Field 2" not in said
 
+
+
+def test_a_survey_choice_needs_the_persons_own_answer_every_time():
+    """Local 8 Dec (deepfake survey): "موافق" to "tick the consent box?" was refused 3 times for the English box "I
+    confirm that I voluntarily agree...", the check then turned itself off, and the agent ticked "Yes" on every
+    question without asking. A follow-up task called "yes" also counted as a Yes for every question."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/1vW4jKO19q/viewform"
+    refs = {"e1": {"role": "checkbox", "name": "I confirm that I voluntarily agree to participate", "group": "consent"},
+            "e2": {"role": "radio", "name": "Yes", "group": "Do you think deepfake images can be dangerous?"},
+            "e3": {"role": "radio", "name": "No", "group": "Do you think deepfake images can be dangerous?"},
+            "e4": {"role": "radio", "name": "Yes", "group": "Have you seen a deepfake image before?"}}
+    ctx = graph.Ctx(task_id="t-sv", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    click = lambda ref: type("A", (), {"ref": ref})()
+    opened = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True}]
+
+    def asked(n, q, a):
+        return {"n": n, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: " + a, "ok": True}
+    base = {"task": form + " عبي الفورم"}
+    # Nothing asked yet: no Yes by itself.
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, {**base, "steps": opened}, "click", click("e2"))
+    # "موافق" to the consent question ticks the consent box.
+    agreed = opened + [asked(2, "هل توافق على المشاركة في الاستبيان؟", "موافق")]
+    assert graph._made_up_value(ctx, {**base, "steps": agreed}, "click", click("e1")) == ""
+    # ... and only that one: the next question needs its own answer.
+    ticked = agreed + [{"n": 3, "tool": "click", "args": {"ref": "e1"}, "ok": True,
+                        "result": 'e1 "I confirm..." in "consent" is now checked.'}]
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, {**base, "steps": ticked}, "click", click("e2"))
+    # Three refusals no longer turn the check off for choices.
+    refused = ticked + [{"n": 4 + i, "tool": "click", "args": {}, "ok": False, "result": "Refused: " + graph.MADE_UP_VALUE}
+                        for i in range(3)]
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, {**base, "steps": refused}, "click", click("e2"))
+    # "نعمممم" is a yes; "لا" picks No, not Yes.
+    stretched = ticked + [asked(8, "Do you think deepfake images can be dangerous?", "نعمممم")]
+    assert graph._made_up_value(ctx, {**base, "steps": stretched}, "click", click("e2")) == ""
+    said_no = ticked + [asked(8, "Do you think deepfake images can be dangerous?", "لا")]
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, {**base, "steps": said_no}, "click", click("e2"))
+    assert graph._made_up_value(ctx, {**base, "steps": said_no}, "click", click("e3")) == ""
+    # A follow-up task called "yes" is not a Yes for every question; "all yes" is.
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, {"task": "yes", "steps": opened}, "click", click("e4"))
+    all_yes = opened + [asked(2, "The survey has 9 yes/no questions.", "all yes")]
+    assert graph._made_up_value(ctx, {**base, "steps": all_yes}, "click", click("e4")) == ""
+
+
+def test_a_form_task_ends_only_when_the_form_is_sent():
+    """Production 8 Dec: name, email, birthday, job and years were asked and filled, Marital Status never; the agent
+    finished with "(not chosen)", the form unsent. The follow-up opened it empty again and lost every answer."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx/viewform"
+    refs = {"e1": {"role": "input:text", "name": "Full Name", "value": "Saif"},
+            "e2": {"role": "radio", "name": "Single", "group": "Marital Status", "checked": False},
+            "e3": {"role": "radio", "name": "Married", "group": "Marital Status", "checked": False}}
+    ctx = graph.Ctx(task_id="t-end", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="General Information Form", captcha=False, refs=refs)
+    state = {"task": form + " اريد اعبي الفورم", "steps": []}
+    left = graph._form_left_unfinished(ctx, state)
+    assert graph.FORM_LEFT in left and "Marital Status" in left
+    refs["e2"]["checked"] = True
+    assert "Click the form's Submit" in graph._form_left_unfinished(ctx, state)
+    ctx.snap = Snapshot(url=form, title="Form", text="Your response has been recorded.", captcha=False, refs={})
+    assert graph._form_left_unfinished(ctx, state) == ""
+    assert graph._form_left_unfinished(ctx, {"task": form + " just fill it, don't submit", "steps": []}) == ""
+    # The follow-up refills what the person said earlier in the chat (not "made up").
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False,
+                        refs={"e1": {"role": "input:text", "name": "Full Name"}})
+    follow = {"task": "ما عبيت الحالة الاجتماعية", "steps": [],
+              "history": [{"request": form, "answer": "الاسم الكامل: سيف الدين جمال، البريد: saifjamal@gmail.com"}]}
+    typed = type("A", (), {"ref": "e1", "text": "سيف الدين جمال"})()
+    assert graph._made_up_value(ctx, {**follow, "task": form + " " + follow["task"]}, "type", typed) == ""
+
+
+def test_a_choice_question_a_date_and_a_sent_form_do_not_loop():
+    """Hosted 8 Dec: "What's your marital status? Choose: Single, Married, ..." was refused 15 times as "several
+    questions"; "2004-2-21" was typed as keys into a date box; after the form was sent the agent clicked "Submit
+    another response" and filled it all again, then ran out of steps."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot, date_for_input
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9gIV4zbx/viewform"
+    refs = {"e1": {"role": "input:text", "name": "Full Name"}, "e2": {"role": "input:email", "name": "Email Address"}}
+    for i, n in enumerate(["Single", "Married", "Divorced", "Widowed", "Prefer not to say"], start=3):
+        refs[f"e{i}"] = {"role": "radio", "name": n, "group": "Marital Status", "checked": False}
+    ctx = graph.Ctx(task_id="t-loop", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened"},
+             {"n": 2, "tool": "ask_user", "result": "The person answered: saif"},
+             {"n": 3, "tool": "type", "ok": True, "result": "Typed into e1."}]
+    state = {"task": form, "steps": steps}
+    q = "What's your marital status? Choose: Single, Married, Divorced, Widowed, Prefer not to say."
+    assert graph._form_question(ctx, state, q) == ""
+    assert graph._form_question(ctx, state, "ما هي الحالة الاجتماعية؟ (Single, Married, Divorced, Widowed)") == ""
+    many = "Please give: Full Name, Email Address, marital status, job, years"
+    assert graph.ONE_QUESTION in graph._form_question(ctx, state, many)
+    loop = steps + [{"n": 4 + i, "tool": "ask_user", "result": "Refused: " + graph.ONE_QUESTION + " ..."} for i in range(2)]
+    assert graph._form_question(ctx, {"task": form, "steps": loop}, many) == ""
+    # Dates
+    for said in ("2004-2-21", "21/2/2004", "02/21/2004", "٢١/٢/٢٠٠٤"):
+        assert date_for_input(said) == "2004-02-21"
+    assert date_for_input("next week") == "next week"
+    # The form is sent: never send it again unless the person asked for that
+    ctx.snap = Snapshot(url=form.replace("viewform", "formResponse"), title="Form", captcha=False,
+                        text="تم تسجيل ردك.", refs={"e1": {"role": "link", "name": "إرسال رد آخر"}})
+    assert "already sent" in graph._resend_form(ctx, {"task": form, "steps": steps}, "e1")
+    assert graph._resend_form(ctx, {"task": form + " send it twice", "steps": steps}, "e1") == ""
+
+
+def test_the_voice_and_the_chat_tell_one_story_in_one_language():
+    """Hosted 8 Dec (voice): the call spoke Arabic and the story English; the talker passed its own question
+    ("أرجوك اكتب اسمك الكامل") as the caller's answer, and "مع بيت اسمي" went into the Email box; the voice did not
+    know what was typed in the chat; a sent form was judged "not supported" and filled again."""
+    from webagent import voice, voice_call
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    # The talker's question is not an answer; a real answer is.
+    q = "Sure! What's your full name?"
+    assert voice_call._echoes_question("أرجوك اكتب اسمك الكامل", q)
+    assert voice_call._echoes_question("what's your full name?", q)
+    assert not voice_call._echoes_question("سيف جمال", q)
+    assert not voice_call._echoes_question("saif@gmail.com", "Got it ✅ What's your email address?")
+    # Answers typed or spoken, without the "understood" note
+    steps = [{"tool": "ask_user", "args": {"question": "What's your full name?"},
+              "result": "The person answered: سيف جمال\n(The voice assistant understood: Saif Jamal)"},
+             {"tool": "type", "result": "Typed into e1."}]
+    got = voice_call._answers_so_far(steps)
+    assert len(got) == 1 and "سيف جمال" in got[0] and "understood" not in got[0]
+    # The story speaks the call's language, not the request's
+    task = {"request": "Fill out the form", "status": "running", "steps": [], "pending": None}
+    assert voice.narrate(task, 0, "", None, None, language="ar") == ("", 0)   # nothing new: nothing said
+    # The call follows the language the caller speaks
+    import os
+    os.environ.pop("T2V_STT__LIVE_LANGUAGE", None)
+    assert voice_call.make_settings().stt.live_language in ("hinted", "detected")
+    # An email box takes only an email
+    ctx = graph.Ctx(task_id="t-mail", browser=None, llm=None)
+    ctx.snap = Snapshot(url="https://docs.google.com/forms/d/e/x/viewform", title="F", text="", captcha=False,
+                        refs={"e4": {"role": "input:text", "name": "Email Address"}, "e3": {"role": "input:text", "name": "Full Name"}})
+    typing = lambda ref, text: type("A", (), {"ref": ref, "text": text})()
+    assert "not an email" in graph._not_an_email(ctx, "type", typing("e4", "مع بيت اسمي"))
+    assert "saifjamal@gmail.com" in graph._not_an_email(ctx, "type", typing("e4", "saif jamal at gmail dot com"))
+    assert graph._not_an_email(ctx, "type", typing("e4", "saif@gmail.com")) == ""
+    assert graph._not_an_email(ctx, "type", typing("e3", "سيف جمال")) == ""
+    # A sent form passes the check without a second fill
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9/viewform"
+    sent = {"task": form, "steps": [{"tool": "click", "ok": True, "result": "Now at https://docs.google.com/forms/d/e/"
+                                     "1FAIpQLSf9/formResponse (you clicked e16 \"إرسال\")"}]}
+    assert graph._form_was_sent(sent, "")
+    assert graph._form_was_sent({"task": form, "steps": []}, "Your response has been recorded.")
+    assert not graph._form_was_sent({"task": form, "steps": []}, "Full Name Email Address")
+
+
+def test_an_answer_given_before_is_used_and_dates_in_any_order():
+    """Hosted 8 Dec: "ارسلتلك ياه من قبل" (I sent it before) was typed into the Email box, and "2004/21/2" became
+    month 21. The form questions were the same fixed line each time ("Got it ✅ What's your ...?")."""
+    from webagent.agent import graph, prompts
+    from webagent.browser.session import Snapshot, date_for_input
+    assert date_for_input("2004/21/2") == "2004-02-21"
+    ctx = graph.Ctx(task_id="t-before", browser=None, llm=None)
+    ctx.snap = Snapshot(url="https://docs.google.com/forms/d/e/x/viewform", title="F", text="", captcha=False,
+                        refs={"e4": {"role": "input:email", "name": "Email Address"}})
+    state = {"task": "form", "steps": [{"n": 3, "tool": "ask_user", "args": {"question": "What's your email?"},
+                                        "result": "The person answered: saif@t2.sa"}]}
+    args = type("A", (), {"ref": "e4", "text": "ارسلتلك ياه من قبل"})()
+    assert "saif@t2.sa" in graph._not_an_email(ctx, "type", args, state)
+    assert "Got it ✅" not in prompts.SYSTEM if hasattr(prompts, "SYSTEM") else True
+
+
+def test_an_answer_that_does_not_fit_is_asked_again_not_put_elsewhere():
+    """Local 8 Dec: to the marital status question the person said "2004"; the agent was refused a second ask
+    ("never ask again", "first fill the last answer") and typed 2004 as the years of experience."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9/viewform"
+    refs = {"e6": {"role": "input:text", "name": "Job Title"},
+            "e13": {"role": "input:text", "name": "Years of Professional Experience"}}
+    for i, n in enumerate(["Single", "Married", "Divorced", "Widowed", "Prefer not to say"], start=7):
+        refs[f"e{i}"] = {"role": "radio", "name": n, "group": "Marital Status", "checked": False}
+    ctx = graph.Ctx(task_id="t-fit", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="F", text="", captcha=False, refs=refs)
+    q = "ما هي الحالة الاجتماعية التي تريد اختيارها؟ الخيارات: Single, Married, Divorced, Widowed, Prefer not to say"
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened"},
+             {"n": 12, "tool": "ask_user", "args": {"question": "ما هو المسمى الوظيفي؟"}, "result": "The person answered: ai engineer"},
+             {"n": 13, "tool": "type", "ok": True, "result": "Typed into e6."},
+             {"n": 14, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: 2004"}]
+    state = {"task": form, "steps": steps}
+    again = "عذرًا، 2004 يبدو سنة 🙂 قصدت حالتك الاجتماعية: Single, Married, Divorced, Widowed, Prefer not to say؟"
+    assert graph._asked_before(state, q) is None          # one more ask is fine
+    assert graph._form_question(ctx, state, again) == ""   # asking the same field again is not skipping it
+    typed = type("A", (), {"ref": "e13", "text": "2004"})()
+    assert "Marital Status".lower() in graph._wrong_field(ctx, state, "type", typed).lower()
+    ok = type("A", (), {"ref": "e6", "text": "ai engineer"})()
+    assert graph._wrong_field(ctx, {"task": form, "steps": steps[:3]}, "type", ok) == ""
+    # A third time is refused: no loops
+    loop = steps + [{"n": 15, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: 2004"}]
+    assert graph._asked_before({"task": form, "steps": loop}, q)
+
+
+def test_the_same_field_with_a_new_ref_is_not_another_field():
+    """Local 8 Dec: after "Single" was ticked the page added a "clear selection" button and the refs moved (Full Name
+    e3 -> e17). Typing the name into e17 was refused as "another field", and the person was asked their name twice."""
+    from types import SimpleNamespace as NS
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSf9/viewform"
+    refs = {"e17": {"role": "input:text", "name": "Full Name", "value": "saif jamal"},
+            "e4": {"role": "input:email", "name": "Email Address", "value": "saif@gmail.com"}}
+    ctx = graph.Ctx(task_id="t-moved", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="F", text="", captcha=False, refs=refs)
+    steps = [{"n": 5, "tool": "ask_user", "args": {"question": "ما هو الاسم الكامل؟"}, "result": "The person answered: saif jamal"},
+             {"n": 7, "tool": "type", "ok": True, "args": {"ref": "e3", "text": "saif jamal"}, "result": "Typed into e3."}]
+    state = {"task": form, "steps": steps}
+    assert graph._made_up_value(ctx, state, "type", NS(ref="e17", text="saif jamal")) == ""
+    assert "another field" in graph._made_up_value(ctx, state, "type", NS(ref="e4", text="saif jamal"))

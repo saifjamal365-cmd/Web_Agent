@@ -109,24 +109,101 @@ def _form_question(ctx: "Ctx", state: dict, question: str) -> str:
         filled = any(int(s.get("n") or 0) > last and s.get("tool") in FILL_TOOLS and s.get("ok", True)
                      for s in state.get("steps") or [])
         said = str(asked[-1].get("result") or "").split(":", 1)[1].strip()
-        if not filled and said and not _no_value(said):
+        last_q = str((asked[-1].get("args") or {}).get("question") or "")
+        names = _field_names(refs)
+        about = lambda text: {lab for lab, ws in names.items() if any(w in text.lower() for w in ws)}
+        again = bool(about(last_q) & about(question)) or (
+            _words(last_q) and len(_words(last_q) & _words(question)) / len(_words(last_q) | _words(question)) >= 0.5)
+        # Asking the same field again (the answer did not fit it, like "2004" for marital status) is not skipping it.
+        if not filled and said and not _no_value(said) and not again:
             return ("First put the person's last answer (\"" + said[:120] + "\") into its field (type, select or "
                     "fill_form), then ask the next question. One field at a time: ask, fill, ask the next.")
+    if _refusals(state, ONE_QUESTION) >= 2:
+        return ""   # hosted 8 Dec: never loop on this check (the agent asked the same question 15 times)
     named = sum(1 for x in labels if x[:40] in question.lower())
     numbered = len(re.findall(r"(?m)^\s*\d+[.)]\s", question))
-    several = named >= 2 or numbered >= 2 or len(re.findall(r"[,،]", question)) >= 3 or bool(ALL_FIELDS.search(question))
+    # Hosted 8 Dec: "What's your marital status? Choose: Single, Married, Divorced, Widowed" is ONE question with its
+    # choices; their commas are not several fields. Count commas only after taking the choice names out.
+    bare = question.lower()
+    for e in refs.values():
+        if str(e.get("role", "")) in CHOICE_ROLES and len(str(e.get("name") or "").strip()) >= 2:
+            bare = bare.replace(str(e.get("name")).strip().lower(), "")
+    bare = re.sub(r"(?:\s*[,،]\s*)+", ",", bare)   # "Choose: , , , ," -> one comma
+    several = named >= 2 or numbered >= 2 or len(re.findall(r"[,،]", bare)) >= 3 or bool(ALL_FIELDS.search(question))
     typed = re.search(r"\((?:text|date|number|نص|تاريخ|رقم)\)", question, re.I)   # "Full Name (text)": not human
     wants_list = WANTS_LIST.search(" ".join([state.get("task") or ""] + [str(s.get("result") or "") for s in asked]))
     if typed or (not wants_list and (several or len(question) > 260)):
-        return ("Ask ONE question only, like a friendly support person: the next empty field, in a short warm line, "
-                "with its choices if it has any (\"Sure! Let's start: what's your full name?\" / \"أبشر! نبدأ: وش "
-                "اسمك الكامل؟\"; then \"Got it ✅ What's your email?\" / \"تمام ✅ وش إيميلك؟\"). Never list all the "
+        return (ONE_QUESTION + ", like a friendly support person: the next empty field, in a short warm line, "
+                "with its choices if it has any, in your own natural words (vary them: not the same opener each time). "
+                "Never list all the "
                 "fields, never add type words like \"(text)\". After the answer, fill it in the form, then ask the "
                 "next. Same language as the task.")
     return ""
 
 
 FILL_TOOLS = {"type", "fill_form", "select", "click", "press", "keys"}
+ONE_QUESTION = "Ask ONE question only"
+CHOICE_ROLES = ("input:radio", "input:checkbox", "radio", "checkbox", "option", "menuitemradio", "switch")
+# Hosted 8 Dec: after the form was sent the agent clicked "Submit another response" and filled it all again.
+ANOTHER_RESPONSE = re.compile(r"submit another response|إرسال رد آخر|ارسال رد اخر|edit your response|تعديل (?:ردك|الرد)", re.I)
+WANTS_ANOTHER = re.compile(r"another response|again|twice|\b\d+ (?:times|responses)|رد آخر|رد اخر|مرة ثانية|مره ثانيه|مرتين|"
+                           r"edit (?:my|the) response|عدل", re.I)
+
+
+EMAIL_FIELD = re.compile(r"e-?mail|البريد|بريد|ايميل|إيميل", re.I)
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+SPOKEN_AT = re.compile(r"\s*(?:\bat\b|آت|ات|@)\s*", re.I)
+SPOKEN_DOT = re.compile(r"\s*(?:\bdot\b|دوت|نقطة|نقطه)\s*", re.I)
+
+
+def spoken_email(text: str) -> str:
+    """"saif jamal at gmail dot com" -> "saifjamal@gmail.com" when that makes an email; else ""."""
+    t = SPOKEN_DOT.sub(".", SPOKEN_AT.sub("@", " " + str(text).strip() + " ")).strip()
+    t = re.sub(r"\s+", "", t).lower()
+    return t if EMAIL.match(t) else ""
+
+
+def _not_an_email(ctx: "Ctx", tool: str, args, state: dict | None = None) -> str:
+    """Hosted 8 Dec (voice): "مع بيت اسمي" (misheard words) was typed into the Email Address box."""
+    refs = getattr(ctx.snap, "refs", None) or {}
+    pairs = ([(f.get("ref"), f.get("value")) if isinstance(f, dict) else (getattr(f, "ref", None), getattr(f, "value", None))
+              for f in (getattr(args, "fields", None) or [])] if tool == "fill_form" else [(getattr(args, "ref", None), getattr(args, "text", None))])
+    for ref, value in pairs:
+        el = refs.get(str(ref)) or {}
+        is_email = el.get("role") == "input:email" or (str(el.get("role", "")).startswith(("input", "textbox"))
+                                                       and EMAIL_FIELD.search(str(el.get("name") or "")))
+        value = str(value or "").strip()
+        if not is_email or not value or EMAIL.match(value):
+            continue
+        fixed = spoken_email(value)
+        given = [m for _, _, a in _answers(state or {}) for m in re.findall(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}", a)]
+        if given:   # hosted 8 Dec: "ارسلتلك ياه من قبل" (I sent it before) was typed into the Email box
+            return (f"\"{value}\" is not an email. The person already gave their email in this chat: {given[-1]}. "
+                    "Type that, and do not ask for it again.")
+        if fixed:
+            return (f"\"{value}\" is a spoken email: type it as {fixed} (\"at\" is @, \"dot\" is a dot, no spaces).")
+        return (f"\"{value}\" is not an email address, so it was probably misheard or misunderstood. Do not type it. "
+                "Ask the person again in one kind line, in their language, and suggest typing it in the chat box "
+                "(\"Sorry, I didn't catch your email. Could you type it in the chat?\" / \"المعذرة، ما وضح لي "
+                "الإيميل، ممكن تكتبه في الشات؟\").")
+    return ""
+
+
+def _form_was_sent(state: dict, page_text: str) -> bool:
+    """The task's form was sent: the page says the response was recorded, or a click led to /formResponse."""
+    clicked = any(s.get("tool") == "click" and s.get("ok", True) and "/formResponse" in str(s.get("result") or "")
+                  for s in state.get("steps") or [])
+    return bool(FORM_URL.search(state.get("task") or "") or clicked) and (clicked or bool(SENT_PAGE.search(page_text or "")))
+
+
+def _resend_form(ctx: "Ctx", state: dict, ref: str) -> str:
+    el = (getattr(ctx.snap, "refs", None) or {}).get(ref) or {}
+    if not ANOTHER_RESPONSE.search(str(el.get("name") or "")):
+        return ""
+    if WANTS_ANOTHER.search(" ".join([state.get("task") or ""] + [a for _, _, a in _answers(state)])):
+        return ""
+    return ("The form is already sent ✅ (this page confirms it). Do not open or fill it again. Call finish now: tell "
+            "the person in one short, warm line that the form was sent, in the task's language.")
 # The person asks to see every question at once ("list all the questions", "اعرض كل الأسئلة"): then a list is fine.
 WANTS_LIST = re.compile(r"\b(?:all (?:the )?(?:questions|fields)|list (?:them|all|the questions)|at once)\b|"
                         r"كل الأسئلة|كل الاسئلة|كل الحقول|كلها مرة|كلها مره|مرة وحدة|مره وحده", re.I)
@@ -189,6 +266,39 @@ def _submit_with_empty_fields(ctx: "Ctx", state: dict, ref: str) -> str:
             "fields and ask if they want to give the answers or send the form with them empty. Do what they say.")
 
 
+FORM_LEFT = "The form is not done yet"
+SENT_PAGE = re.compile(r"response has been recorded|تم تسجيل (?:ردك|إجابتك|اجابتك)|thank you for (?:your response|submitting)|"
+                       r"submit another response|إرسال رد آخر", re.I)
+
+
+def _form_left_unfinished(ctx: "Ctx", state: dict) -> str:
+    """Production 8 Dec: the agent asked for name, email, birthday, job and years, never asked about Marital Status,
+    and finished with "(not chosen)", so the form was neither complete nor sent. A follow-up then opened the form
+    empty, and every answer was lost. A form task ends when the form is sent, or when the person says to stop."""
+    snap = ctx.snap
+    if snap is None or not FORM_URL.search(state.get("task") or "") or not FORM_URL.search(snap.url or ""):
+        return ""
+    # Two refusals since the person last answered (local 8 Dec: two refusals before the first answer used up the
+    # limit, and after an unclear answer the agent "finished" with a list of the questions).
+    last = max([int(n or 0) for n, _, _ in _answers(state)] or [0])
+    since = sum(1 for st in state.get("steps") or [] if int(st.get("n") or 0) > last and FORM_LEFT in str(st.get("result") or ""))
+    if SENT_PAGE.search(getattr(snap, "text", "") or "") or since >= 2:
+        return ""
+    if any(STOP_FORM.search(a) for _, _, a in _answers(state)) or STOP_FORM.search(state.get("task") or ""):
+        return ""
+    empty = _empty_fields(snap)
+    if empty:
+        return (f"{FORM_LEFT}: {', '.join(empty[:6])} still empty and the form is not sent. Ask the person ONE short "
+                "question for the next empty field (with its choices), fill it, then click the form's Submit button "
+                "(the system asks the person for approval). Finish only after the form is sent.")
+    return (f"{FORM_LEFT}: every field is filled but the form is not sent. Click the form's Submit button now (the "
+            "system asks the person for approval), then finish.")
+
+
+STOP_FORM = re.compile(r"\b(?:don'?t (?:send|submit)|do not (?:send|submit)|just fill|only fill|stop|leave it)\b|لا ترسل|"
+                       r"ما ترسل|بدون إرسال|بدون ارسال|لا تبعث|وقف|خلاص", re.I)
+
+
 MADE_UP_VALUE = "The person never gave this value"
 ANY_VALUE = re.compile(r"\b(?:random|(?:example|sample|fake|test|dummy) (?:answers?|values?|data)|any (?:values?|answers?)|"
                        r"anything|whatever|you choose|"
@@ -234,10 +344,14 @@ def _made_up_value(ctx: "Ctx", state: dict, name: str, args) -> str:
     if snap is None or not (FORM_URL.search(snap.url or "") or FORM_URL.search(state.get("task") or "")):
         return ""
     said = [state.get("task") or ""] + [a for _, _, a in _answers(state)] + [
-        str(x.get("result") or "") for x in state.get("steps") or [] if x.get("tool") == "person"]
+        str(x.get("result") or "") for x in state.get("steps") or [] if x.get("tool") == "person"] + [
+        f"{h.get('request') or ''} {h.get('answer') or ''}" for h in state.get("history") or []]   # earlier in the chat
     source = _norm_value(" ".join(said))
-    if ANY_VALUE.search(source) or _refusals(state, MADE_UP_VALUE) >= 3:
+    if ANY_VALUE.search(source):
         return ""
+    # A weak model may loop on a typed value; after 3 refusals typing is let through. A choice never is (local 8 Dec:
+    # after 3 refusals the check stopped, and the agent ticked "Yes" on every survey question by itself).
+    lenient = _refusals(state, MADE_UP_VALUE) >= 3
     typed = {}
     for x in state.get("steps") or []:
         if x.get("tool") == "type" and x.get("ok", True):
@@ -251,14 +365,55 @@ def _made_up_value(ctx: "Ctx", state: dict, name: str, args) -> str:
         label = str(el.get("group") or el.get("name") or ref)
         date = re.fullmatch(r"(\d{4})-\d{1,2}-\d{1,2}", v)
         known = (date.group(1) in source) if date else (v in source)
+        if is_choice and (AFFIRM.search(v) or NEGATE.search(v) or len(v) <= 3):
+            known = False   # a bare "yes" said once (or a follow-up task called "yes") is not every Yes on the form
+        if not known and is_choice:
+            known = _choice_answered(state, el, value)
+        if not known and not is_choice and lenient:
+            continue
         if not known:
             return (f"{MADE_UP_VALUE}: \"{value}\" for \"{label}\". Never invent a value for a form. Leave this field "
                     "as it is and ask the person for it (name the field), or ask if they want to send the form "
                     "without it.")
-        if not is_choice and len(v) > 3 and typed.get(v, {ref}) - {ref} and source.count(v) < 2:
+        # Local 8 Dec: after a choice was ticked the page added a button and the refs moved (Full Name e3 -> e17), so
+        # "typed into another ref" refused the same field and the person was asked their name twice. Another field
+        # is one that holds this value NOW, under another label.
+        holders = {str(e.get("group") or e.get("name") or r) for r, e in (getattr(snap, "refs", None) or {}).items()
+                   if r != ref and _norm_value(e.get("value")) == v}
+        if (not is_choice and len(v) > 3 and typed.get(v, {ref}) - {ref} and source.count(v) < 2
+                and holders - {label}):
             return (f"{MADE_UP_VALUE} for \"{label}\": you already typed \"{value}\" into another field, and the "
                     "person gave it once, for one field. Ask the person for the value of this field.")
     return ""
+
+
+AFFIRM = re.compile(r"\b(?:yes|agree|i agree|confirm|i confirm|accept|i accept|true|consent)\b|نعم|أوافق|اوافق|موافق|أؤكد|اؤكد", re.I)
+NEGATE = re.compile(r"^\W*(?:no|disagree|false|لا|لأ|كلا|غير موافق)\b", re.I)
+ALL_YES = re.compile(r"\ball (?:of them )?yes\b|\byes (?:to )?all\b|كلها (?:نعم|ايه|إيه|اي)|الكل (?:نعم|ايه|إيه)|كله (?:نعم|ايه|إيه)", re.I)
+ALL_NO = re.compile(r"\ball (?:of them )?no\b|\bno (?:to )?all\b|كلها لا|الكل لا|كله لا", re.I)
+
+
+def _choice_answered(state: dict, el: dict, option: str) -> bool:
+    """A choice the person's latest answer gives: "yes" / "موافق" / "نعمممم" ticks an agreeing option (Yes, I agree,
+    a consent box) and "no" / "لا" a No option, once per answer; "all yes" / "كلها نعم" every Yes. Local 8 Dec: the
+    person said "موافق" to "tick the consent box?", and the box "I confirm that I voluntarily agree..." was refused."""
+    answers = _answers(state)
+    if not answers:
+        return False
+    said = " ".join(a for _, _, a in answers)
+    yes_option = bool(AFFIRM.search(option)) or (str(el.get("role") or "").endswith("checkbox") and not NEGATE.search(option))
+    no_option = bool(NEGATE.search(option))
+    if (ALL_YES.search(said) and yes_option) or (ALL_NO.search(said) and no_option):
+        return True
+    n, _, answer = answers[-1]
+    answer = re.sub(r"(\w)\1{2,}", r"\1", answer)   # "نعمممم" is "نعم"
+    choices_since = sum(1 for x in state.get("steps") or [] if int(x.get("n") or 0) > int(n or 0) and x.get("ok", True)
+                        and x.get("tool") in ("click", "select", "fill_form") and " is now checked" in str(x.get("result") or ""))
+    if choices_since:
+        return False   # one answer, one choice: the next question needs the next answer
+    if NEGATE.search(answer):
+        return no_option
+    return yes_option and _is_yes(answer)
 
 
 def _refusals(state: dict, start: str) -> int:
@@ -1210,12 +1365,64 @@ def _asked_before(state: AgentState, question: str) -> str | None:
             # and the agent gave up. A narrower question about things the answer did not cover is a follow-up.
             if (len(new) < len(old) or FOLLOW_UP.search(question)) and len(new & _words(a)) <= 0.2 * len(new):
                 continue
+            # Local 8 Dec: to "what's your marital status? (Single, Married, ...)" the person said "2004". The agent
+            # wanted to ask again; this refusal made it type "2004" as the years of experience. An answer that does
+            # not fit may be asked about once more (not a yes: those repeat approval questions).
+            latest = _answers(state)[-1][0] == n
+            times = sum(1 for _, q2, _ in _answers(state) if _words(q2) and
+                        len(new & _words(q2)) / len(new | _words(q2)) >= 0.5)
+            one_field = not re.search(r"(?m)^\s*\d+[.)]\s", question) and len(question) <= 260
+            if latest and times < 2 and one_field and not _is_yes(a):
+                return None
             follow = (" They said yes: do it now. If it was a message to send, type exactly that text in the message "
                       "box and send it; the system does not ask again for the text the person approved."
                       if _is_yes(a) else " Act on that answer.")
             return (f"You already asked this at step {n} and the person answered: \"{a}\". Never ask it again."
                     + follow)
     return None
+
+
+def _field_names(refs: dict) -> dict[str, set[str]]:
+    """Each field's words to know it by: its label, and for a choice group its options too."""
+    out: dict[str, set[str]] = {}
+    for e in refs.values():
+        role = str(e.get("role", ""))
+        if not role.startswith(FIELD_ROLES):
+            continue
+        label = str(e.get("group") or e.get("name") or "").strip().lower()
+        if len(label) < 3:
+            continue
+        out.setdefault(label, {label})
+        if e.get("group") and role in CHOICE_ROLES and len(str(e.get("name") or "").strip()) >= 3:
+            out[label].add(str(e["name"]).strip().lower())
+    return out
+
+
+def _wrong_field(ctx: "Ctx", state: dict, tool: str, args) -> str:
+    """The person's last answer goes only into the field it was asked for. Local 8 Dec: "2004", said to the marital
+    status question, was typed into Years of Professional Experience."""
+    answers = _answers(state)
+    refs = getattr(ctx.snap, "refs", None) or {}
+    if not answers or not refs or tool not in ("type", "fill_form"):
+        return ""
+    _, q, a = answers[-1]
+    pairs = ([(f.get("ref"), f.get("value")) if isinstance(f, dict) else (getattr(f, "ref", None), getattr(f, "value", None))
+              for f in (getattr(args, "fields", None) or [])] if tool == "fill_form" else
+             [(getattr(args, "ref", None), getattr(args, "text", None))])
+    names = _field_names(refs)
+    asked = {lab for lab, words in names.items() if any(w in q.lower() for w in words)}
+    if not asked:
+        return ""
+    for ref, value in pairs:
+        el = refs.get(str(ref)) or {}
+        label = str(el.get("group") or el.get("name") or "").strip().lower()
+        if label and label not in asked and _norm_text(str(value or "")) == _norm_text(a):
+            field = next(iter(asked))
+            return (f"\"{a}\" was the person's answer to your question about \"{field}\", not about \"{label}\". "
+                    "Put an answer only into the field you asked about. If it does not fit that field (not one of "
+                    "its choices, or a value that makes no sense there), ask again kindly in your own words and say "
+                    "what you need, e.g. \"Sorry, I meant your marital status: single, married…?\".")
+    return ""
 
 
 def _norm_text(text: str) -> str:
@@ -1502,6 +1709,8 @@ def gate(state: AgentState, config) -> dict:
         # live 3 Dec: on Amazon's bot check the agent ticked "I am human" itself. Only a person may pass it.
         return {"decision": {"refused": "This page is a bot check (CAPTCHA): the agent never clicks, ticks or types "
                                         "in it. " + BOT_CHECK_NEXT}}
+    if p["name"] == "finish" and (left := _form_left_unfinished(ctx, state)):
+        return {"decision": {"refused": left}}
     if p["name"] == "finish":
         fake = [u for u in re.findall(r"https?://\S+", str(args.answer))
                 if PLACEHOLDER_URL.search(u) and not _shortened_real_link(state, u)]
@@ -1527,10 +1736,15 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": "This page shows no CAPTCHA or bot check (the browser checked it), so "
                                             "there is nothing for the person to pass. Do not ask about one: go on "
                                             "with the task on this page."}}
+    if p["name"] in ("type", "fill_form") and (bad := _not_an_email(ctx, p["name"], args, state)
+                                               or _wrong_field(ctx, state, p["name"], args)):
+        return {"decision": {"refused": bad}}
     if p["name"] in ("type", "select", "click", "fill_form"):
         made_up = _made_up_value(ctx, state, p["name"], args)
         if made_up:
             return {"decision": {"refused": made_up}}
+    if p["name"] == "click" and (again := _resend_form(ctx, state, args.ref)):
+        return {"decision": {"refused": again}}
     if p["name"] == "click":
         empty = _submit_with_empty_fields(ctx, state, args.ref)
         if empty:
@@ -2361,7 +2575,12 @@ def check(state: AgentState, config) -> dict:
         user += "\n\n" + _pictures_seen(state)
     if state.get("history"):
         user = "EARLIER IN THIS CHAT:\n" + "\n".join(f"Q: {h['request']} A: {h['answer']}" for h in state["history"]) + "\n\n" + user
-    data = _chat_json(ctx, prompts.CHECK, user, max_tokens=1800)
+    if _form_was_sent(state, page_text):
+        # Hosted 8 Dec: the form was sent ("formResponse"), and the checker said the answer's values were "not
+        # supported by the page" (a thank-you page shows none), so the agent went back and filled it all again.
+        data = {"ok": True}
+    else:
+        data = _chat_json(ctx, prompts.CHECK, user, max_tokens=1800)
     if "ok" not in data:   # the checker call failed or said nothing: try once more
         data = _chat_json(ctx, prompts.CHECK, user, max_tokens=1800)
     unchecked = "ok" not in data

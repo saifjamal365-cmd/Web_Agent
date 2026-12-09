@@ -2048,9 +2048,11 @@ def test_a_form_is_asked_about_field_by_field_after_it_is_opened():
     skipped = opened + [{"n": 2, "tool": "ask_user", "args": {"question": "What's your full name?"},
                          "result": "The person answered: skip", "ok": True}]
     assert graph._form_question(ctx, {**state, "steps": skipped}, next_q) == ""   # nothing to type after "skip"
-    cold = ask("Please provide the answers for the form fields:\n1. Full name\n2. Gender (Male/Female)\nYou can reply "
-               "with the values separated by line breaks.", opened, form, fields)
-    assert one in str(cold.get("refused"))
+    # User 9 Dec ("this deterministic approach is not approved"): on an open form the gate no longer refuses such a
+    # question (the prompt and THE FORM list guide the model); the check itself still sees it.
+    assert one in graph._form_question(ctx, state, "Please provide the answers for the form fields:\n1. Full name\n2. "
+                                                   "Gender (Male/Female)\nYou can reply with the values separated by "
+                                                   "line breaks.")
 
 
 def test_decide_keeps_every_link_address_of_the_page():
@@ -3126,3 +3128,164 @@ def test_the_voice_passes_only_what_the_caller_said():
     assert voice_call._from_caller("Single", "أعزب", marital)
     assert voice_call._from_caller("AI Engineer", "AI Engineer.", "ما هو المسمى الوظيفي؟")
     assert voice_call._from_caller("anything", "", name_q)   # nothing heard this turn: nothing to compare
+
+
+def test_a_short_country_option_the_person_said_is_not_refused():
+    """Local 9 Dec: the person answered "USA" for "Which country are/were you studying in?"; the option "USA" (3
+    letters) was treated like a bare "yes", refused 14 times, and the job failed."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform"
+    q = "Which country are/were you studying in?"
+    refs = {"e4": {"role": "radio", "name": "USA", "group": q}, "e5": {"role": "radio", "name": "UK", "group": q}}
+    ctx = graph.Ctx(task_id="t-usa", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    click = lambda ref: type("A", (), {"ref": ref})()
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True},
+             {"n": 2, "tool": "ask_user", "args": {"question": q}, "result": "The person answered: USA", "ok": True}]
+    state = {"task": "help me filling this form " + form, "steps": steps}
+    assert graph._made_up_value(ctx, state, "click", click("e4")) == ""
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, state, "click", click("e5"))   # never said
+
+
+def test_a_model_judges_which_option_a_misspelled_answer_means():
+    """User 9 Dec ("not agentic"): "Bachlor", then "Bachelor's", was refused for "Bachelor's Degree" because the
+    words differed. A model now reads the field, its options and the latest answer."""
+    from types import SimpleNamespace
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform"
+    q = "What is/was the purpose of your travel? *"
+    refs = {"e19": {"role": "radio", "name": "Bachelor's Degree", "group": q},
+            "e20": {"role": "radio", "name": "Master's Degree", "group": q},
+            "e30": {"role": "textbox", "name": "Your birthday"}}
+
+    class Judge:
+        def __init__(self, text):
+            self.text, self.calls = text, 0
+
+        def chat(self, messages, **kw):
+            self.calls += 1
+            assert kw["json_mode"] is True and "Bachlor" in messages[0]["content"] or "21 feb" in messages[0]["content"]
+            return SimpleNamespace(text=self.text, tokens=10)
+    click = lambda ref: type("A", (), {"ref": ref})()
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True},
+             {"n": 2, "tool": "ask_user", "args": {"question": "Purpose of travel?"},
+              "result": "The person answered: Bachlor", "ok": True}]
+    state = {"task": "fill this form " + form, "steps": steps}
+    judge = Judge('{"option": "Bachelor\'s Degree"}')
+    ctx = graph.Ctx(task_id="t-ba", browser=None, llm=judge)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    assert graph._made_up_value(ctx, state, "click", click("e19")) == ""
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, state, "click", click("e20"))   # not what was meant
+    assert judge.calls == 1   # asked once per answer
+    # Without a model the words alone decide, as before.
+    ctx2 = graph.Ctx(task_id="t-ba2", browser=None, llm=None)
+    ctx2.snap = ctx.snap
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx2, state, "click", click("e19"))
+    # A typed value the agent cleaned up is still the person's.
+    said = steps[:1] + [{"n": 2, "tool": "ask_user", "args": {"question": "Your birthday?"},
+                         "result": "The person answered: 21 feb 2004", "ok": True}]
+    ctx3 = graph.Ctx(task_id="t-ba3", browser=None, llm=Judge('{"same": true}'))
+    ctx3.snap = ctx.snap
+    typed = type("A", (), {"ref": "e30", "text": "21/02/2004", "submit": False})()
+    assert graph._made_up_value(ctx3, {**state, "steps": said}, "type", typed) == ""
+
+
+def test_a_long_form_gets_steps_for_each_answer():
+    """Local 9 Dec: a 14-question form ran out of its 40 steps at question 12 and failed."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform"
+    ctx = graph.Ctx(task_id="t-long", browser=None, llm=None, max_steps=40)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs={})
+    asked = [{"n": i, "tool": "ask_user", "args": {"question": f"Question {i}?"},
+              "result": "The person answered: yes", "ok": True} for i in range(1, 13)]
+    assert graph._step_limit(ctx, {"task": "fill " + form, "steps": asked}) == 40 + 2 * 12
+    refused = [{"n": 1, "tool": "ask_user", "args": {}, "result": "Refused: x", "ok": False}] * 30
+    assert graph._step_limit(ctx, {"task": "fill " + form, "steps": refused}) == 40   # loops add nothing
+    many = asked * 10
+    assert graph._step_limit(ctx, {"task": "fill " + form, "steps": many}) == 40 + graph.FORM_EXTRA_MAX
+    ctx.snap = Snapshot(url="https://example.com", title="x", text="", captcha=False, refs={})
+    assert graph._step_limit(ctx, {"task": "weather in Riyadh", "steps": asked}) == 40   # not a form
+
+
+def test_a_yes_goes_to_the_question_it_answered_not_only_the_latest():
+    """Local 9 Dec: "yes" to "Did you feel supported by the university?", then "no" to the stress question; "Yes"
+    for the support question was refused because only the latest answer ("no") counted."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform"
+    sup = "Did you feel supported by the university (orientation, mentoring, help desks)? *"
+    stress = "Did you experience stress, anxiety, or homesickness after moving abroad? *"
+    refs = {"e6": {"role": "radio", "name": "Yes", "group": sup}, "e7": {"role": "radio", "name": "No", "group": sup},
+            "e9": {"role": "radio", "name": "Yes", "group": stress}, "e10": {"role": "radio", "name": "No", "group": stress}}
+    ctx = graph.Ctx(task_id="t-yes", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    click = lambda ref: type("A", (), {"ref": ref})()
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True},
+             {"n": 2, "tool": "ask_user", "args": {"question": "Did you feel supported by the university (orientation, "
+              "mentoring, help desks)? Please answer Yes, No, or somewhat."}, "result": "The person answered: yes", "ok": True},
+             {"n": 3, "tool": "ask_user", "args": {"question": "Did you experience stress, anxiety, or homesickness after "
+              "moving abroad? Please answer Yes, No, or sometimes."}, "result": "The person answered: no", "ok": True}]
+    state = {"task": "fill " + form, "steps": steps}
+    assert graph._made_up_value(ctx, state, "click", click("e6")) == ""      # Yes for support
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, state, "click", click("e7"))   # not No
+    assert graph._made_up_value(ctx, state, "click", click("e10")) == ""     # No for stress
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, state, "click", click("e9"))
+    # The support Yes already ticked: its answer is used up for that field only.
+    ticked = steps + [{"n": 4, "tool": "click", "args": {"ref": "e6"}, "ok": True,
+                       "result": f'e6 "Yes" in "{sup}" is now checked.'}]
+    assert graph._made_up_value(ctx, {**state, "steps": ticked}, "click", click("e10")) == ""
+
+
+def test_a_vague_answer_can_be_asked_about_and_the_clear_one_wins():
+    """Local 9 Dec: "good" to "How comfortable were you with the language?" (no such option). The fill was refused
+    and the follow-up question was refused too ("good" read as a yes); then "somewhat" was answered, but the first
+    answer kept winning and "Somewhat Comfortable" was refused 7 times until the steps ran out."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform"
+    g = "How comfortable were you with the language of the country? *"
+    refs = {"e14": {"role": "radio", "name": "Very Comfortable", "group": g},
+            "e15": {"role": "radio", "name": "Somewhat Comfortable", "group": g},
+            "e16": {"role": "radio", "name": "Not Comfortable", "group": g}}
+    ctx = graph.Ctx(task_id="t-good", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    click = lambda ref: type("A", (), {"ref": ref})()
+    q1 = "How comfortable were you with the language of the country? (Options: Very Comfortable, Somewhat Comfortable, Not Comfortable)"
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True},
+             {"n": 2, "tool": "ask_user", "args": {"question": q1}, "result": "The person answered: good", "ok": True}]
+    state = {"task": "fill " + form, "steps": steps}
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, state, "click", click("e14"))   # "good" is not clear
+    refused = steps + [{"n": 3, "tool": "click", "args": {"ref": "e14"}, "ok": False,
+                        "result": "Refused: " + graph.MADE_UP_VALUE + ': "Very Comfortable"'}]
+    follow = 'You said "good" about the language. Which fits best: Very Comfortable, Somewhat Comfortable or Not Comfortable?'
+    assert graph._asked_before({**state, "steps": refused}, follow, ctx.snap) is None   # may ask once more
+    answered = refused + [{"n": 4, "tool": "ask_user", "args": {"question": follow},
+                           "result": "The person answered: somewhat", "ok": True}]
+    assert graph._made_up_value(ctx, {**state, "steps": answered}, "click", click("e15")) == ""
+    assert graph.MADE_UP_VALUE in graph._made_up_value(ctx, {**state, "steps": answered}, "click", click("e14"))
+
+
+def test_a_filled_required_field_is_not_asked_again_and_yes_no_questions_are_kept_apart():
+    """Local 9 Dec: (1) "What is your nationality? *" (required, with a star) was asked again at the end of the form,
+    because the star hid the field from the guard; (2) "yez" then "yes" to the university support question was never
+    ticked: the next yes/no question looked like the same field because both had "Yes, No" in them."""
+    from webagent.agent import graph
+    from webagent.browser.session import Snapshot
+    form = "https://docs.google.com/forms/d/e/1FAIpQLSd/viewform"
+    sup = "Did you feel supported by the university (orientation, mentoring, help desks)? *"
+    stress = "Did you experience stress, anxiety, or homesickness after moving abroad? *"
+    refs = {"e3": {"role": "input:text", "name": "What is your nationality? *", "value": "Jordanian"},
+            "e6": {"role": "radio", "name": "Yes", "group": sup}, "e7": {"role": "radio", "name": "No", "group": sup},
+            "e9": {"role": "radio", "name": "Yes", "group": stress}, "e10": {"role": "radio", "name": "No", "group": stress}}
+    ctx = graph.Ctx(task_id="t-nat", browser=None, llm=None)
+    ctx.snap = Snapshot(url=form, title="Form", text="", captcha=False, refs=refs)
+    assert "already holds" in graph._asks_filled_field(ctx, "What is your nationality? (Please type your answer)")
+    steps = [{"n": 1, "tool": "go_to", "args": {"url": form}, "url": form, "result": "Opened", "ok": True},
+             {"n": 2, "tool": "ask_user", "args": {"question": "Did you feel supported by the university (orientation, "
+              "mentoring, help desks)? Please answer Yes, No, or somewhat."}, "result": "The person answered: yes", "ok": True}]
+    nxt = "Did you experience stress, anxiety, or homesickness after moving abroad? Please answer Yes, No, or sometimes."
+    assert "First put the person's last answer" in graph._form_question(ctx, {"task": "fill " + form, "steps": steps + [{"n": 3, "tool": "go_to", "url": form, "ok": True}]}, nxt)
+

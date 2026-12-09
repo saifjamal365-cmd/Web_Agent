@@ -43,7 +43,13 @@ SNAPSHOT_JS = r"""
     root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) deepAll(e.shadowRoot, sel, out); });
     return out;
   };
-  deepAll(document, '[data-wa-ref]').forEach(e => e.removeAttribute('data-wa-ref'));
+  // Stable names on the page (local 9 Dec): names were given again on every look, from the top of the screen, so on
+  // a Google Form that scrolls after each click "e36" was "Not Comfortable" and one step later "CANDA"; the agent
+  // clicked the wrong options and typed into another question's "Other" box. Now an element keeps its name while it
+  // is on the page, and new elements get new numbers. Frames (opts.start) are still numbered after the page's.
+  const stable = !opts.start;
+  if (!stable) deepAll(document, '[data-wa-ref]').forEach(e => e.removeAttribute('data-wa-ref'));
+  const usedRefs = new Set();
   const withShadow = el => {
     if (!el) return '';
     let t = el.innerText || '';
@@ -165,7 +171,7 @@ SNAPSHOT_JS = r"""
       : where === 'view' ? 0 : (where === 'below' ? (r.top < vh * 3 ? 1 : 3) : 2);
     return {el, r, where, rank};
   }).sort((a, b) => a.rank - b.rank || a.r.top - b.r.top || a.r.left - b.r.left);
-  let n = opts.start || 0;   // frames continue the numbering of the page
+  let n = stable ? (window.__waRefN || 0) : (opts.start || 0);   // frames continue the numbering of the page
   for (const {el, r, where} of ranked) {
     if (items.length >= MAX) break;
     // skip a clickable wrapper whose inner element is already listed
@@ -176,13 +182,22 @@ SNAPSHOT_JS = r"""
       : role === 'hover area' ? (nameOf(el) || (el.querySelector('img,svg,picture') ? 'picture' : 'box')) : nameOf(el);
     let name = fullName.length > 90 ? fullName.slice(0, 89) + '…' : fullName;
     if (!name && role === 'clickable') continue;
-    n += 1;
-    const ref = 'e' + n;
+    let ref = stable ? (el.getAttribute('data-wa-ref') || '') : '';
+    if (!ref || usedRefs.has(ref)) { n += 1; ref = 'e' + n; }   // a copied element never shares a name
+    usedRefs.add(ref);
     el.setAttribute('data-wa-ref', ref);
     el.querySelectorAll(SEL).forEach(c => { if (role === 'link' || role === 'button') seen.add(c); });
     const form = el.form || el.closest('form');
     items.push({
       ref, role, name, where, group: groupOf(el, role),
+      // Page order (forms are shown as questions in order) and, for a text box inside a choice question (Google
+      // Forms' "Other" box), the question it belongs to (local 9 Dec: "رد آخر" looked like a required question).
+      y: Math.round(r.top + scrollY),
+      in_group: /^(input|textarea)/.test(role) || role === 'textbox' ? groupOf(el, 'radio') : '',
+      // the title of the question card a text box sits in (a long-text box is often named only "Your answer")
+      in_item: /^(input|textarea)/.test(role) || role === 'textbox'
+        ? (() => { const it = el.closest('[role=listitem]'); const h = it && it.querySelector('[role=heading]');
+                   return h ? clean(h.innerText).slice(0, 120) : ''; })() : '',
       href: el.getAttribute('href') || '',
       // Long values (a share link in a read-only box) are kept whole up to 400 characters; a cut is marked with
       // "…" so the agent never builds an address from a cut value.
@@ -240,6 +255,7 @@ SNAPSHOT_JS = r"""
       || /\/(checkpoint\/|errors\/validatecaptcha)/i.test(location.pathname)
       // Amazon's "503 something went wrong" page when it limits a robot browser (local 6 Dec: amazon.eg 5 times)
       || !!document.querySelector('a[href*="cs_503_"]');
+  if (stable) window.__waRefN = n;   // the next new element gets the next number
   const se =document.scrollingElement || document.documentElement;
   const tables = Array.from(document.querySelectorAll('table,[role=table],[role=grid]')).filter(visible)
       .filter(t => t.querySelectorAll('tr,[role=row]').length >= 2 && t.querySelectorAll('td,th,[role=cell],[role=gridcell]').length >= 4).length;

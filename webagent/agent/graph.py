@@ -35,7 +35,8 @@ from webagent.config import settings
 from webagent.llm import LLM, LLMError, parse_json, recover_tool_call
 
 # Tools that act on the page (refused on a bot check page).
-ON_PAGE = {"click", "type", "select", "press", "keys", "hover", "drag", "fill_form", "answer", "upload_file"}
+ON_PAGE = {"click", "click_on_screen", "type", "select", "press", "keys", "hover", "drag", "fill_form", "answer",
+           "upload_file"}
 
 log = logging.getLogger(__name__)
 

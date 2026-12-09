@@ -107,6 +107,11 @@ How you work:
   person asked for): read the questions in the list (scroll for more), then answer ALL of them with ONE fill_form
   call. A click on a box tells you if it is now checked: never click it again to check.
 - Pages that are not plain forms:
+  * Drawn pages (a game, a board, a map or an app drawn on a canvas): its buttons and squares are not in the page
+    list, but you can still use them. Never answer that you cannot click a drawn page. Call look once to see it,
+    then click_on_screen with what to click in words ("the One Player button", "the middle square of the board").
+    Its result already says what the screen shows after the click (the board, the bot's move, whose turn): do not
+    call look again after it. In a game, think about each move and play until it says win, loss or draw.
   * Menus that open on hover ("opens a menu", ▾): hover the menu, then click the link that appears. A [hover area]
     (a picture or box) shows hidden text when you hover it: hover the right one (count them in page order).
   * "Facts from the page code" at the start of read_page / extract (full names of shortened titles, star ratings,

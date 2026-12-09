@@ -476,6 +476,7 @@ def _tools():
                 "status": t["status"] + (" (paused)" if t.get("pause_requested") else ""),
                 # One truth from the task store: "finished" (it ended) is not "succeeded" (it worked).
                 "state": v["state"], "finished": v["finished"], "succeeded": v["succeeded"],
+                "partly_done": v["partly_done"],
                 "last_steps": [_one_line(speakable(("the person said: " + (s.get("result") or "")) if s.get("tool") ==
                                                    "person" else f"{s.get('tool')}: {s.get('why')}"), 160) for s in steps],
             }
@@ -519,6 +520,8 @@ def _tools():
             if t["status"] in db.FINAL:
                 answer = without_charts(t.get("answer")) or t.get("error") or ""
                 out["answer"] = _one_line(for_people(speakable(answer)), 900)
+                if v.get("missing"):
+                    out["missing"] = for_people(v["missing"])   # what could not be found or done
                 if "http" in answer:
                     out["links"] = "The answer's links are on the caller's screen: never read a link aloud."
             return _reply_in(ctx, out)
@@ -865,7 +868,8 @@ asks, one at a time.
 with priority "now" is said in your reply (one short sentence each), even before what you meant to say: a \
 question the agent asks, the job's end, or something the caller typed in the chat (never ask them for it again). \
 An "idle" item is said only if you have nothing more useful to say. finished means the job ended; only \
-succeeded true means it worked: never say it is done or sent when succeeded is false.
+succeeded true means it worked: never say it is done or sent when succeeded is false. partly_done true \
+means part was found: say what was found, then what is missing (missing), in two short sentences.
 - Do not ask the caller anything you do not need: when their words are clear enough, act at once. Ask one short \
 question only when you really cannot tell what they want. If you did not catch their words, say so kindly \
 ("Sorry, I didn't catch that, could you say it again?") instead of guessing.

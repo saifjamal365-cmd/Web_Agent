@@ -20,7 +20,7 @@ from webagent.config import settings
 
 EMBED_DIM = 256
 ACTIVE = ("queued", "running", "paused", "waiting_approval", "waiting_user")
-FINAL = ("done", "failed", "cancelled")
+FINAL = ("done", "partial", "failed", "cancelled")   # partial: some of it was found (outcome.py)
 
 
 def now() -> datetime:
@@ -422,7 +422,7 @@ def conversation_history(conversation_id: str, before_task: str, limit: int = 5)
     the task asked the person, and the next message "try again." asked "which website?"."""
     with session() as s:
         q = (select(Task).where(Task.conversation_id == conversation_id, Task.id != before_task,
-                                Task.status.in_(("done", "failed", "cancelled") + WAITING))
+                                Task.status.in_(FINAL + WAITING))
              .order_by(Task.created_at.desc()).limit(limit))
         rows = [task_dict(t) for t in s.scalars(q)]
     return list(reversed(rows))

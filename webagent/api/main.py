@@ -391,7 +391,7 @@ def export_chat(chat_id: str) -> Response:
                     headers={"Content-Disposition": f"attachment; filename=\"chat.md\"; filename*=UTF-8''{quote(name + '.md')}"})
 
 
-LABEL_EN = {"done": "done", "failed": "failed", "cancelled": "stopped", "queued": "queued", "running": "working"}
+LABEL_EN = {"done": "done", "partial": "partly done", "failed": "failed", "cancelled": "stopped", "queued": "queued", "running": "working"}
 
 
 @app.delete("/api/tasks/{task_id}")

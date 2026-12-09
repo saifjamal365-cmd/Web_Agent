@@ -22,6 +22,8 @@ from webagent.charts import without_charts
 from webagent.config import settings
 from webagent.llm import GroqLLM, LLMError, parse_json
 
+ENDED = ("done", "partial", "failed")   # a job that ended by itself (not stopped by the person)
+
 log = logging.getLogger(__name__)
 
 ACTIONS = ("start_task", "later_task", "confirm", "say", "pause", "resume", "cancel", "approve", "reject", "wait",
@@ -327,7 +329,7 @@ def task_view(task: dict | None) -> str:
     p = task.get("pending")
     if p:
         lines.append(f"WAITING FOR THE PERSON ({p.get('kind')}): {spoken_question(p.get('message') or '')[:400]}")
-    if task.get("status") in ("done", "failed", "cancelled") and task.get("answer"):
+    if task.get("status") in ENDED + ("cancelled",) and task.get("answer"):
         lines.append(f"Answer (its links are on the screen): {speakable(without_charts(task['answer']))[:700]}")
     return "\n".join(lines)
 
@@ -572,8 +574,11 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
         if p.get("kind") == "approval":
             lines.append("Ask them to say yes or no" + (" (paying or buying: they must tap Approve on the screen)"
                                                          if MONEY.search(str(p.get("message"))) else "") + ".")
-    if event in ("done", "failed") or status in ("done", "failed"):
-        lines.append(f"FINAL RESULT ({status}) - tell it as a short story:\n{str(task.get('answer') or task.get('error') or '')[:3000]}")
+    if event in ENDED or status in ENDED:
+        lines.append(f"FINAL RESULT ({'partly done' if status == 'partial' else status}) - tell it as a short story:\n"
+                     f"{str(task.get('answer') or task.get('error') or '')[:3000]}")
+        if status == "partial" and task.get("error"):
+            lines.append(f"WHAT IS MISSING (say it in one short sentence after what was found): {task['error'][:300]}")
     lines.append("WHAT YOU ALREADY SAID: " + (" | ".join((told or [])[-3:]) or "(nothing yet)"))
     system = NARRATE.format(language="Arabic" if arabic else "English",
                             dialect=" (simple, warm Saudi dialect, as the voice speaks it)" if arabic else "")
@@ -581,7 +586,7 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
     user = "\n\n".join(lines)
     source = user   # everything the narrator was shown: every number it says must come from here
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    final = status in ("done", "failed")
+    final = status in ENDED
     text, long_but_true = "", ""
     try:
         for attempt in range(2):
@@ -608,6 +613,8 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
         text = (("وهذا كل شي، النتيجة على الشاشة." if arabic else "That's it, the result is on the screen.")
                 if status == "done" and told else
                 ("خلصت، والنتيجة على الشاشة." if arabic else "Done. The result is on the screen.") if status == "done"
+                else ("لقيت جزء من المطلوب، والتفاصيل على الشاشة." if arabic
+                      else "I found part of it; the details are on the screen.") if status == "partial"
                 else ("ما ضبطت معي هالمرة، التفاصيل على الشاشة." if arabic else "It didn't work this time; the details are on the screen."))
     # Nothing new to tell: the first line of a job may be the step's own note (what it is doing now); after that,
     # silence is better than a robotic repeat (the page fills the quiet with a soft working sound).
@@ -616,7 +623,7 @@ def narrate(task: dict, after_step: int = 0, event: str = "", told: list[str] | 
         text = why if is_arabic(why) == arabic else ""   # a safe plain line: what it is doing now
     if not text and event in ("waiting_user", "waiting_approval") and p:
         text = spoken_question(p.get("message") or "")   # a question must be heard even if the narrator failed
-    return _for_speech(text, 600 if status in ("done", "failed") else 380), last
+    return _for_speech(text, 600 if status in ENDED else 380), last
 
 
 # ---------------------------------------------------------------- safety (in code)

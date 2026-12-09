@@ -29,6 +29,7 @@ STATES = {
     "waiting_user": "waiting_for_answer",
     "waiting_approval": "waiting_for_approval",
     "done": "succeeded",
+    "partial": "partly_succeeded",
     "failed": "failed",
     "cancelled": "cancelled",
 }
@@ -326,6 +327,7 @@ def view(task: dict, spoken: set[str] | None = None) -> dict:
         "state": state,
         "finished": final,
         "succeeded": task["status"] == "done",
+        "partly_done": task["status"] == "partial",
         "steps": len(steps),
         "question": question_of(task["id"], pending),
         "answers": answers(steps, spoken),
@@ -334,6 +336,8 @@ def view(task: dict, spoken: set[str] | None = None) -> dict:
     }
     if final:
         out["result"] = _one_line(without_charts(task.get("answer")) or task.get("error") or "", 900)
+        if task["status"] in ("partial", "failed") and task.get("error") and task.get("answer"):
+            out["missing"] = _one_line(task["error"], 300)
     return out
 
 
@@ -365,7 +369,8 @@ def news(v: dict, seen: dict | None) -> list[dict]:
         out.append({"priority": "now", "what": ("The agent asks: " if q["kind"] == "question" else
                                                 "The agent waits for approval of: ") + q["say"]})
     if v["finished"] and not seen.get("finished"):
-        out.append({"priority": "now", "what": f"The job {v['state']}: " + (v.get("result") or "")[:300]})
+        out.append({"priority": "now", "what": f"The job {v['state']}: " + (v.get("result") or "")[:300]
+                    + (f" Missing: {v['missing']}" if v.get("missing") else "")})
     elif v["state"] != seen.get("state") and v["state"] in ("paused", "working") and not q:
         out.append({"priority": "silent", "what": f"The job is {v['state'].replace('_', ' ')} now."})
     if v["steps"] > seen.get("steps", 0) and not out:

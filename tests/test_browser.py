@@ -302,3 +302,26 @@ def test_a_google_sheet_grid_is_read_from_the_sheets_own_csv_export(browser, mon
         assert browser.sheet_cells() is None and SHEET_CELLS not in browser.read_text()   # no access: as before
     finally:
         browser._context.unroute(sheet + "/**")
+
+
+def test_element_names_stay_the_same_when_the_page_scrolls(browser, site_url):
+    """Local 9 Dec (Google Form): names were given again on every look from the top of the screen, so after a scroll
+    "e36" was "Not Comfortable" and one step later "CANDA"; the agent clicked the wrong options."""
+    browser.goto(site_url + "/index.html")
+    browser.page.evaluate("""() => { const box = document.createElement('div');
+        for (let i = 0; i < 60; i++) { const b = document.createElement('button'); b.textContent = 'Option ' + i;
+            b.style.display = 'block'; b.style.height = '60px'; box.appendChild(b); }
+        document.body.appendChild(box); }""")
+    first = browser.snapshot()
+    name_of = lambda snap: {r: e["name"] for r, e in snap.refs.items()}
+    before = name_of(first)
+    browser.page.evaluate("() => window.scrollTo(0, document.body.scrollHeight / 2)")
+    after = name_of(browser.snapshot())
+    same = [r for r in before if r in after]
+    assert same and all(before[r] == after[r] for r in same)   # a name never moves to another element
+    # A new element gets a new name, never an old one.
+    browser.page.evaluate("() => { const b = document.createElement('button'); b.textContent = 'Brand new';"
+                          " document.body.prepend(b); window.scrollTo(0, 0); }")
+    again = name_of(browser.snapshot())
+    new = [r for r, n in again.items() if n == "Brand new"]
+    assert new and new[0] not in before

@@ -26,7 +26,7 @@ from langgraph.types import Command, interrupt
 from webagent import files as F
 from webagent import tracing
 from webagent.charts import WANTS_CHART, chart_block
-from webagent.agent import memory, prompts, safety, vision
+from webagent.agent import forms, memory, prompts, safety, vision
 from webagent.agent import split as SP
 from webagent.agent import tools as T
 from webagent.browser.session import (BOT_CHECK_NEXT, GREW_MARK, HOLLOW, SHEET_SUMMARY, SITE_BLOCKED, BrowserError,
@@ -35,7 +35,7 @@ from webagent.config import settings
 from webagent.llm import LLM, LLMError, parse_json, recover_tool_call
 
 # Tools that act on the page (refused on a bot check page).
-ON_PAGE = {"click", "type", "select", "press", "keys", "hover", "drag", "fill_form", "upload_file"}
+ON_PAGE = {"click", "type", "select", "press", "keys", "hover", "drag", "fill_form", "answer", "upload_file"}
 
 log = logging.getLogger(__name__)
 
@@ -110,9 +110,12 @@ def _form_question(ctx: "Ctx", state: dict, question: str) -> str:
                      for s in state.get("steps") or [])
         said = str(asked[-1].get("result") or "").split(":", 1)[1].strip()
         last_q = str((asked[-1].get("args") or {}).get("question") or "")
-        names = _field_names(refs)
-        about = lambda text: {lab for lab, ws in names.items() if any(w in text.lower() for w in ws)}
-        again = bool(about(last_q) & about(question)) or (
+        # The same field asked again? Its label decides, not shared option words: local 9 Dec, every yes/no question
+        # has "Yes, No" in it, so "Did you feel supported...?" and "Did you experience stress...?" counted as one
+        # field, the agent moved on, and the person's "yes" was never ticked.
+        slots = form_slots(ctx.snap)
+        f_last, f_now = asked_field(slots, last_q), asked_field(slots, question)
+        again = (bool(f_last) and f_last == f_now) or (
             _words(last_q) and len(_words(last_q) & _words(question)) / len(_words(last_q) | _words(question)) >= 0.5)
         # Asking the same field again (the answer did not fit it, like "2004" for marital status) is not skipping it.
         if not filled and said and not _no_value(said) and not again:
@@ -141,7 +144,7 @@ def _form_question(ctx: "Ctx", state: dict, question: str) -> str:
     return ""
 
 
-FILL_TOOLS = {"type", "fill_form", "select", "click", "press", "keys"}
+FILL_TOOLS = {"type", "fill_form", "answer", "select", "click", "press", "keys"}
 ONE_QUESTION = "Ask ONE question only"
 CHOICE_ROLES = ("input:radio", "input:checkbox", "radio", "checkbox", "option", "menuitemradio", "switch")
 # Hosted 8 Dec: after the form was sent the agent clicked "Submit another response" and filled it all again.
@@ -237,8 +240,8 @@ def _empty_fields(snap) -> list[str]:
     refs = getattr(snap, "refs", None) or {}
     empty, groups = [], {}
     for e in refs.values():
-        role, name = str(e.get("role") or ""), str(e.get("group") or e.get("name") or "").strip()
-        if e.get("disabled") or not name:
+        role, name = str(e.get("role") or ""), forms.label_of(e)
+        if e.get("disabled") or not name or e.get("in_group"):   # in_group: the "Other" box of a choice (local 9 Dec)
             continue
         if (role.startswith("input") or role.startswith("textarea") or role == "textbox") and                 str(e.get("type") or "") in TEXT_TYPES and not str(e.get("value") or "").strip():
             empty.append(name)
@@ -367,11 +370,20 @@ def _made_up_value(ctx: "Ctx", state: dict, name: str, args) -> str:
         known = (date.group(1) in source) if date else (v in source)
         if is_choice and (AFFIRM.search(v) or NEGATE.search(v) or len(v) <= 3):
             known = False   # a bare "yes" said once (or a follow-up task called "yes") is not every Yes on the form
+            if not (AFFIRM.search(v) or NEGATE.search(v)):
+                # A short option that is not yes/no ("USA", "UK") is known when one of the person's answers names it
+                # as a whole word (local 9 Dec: "USA" was answered and refused 14 times, and the job failed)
+                word = re.compile(r"(?<!\w)" + re.escape(v) + r"(?!\w)")
+                known = any(word.search(_norm_value(a)) for _, _, a in _answers(state))
         if not known and is_choice:
             known = _choice_answered(state, el, value)
         if not known and is_choice:
             from webagent.voice_turns import same_choice   # "عازب" said for "Single" (local 9 Dec)
             known = any(same_choice(value, a) for _, _, a in _answers(state))
+        if not known and is_choice:
+            known = _meant_option(ctx, state, el, value)   # "Bachlor" for "Bachelor's Degree": a model reads it
+        if not known and not is_choice:
+            known = _meant_text(ctx, state, label, value)  # "21 feb 2004" typed as "21/02/2004"
         if not known and not is_choice and lenient:
             continue
         if not known:
@@ -396,6 +408,122 @@ ALL_YES = re.compile(r"\ball (?:of them )?yes\b|\byes (?:to )?all\b|كلها (?:
 ALL_NO = re.compile(r"\ball (?:of them )?no\b|\bno (?:to )?all\b|كلها لا|الكل لا|كله لا", re.I)
 
 
+MEANT = """A person is filling a form by answering questions one at a time.
+The form's field: "{group}"
+Its options: {options}
+The questions the person was asked and their answers, oldest first:
+{talk}
+Which option did the person choose for THIS field? The latest answer about this field wins (they may have changed or
+made it clearer). Judge the meaning: spelling mistakes, short forms, another language and synonyms count ("Bachlor"
+is "Bachelor's Degree", "امريكا" is "USA", "somewhat" is "Somewhat Comfortable"). Ignore answers to other questions.
+Answer "" when no answer picks an option of this field clearly (a vague "good" for "Very / Somewhat / Not
+Comfortable" is not clear).
+Reply with JSON only: {{"option": "<one option exactly as written above, or empty>"}}"""
+
+
+def _meant_option(ctx: "Ctx", state: dict, el: dict, option: str) -> bool:
+    """User 9 Dec: "it is not agentic: a new form cannot be answered". The person answered "Bachlor", then
+    "Bachelor's", and the option "Bachelor's Degree" was refused each time because the words were not the same. When
+    code cannot match the words, a model reads the field, its options and the person's latest answer and says which
+    option they meant. Only the latest answer counts (one answer, one field), and the model must name this option."""
+    answers = _answers(state)
+    llm = getattr(ctx, "llm", None)
+    if not answers:
+        return False
+    group = str(el.get("group") or "")
+    snap = ctx.snap
+    options = [str(e.get("name") or "") for e in (getattr(snap, "refs", None) or {}).values()
+               if str(e.get("group") or "") == group and str(e.get("role") or "").replace("input:", "") in ("radio", "checkbox")]
+    options = [o for o in dict.fromkeys(options) if o] or [option]
+    talk = _field_talk(state, el)
+    # Plain code first, no model call: the latest answer is the first word(s) of exactly one option ("somewhat" for
+    # "Somewhat Comfortable", "master" for "Master's Degree").
+    said = _norm_value(talk[-1][2]) if talk else ""
+    starts = [o for o in options if said and len(said) >= 3 and re.match(re.escape(said) + r"(?!\w)|" + re.escape(said) + r"'s\b",
+                                                                        _norm_value(o))]
+    if len(starts) == 1:
+        return _norm_value(starts[0]) == _norm_value(option)
+    if llm is None or not hasattr(llm, "chat"):
+        return False
+    key = (group, tuple(talk))
+    if key not in ctx.meant:
+        ctx.meant[key] = ""
+        lines = "\n".join(f'- Q: "{q[:300]}" A: "{a[:200]}"' for _, q, a in talk)
+        try:
+            reply = llm.chat([{"role": "user", "content": MEANT.format(group=group[:300], options=json.dumps(options[:30], ensure_ascii=False),
+                                                                      talk=lines)}],
+                             json_mode=True, max_tokens=300, temperature=0, reasoning="low")
+            ctx.on_tokens(getattr(reply, "tokens", 0) or 0)
+            ctx.meant[key] = str(parse_json(reply.text or "").get("option") or "").strip()
+        except Exception as exc:   # no model answer: the words alone decide, as before
+            log.info("Which option was meant: no answer (%s)", exc)
+    return bool(ctx.meant[key]) and _norm_value(ctx.meant[key]) == _norm_value(option)
+
+
+MEANT_TEXT = """A person is filling a form by answering questions one at a time.
+The form's field: "{label}"
+The question the person was asked: "{question}"
+The person's answer: "{answer}"
+The agent wants to type into this field: "{value}"
+Is that the person's answer for THIS field? Fixed spelling, capital letters, a cleaner format (a date, a phone
+number, digits for number words) or a translation are fine. A new fact the person did not give, or an answer to
+another question, is not.
+Reply with JSON only: {{"same": true or false}}"""
+
+
+def _meant_text(ctx: "Ctx", state: dict, label: str, value: str) -> bool:
+    """The typed-field twin of _meant_option: the latest answer, cleaned up by the agent, is still the person's."""
+    answers = _answers(state)
+    llm = getattr(ctx, "llm", None)
+    if not answers or llm is None or not hasattr(llm, "chat"):
+        return False
+    _, question, answer = _field_answer(state, {"name": label})[0]
+    key = ("text", label, question, answer, value)
+    if key not in ctx.meant:
+        ctx.meant[key] = ""
+        try:
+            reply = llm.chat([{"role": "user", "content": MEANT_TEXT.format(label=label[:300], question=question[:400],
+                                                                           answer=answer[:300], value=str(value)[:300])}],
+                             json_mode=True, max_tokens=300, temperature=0, reasoning="low")
+            ctx.on_tokens(getattr(reply, "tokens", 0) or 0)
+            ctx.meant[key] = "yes" if parse_json(reply.text or "").get("same") is True else ""
+        except Exception as exc:
+            log.info("Is the typed value the person's: no answer (%s)", exc)
+    return ctx.meant[key] == "yes"
+
+
+_WORD = re.compile(r"[^\W\d_]{3,}", re.U)
+
+
+def _field_answer(state: dict, el: dict) -> tuple[tuple[int, str, str] | None, bool]:
+    """(the person's answer for this field, found by its question). The answer to the question that names the field
+    (most words of its label in the question), else the latest answer. Local 9 Dec: the agent asked two questions, got
+    "yes" then "no", and "Yes" for the first one was refused because only the latest answer ("no") counted."""
+    answers = _answers(state)
+    if not answers:
+        return None, False
+    # The LATEST answer to a question about this field: local 9 Dec, "good" (no such option) then "somewhat" to the
+    # follow-up; the first answer kept winning and "Somewhat Comfortable" was refused 7 times.
+    about = [a for a in answers if _about_field(el, a[1]) >= 0.6]
+    return (about[-1], True) if about else (answers[-1], False)
+
+
+def _about_field(el: dict, question: str) -> float:
+    """How much a question is about this field: the share of the field label's words it uses."""
+    label = set(w.lower() for w in _WORD.findall(str(el.get("group") or el.get("name") or "")))
+    if len(label) < 2:
+        return 0.0
+    return len(label & set(w.lower() for w in _WORD.findall(question or ""))) / len(label)
+
+
+def _field_talk(state: dict, el: dict) -> list[tuple[int, str, str]]:
+    """The person's answers that may be about this field, oldest first: from the first question about it on (a
+    follow-up like "Which of these do you mean?" may not name the field), at most the last 4."""
+    answers = _answers(state)
+    first = next((i for i, a in enumerate(answers) if _about_field(el, a[1]) >= 0.4), None)
+    return answers[first:][-4:] if first is not None else answers[-1:]
+
+
 def _choice_answered(state: dict, el: dict, option: str) -> bool:
     """A choice the person's latest answer gives: "yes" / "موافق" / "نعمممم" ticks an agreeing option (Yes, I agree,
     a consent box) and "no" / "لا" a No option, once per answer; "all yes" / "كلها نعم" every Yes. Local 8 Dec: the
@@ -408,10 +536,14 @@ def _choice_answered(state: dict, el: dict, option: str) -> bool:
     no_option = bool(NEGATE.search(option))
     if (ALL_YES.search(said) and yes_option) or (ALL_NO.search(said) and no_option):
         return True
-    n, _, answer = answers[-1]
+    (n, _, answer), matched = _field_answer(state, el)
     answer = re.sub(r"(\w)\1{2,}", r"\1", answer)   # "نعمممم" is "نعم"
+    group = str(el.get("group") or "")
+    # One answer, one choice. An answer matched to this field by its question may still fill this field even if
+    # other fields were ticked since; only a choice already ticked in THIS field uses it up.
     choices_since = sum(1 for x in state.get("steps") or [] if int(x.get("n") or 0) > int(n or 0) and x.get("ok", True)
-                        and x.get("tool") in ("click", "select", "fill_form") and " is now checked" in str(x.get("result") or ""))
+                        and x.get("tool") in ("click", "select", "fill_form") and " is now checked" in str(x.get("result") or "")
+                        and (not matched or (group and f'in "{group[:40]}' in str(x.get("result") or ""))))
     if choices_since:
         return False   # one answer, one choice: the next question needs the next answer
     if NEGATE.search(answer):
@@ -425,6 +557,24 @@ def _refusals(state: dict, start: str) -> int:
 
 def _final_stretch(state: dict, max_steps: int) -> bool:
     return state.get("step_count", 0) >= max_steps - FINAL_STEPS
+
+
+FORM_EXTRA = 2       # steps added for each answer the person gives on a form (ask + fill)
+FORM_EXTRA_MAX = 80  # at most this many extra steps (a 40-question form)
+
+
+def _step_limit(ctx: "Ctx", state: dict) -> int:
+    """The task's step budget. Local 9 Dec: a 14-question Google Form ran out of its 40 steps at question 12 and
+    failed, although every answer moved it on. On a form, each answer the person gives adds the steps to fill it, so a
+    long form is limited by its length, not by a fixed number; loops still end (refusals add nothing)."""
+    snap = ctx.snap
+    if not (FORM_URL.search(getattr(snap, "url", "") or "") or FORM_URL.search(state.get("task") or "")):
+        return ctx.max_steps
+    # Local 9 Dec (job 9bc5f2f14dad): a 22-question form, every question answered once, ran out at the Submit
+    # button. The budget grows with the form's size too (3 steps a question: ask, fill, a spare), not only with the
+    # answers given so far.
+    size = len(forms.questions(snap)) if snap is not None else 0
+    return ctx.max_steps + min(max(FORM_EXTRA * len(_answers(state)), 3 * size), FORM_EXTRA_MAX)
 
 
 class AgentState(TypedDict, total=False):
@@ -484,6 +634,7 @@ class Ctx:
     early_plan: Future | None = None           # the plan, made while the browser opened (start_plan_early)
     seen: dict = field(default_factory=dict)   # url -> the page text the model was shown (for a last answer)
     links: set = field(default_factory=set)    # every link address on the pages the agent saw (finish checks them)
+    meant: dict = field(default_factory=dict)  # (field, answer) -> the option the person meant (_meant_option)
 
     def __post_init__(self):
         if self.env.task_id == "local":
@@ -1073,13 +1224,14 @@ def _decide(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     if ctx.is_cancelled():
         return {"status": "cancelled", "answer": "Cancelled by the person.", "pending": None}
-    if state.get("step_count", 0) >= ctx.max_steps:
+    limit = _step_limit(ctx, state)
+    if state.get("step_count", 0) >= limit:
         last = None if state.get("salvaged") else _salvage(ctx, state)
         if last:
             return {**last, "pending": None}
         return {"status": "failed", "pending": None,
-                "answer": (f"توقفت بعد {ctx.max_steps} خطوة دون إنهاء المهمة. " if _arabic(state) else
-                           f"Stopped after {ctx.max_steps} steps without finishing. ") + _notes_summary(state)}
+                "answer": (f"توقفت بعد {limit} خطوة دون إنهاء المهمة. " if _arabic(state) else
+                           f"Stopped after {limit} steps without finishing. ") + _notes_summary(state)}
     if time.time() - state.get("started", time.time()) > ctx.max_seconds:
         return {"status": "failed", "pending": None,
                 "answer": (f"توقفت بعد {ctx.max_seconds // 60} دقيقة دون إنهاء المهمة. " if _arabic(state) else
@@ -1103,6 +1255,9 @@ def _decide(state: AgentState, config) -> dict:
             # - which the checker passed. So the cells and the SUMMARY are part of every view of a sheet.
             snap_text = (_check_text({"result": cells}, 2500) + "\n(read_table gives every row of this tab)\n\n"
                          "PAGE ELEMENTS:\n" + snap_text)
+        qs = forms.questions(snap)
+        if forms.is_form(qs):   # a form is shown as its questions (user 9 Dec: agentic, not boxes and rules)
+            snap_text = forms.render(qs, [(q, a) for _, q, a in _answers(state)]) + "\n\nPAGE ELEMENTS:\n" + snap_text
         if browser.url and browser.url != "about:blank":
             ctx.seen.pop(browser.url, None)
             ctx.seen[browser.url] = snap_text[:3000]
@@ -1127,8 +1282,8 @@ def _decide(state: AgentState, config) -> dict:
         except Exception as exc:
             snap_text = f"(Could not read the app window: {exc})"
 
-    messages = [{"role": "system", "content": prompts.SYSTEM}, {"role": "user", "content": _render(state, snap_text, ctx.max_steps)}]
-    only = FINAL_TOOLS if _final_stretch(state, ctx.max_steps) else ctx.tools_now(state)
+    messages = [{"role": "system", "content": prompts.SYSTEM}, {"role": "user", "content": _render(state, snap_text, limit)}]
+    only = FINAL_TOOLS if _final_stretch(state, limit) else ctx.tools_now(state)
     missing = T.missing_groups(ctx.groups_now(state), helper=ctx.helper)
     if not missing:
         only = only - {"more_tools"}
@@ -1384,6 +1539,14 @@ def _asked_before(state: AgentState, question: str, snap=None) -> str | None:
             one_field = not re.search(r"(?m)^\s*\d+[.)]\s", question) and len(question) <= 260
             if latest and times < 2 and one_field and not _is_yes(a):
                 return None
+            # Local 9 Dec: to "How comfortable were you with the language?" the person said "good" (no such option).
+            # The fill was refused ("never gave this value: ask the person") and the question to ask was refused
+            # here ("good" read as a yes): the two rules blocked each other until the steps ran out. When a fill was
+            # refused after this answer, asking about that field once more is what the refusal asked for.
+            refused_after = any(int(s.get("n") or 0) > int(n or 0) and MADE_UP_VALUE in str(s.get("result") or "")
+                                for s in state.get("steps") or [])
+            if refused_after and times < 3 and one_field:
+                return None
             follow = (" They said yes: do it now. If it was a message to send, type exactly that text in the message "
                       "box and send it; the system does not ask again for the text the person approved."
                       if _is_yes(a) else " Act on that answer.")
@@ -1425,9 +1588,9 @@ def form_slots(snap) -> list[dict]:
     slots: dict[str, dict] = {}
     for e in refs.values():
         role = str(e.get("role") or "")
-        if e.get("disabled") or not role.startswith(FIELD_ROLES) or role.startswith("input:password"):
+        if e.get("disabled") or not role.startswith(FIELD_ROLES) or role.startswith("input:password") or e.get("in_group"):
             continue
-        label = str(e.get("group") or e.get("name") or "").strip()
+        label = forms.label_of(e)
         if len(label) < 2:
             continue
         if role in CHOICE_ROLES and e.get("group"):
@@ -1466,7 +1629,10 @@ def asked_field(slots: list[dict], question: str) -> str:
     """The one field a question is about ("" when it names none, or several). An empty field wins over a filled one
     with the same words."""
     q = (question or "").lower()
-    hits = [s for s in slots if s["field"].lower()[:40] in q
+    # Local 9 Dec: the field "What is your nationality? *" (the star marks a required field) was not found in "What
+    # is your nationality? (Please type your answer)", so the guard missed it and the agent asked it a second time.
+    key = lambda f: re.sub(r"[\s*?:؟.]+$", "", f.lower())[:40]
+    hits = [s for s in slots if key(s["field"]) and key(s["field"]) in q
             or any(c.lower() in q for c in s.get("choices", []) if len(c) >= 4)]
     if not hits:   # "what's your email?" for the field "Email Address": a type word in both
         hits = [s for s in slots if s["type"] in ("email", "phone", "date")
@@ -1694,7 +1860,7 @@ def _changes_unasked_sheet(state: dict, name: str, args, snap, url: str) -> str:
     stop = ("The task only asks to read this sheet, so do not change the person's sheet (other people may use it). "
             "Its cells and a SUMMARY worked out by code are shown with the page: give the analysis or dashboard in "
             "your answer as short tables, and finish.")
-    if name in ("type", "keys", "fill_form", "select", "upload_file"):
+    if name in ("type", "keys", "fill_form", "answer", "select", "upload_file"):
         return stop
     if name == "press" and not re.fullmatch(r"\s*(escape|esc|page_?up|page_?down|home|end|arrow\w*|up|down|left|"
                                             r"right|tab)\s*", str(getattr(args, "key", "")), re.I):
@@ -1801,7 +1967,7 @@ def gate(state: AgentState, config) -> dict:
         # live 4 Dec (chess): at a CAPTCHA the agent gave up; the person wants to pass checks themselves. Only give_up:
         # a finish with a real answer is fine (live 4 Dec: chess.com showed its list and a check widget together)
         return {"decision": {"refused": "This page is a bot check a person can pass. Before you stop, " + BOT_CHECK_NEXT}}
-    if (_final_stretch(state, ctx.max_steps) and p["name"] not in FINAL_TOOLS
+    if (_final_stretch(state, _step_limit(ctx, state)) and p["name"] not in FINAL_TOOLS
             and not (p["name"] == "ask_user" and on_check)):   # first: the real reason
         return {"decision": {"refused": "You are out of browsing steps. Call note for facts you saw, then finish "
                                         "with the best answer from what you found (say what is missing)."}}
@@ -1839,9 +2005,19 @@ def gate(state: AgentState, config) -> dict:
     made_up = T.invented_personal(p["name"], args, ctx.snap, _person_text(state))
     if made_up:
         return {"decision": {"refused": made_up}}
+    on_form = forms.is_form(forms.questions(ctx.snap)) if ctx.snap is not None else False
     if p["name"] == "ask_user":
-        again = (_asked_before(state, args.question, ctx.snap) or _confirms_a_clear_answer(state, args.question)
-                 or _form_question(ctx, state, args.question) or _asks_filled_field(ctx, args.question))
+        if on_form:
+            # User 9 Dec: "this deterministic approach is not approved". On a form the model leads: it sees THE FORM
+            # (each question and its answer now). A question it may not need is said once as advice, then allowed:
+            # rules that kept refusing blocked each other and the job got stuck.
+            again = _asked_before(state, args.question, ctx.snap) or _asks_filled_field(ctx, args.question)
+            if again and not any(str(s.get("result") or "").startswith("Refused: " + again) for s in state.get("steps") or []):
+                return {"decision": {"refused": again + " (If you really need to ask it, ask again.)"}}
+            again = ""
+        else:
+            again = (_asked_before(state, args.question, ctx.snap) or _confirms_a_clear_answer(state, args.question)
+                     or _form_question(ctx, state, args.question))   # off the form: "open the form first"
         if again:
             return {"decision": {"refused": again}}
         if CHECK_WORDS.search(args.question) and ctx.snap is not None and not ctx.snap.captcha:
@@ -1849,13 +2025,10 @@ def gate(state: AgentState, config) -> dict:
             return {"decision": {"refused": "This page shows no CAPTCHA or bot check (the browser checked it), so "
                                             "there is nothing for the person to pass. Do not ask about one: go on "
                                             "with the task on this page."}}
-    if p["name"] in ("type", "fill_form") and (bad := _not_an_email(ctx, p["name"], args, state)
-                                               or _wrong_field(ctx, state, p["name"], args)):
+    if p["name"] in ("type", "fill_form") and (bad := _not_an_email(ctx, p["name"], args, state)):
         return {"decision": {"refused": bad}}
-    if p["name"] in ("type", "select", "click", "fill_form"):
-        made_up = _made_up_value(ctx, state, p["name"], args)
-        if made_up:
-            return {"decision": {"refused": made_up}}
+    # The word-matching checks (_made_up_value, _wrong_field, _form_question) no longer refuse: the model decides
+    # what the person meant, and invented personal details are still refused above (invented_personal).
     if p["name"] == "click" and (again := _resend_form(ctx, state, args.ref)):
         return {"decision": {"refused": again}}
     if p["name"] == "click" and (detour := _sign_in_on_form(ctx, state, args.ref)):
@@ -2931,7 +3104,7 @@ def after_decide(state: AgentState) -> str:
     if state.get("salvaged") and state.get("answer") and state.get("status") == "running" and not state.get("pending"):
         return "check"   # out of steps, answered from what was seen
     if not state.get("pending"):
-        return "decide" if state.get("step_count", 0) < settings.max_steps + 2 else "learn"
+        return "decide" if state.get("step_count", 0) < settings.max_steps + FORM_EXTRA_MAX + 2 else "learn"
     return "gate"
 
 

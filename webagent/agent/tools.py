@@ -190,6 +190,16 @@ class FillForm(BaseModel):
     why: str = WHY
 
 
+class Answer(BaseModel):
+    """Answer ONE question of the form on the page (see THE FORM list): you decide what the person meant, in words;
+    the system finds the question and ticks or types it. It does not send the form."""
+    question: str = Field(description="The question's words as THE FORM list writes them (its number also works)")
+    value: str = Field(description="The answer: an option exactly as the list writes it (\"Master's Degree\"); for "
+                                   "choose ANY, options separated by ; (or none); \"Other: <their words>\"; or the text "
+                                   "to write")
+    why: str = WHY
+
+
 class UploadFile(BaseModel):
     """Attach one of the person's files (see list_files) to a file field or upload button of a form."""
     ref: str = Field(description="The file field or upload button ref")
@@ -313,7 +323,7 @@ TOOLS: dict[str, type[BaseModel]] = {
     "go_to": GoTo, "web_search": WebSearch, "click": Click, "type": Type, "select": Select, "press": Press,
     "keys": Keys, "hover": Hover, "drag": Drag, "scroll": Scroll, "back": Back, "switch_tab": SwitchTab, "read_page": ReadPage,
     "find_in_page": FindInPage, "extract": Extract, "read_table": ReadTable, "look": Look,
-    "fill_form": FillForm, "upload_file": UploadFile, "list_files": ListFiles, "read_file": ReadFile,
+    "fill_form": FillForm, "answer": Answer, "upload_file": UploadFile, "list_files": ListFiles, "read_file": ReadFile,
     "login": Login, "delegate": Delegate,
     "desktop_open": DesktopOpen, "desktop_read": DesktopRead, "desktop_click": DesktopClick,
     "desktop_type": DesktopType, "desktop_keys": DesktopKeys, "desktop_close": DesktopClose,
@@ -333,7 +343,7 @@ CORE = {"go_to", "web_search", "click", "type", "select", "press", "scroll", "ba
 GROUPS: dict[str, set[str]] = {
     "tables": {"read_table"},
     "gestures": {"keys", "hover", "drag"},
-    "forms": {"fill_form"},
+    "forms": {"fill_form", "answer"},
     "files": {"list_files", "read_file", "upload_file"},
     "login": {"login"},
     "helpers": {"delegate"},
@@ -344,7 +354,7 @@ FREE_GROUPS = {"gestures", "tables", "forms"}   # harmless: a call to one of the
 GROUP_HELP = {
     "tables": "tables (read_table: data tables as rows and columns)",
     "gestures": "gestures (keys: real keyboard for spreadsheets and editors; hover: menus that open on hover; drag)",
-    "forms": "forms (fill_form: fill many fields in one step)",
+    "forms": "forms (answer: one question of a form in words; fill_form: many fields in one step)",
     "files": "files (list_files; read_file for PDF, Word, Excel, CSV; upload_file)",
     "login": "login (use the person's own login for a website)",
     "helpers": "helpers (delegate the parts of a big research task to 2-6 helper agents)",
@@ -1056,6 +1066,10 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
             return ToolResult(browser.tables(args.words, args.index))
         if name == "fill_form":
             return ToolResult(browser.fill_form([f.model_dump() for f in args.fields]))
+        if name == "answer":
+            from webagent.agent import forms
+            return ToolResult(forms.answer(browser, args.question, args.value)
+                              + " (Nothing was sent yet: the form's button sends it.)")
         if name == "upload_file":
             return ToolResult(browser.upload(args.ref, F.resolve(args.file, env.task_id)))
         if name == "list_files":

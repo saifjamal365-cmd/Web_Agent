@@ -190,6 +190,16 @@ class FillForm(BaseModel):
     why: str = WHY
 
 
+class ClickOnScreen(BaseModel):
+    """Click something you can SEE but that is not in the page list: a button, square or piece drawn on a canvas (a
+    game board, a drawn app, a map). Say what to click in words; the system finds it on a screenshot and clicks it
+    with the real mouse. Use click with a ref whenever the thing is in the page list. Look again after it to see
+    what changed."""
+    target: str = Field(description="What to click, as it looks: 'the One Player button', 'the top-left square of "
+                                    "the board', 'the empty square in the middle'")
+    why: str = WHY
+
+
 class Answer(BaseModel):
     """Answer ONE question of the form on the page (see THE FORM list): you decide what the person meant, in words;
     the system finds the question and ticks or types it. It does not send the form."""
@@ -323,7 +333,7 @@ TOOLS: dict[str, type[BaseModel]] = {
     "go_to": GoTo, "web_search": WebSearch, "click": Click, "type": Type, "select": Select, "press": Press,
     "keys": Keys, "hover": Hover, "drag": Drag, "scroll": Scroll, "back": Back, "switch_tab": SwitchTab, "read_page": ReadPage,
     "find_in_page": FindInPage, "extract": Extract, "read_table": ReadTable, "look": Look,
-    "fill_form": FillForm, "answer": Answer, "upload_file": UploadFile, "list_files": ListFiles, "read_file": ReadFile,
+    "fill_form": FillForm, "answer": Answer, "click_on_screen": ClickOnScreen, "upload_file": UploadFile, "list_files": ListFiles, "read_file": ReadFile,
     "login": Login, "delegate": Delegate,
     "desktop_open": DesktopOpen, "desktop_read": DesktopRead, "desktop_click": DesktopClick,
     "desktop_type": DesktopType, "desktop_keys": DesktopKeys, "desktop_close": DesktopClose,
@@ -342,7 +352,7 @@ CORE = {"go_to", "web_search", "click", "type", "select", "press", "scroll", "ba
         "give_up"}
 GROUPS: dict[str, set[str]] = {
     "tables": {"read_table"},
-    "gestures": {"keys", "hover", "drag"},
+    "gestures": {"keys", "hover", "drag", "click_on_screen"},
     "forms": {"fill_form", "answer"},
     "files": {"list_files", "read_file", "upload_file"},
     "login": {"login"},
@@ -353,7 +363,8 @@ HELPER_NO_GROUPS = {"login", "helpers", "desktop"}
 FREE_GROUPS = {"gestures", "tables", "forms"}   # harmless: a call to one of their tools just works
 GROUP_HELP = {
     "tables": "tables (read_table: data tables as rows and columns)",
-    "gestures": "gestures (keys: real keyboard for spreadsheets and editors; hover: menus that open on hover; drag)",
+    "gestures": "gestures (keys: real keyboard for spreadsheets and editors; hover: menus that open on hover; drag; "
+                "click_on_screen: click what you see on a canvas, game board or drawn app)",
     "forms": "forms (answer: one question of a form in words; fill_form: many fields in one step)",
     "files": "files (list_files; read_file for PDF, Word, Excel, CSV; upload_file)",
     "login": "login (use the person's own login for a website)",
@@ -598,6 +609,9 @@ def gate(name: str, args: BaseModel, snap: Snapshot | None, last_typed: dict | N
                         return Gate("refuse", r)
             r = safety.risky_reason(el)
             return Gate("approval", r) if r else Gate("ok")
+    if name == "click_on_screen":   # the same approval rule as a click: by the words of what is clicked
+        r = safety.risky_reason({"name": args.target, "role": "button"})
+        return Gate("approval", r) if r else Gate("ok")
     if name == "press" and args.key == "Enter" and last_typed:
         r = safety.submit_reason(last_typed)
         return Gate("approval", r) if r else Gate("ok")
@@ -1066,6 +1080,28 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
             return ToolResult(browser.tables(args.words, args.index))
         if name == "fill_form":
             return ToolResult(browser.fill_form([f.model_dump() for f in args.fields]))
+        if name == "click_on_screen":
+            if browser.live_source is not None:
+                return ToolResult("click_on_screen works on web pages; for a desktop app use desktop_click.", ok=False)
+            shot = browser.screenshot(quality=80)
+            key = args.target.strip().lower()
+            missed = getattr(browser, "_screen_misses", {})   # target -> points where a click changed nothing
+            spot, tokens = vision.locate(llm, shot, args.target, tuple(browser.viewport), wrong=missed.get(key))
+            if not spot.get("found"):
+                return ToolResult(f'Could not find "{args.target}" on the screen. The screen shows: '
+                                  f'{spot.get("what") or "nothing like it"}. Look at the page (look) and describe the '
+                                  "target as it appears, or scroll to it.", ok=False, tokens=tokens)
+            out = browser.click_at(spot["x"], spot["y"])
+            if "did not change" in out:
+                missed.setdefault(key, []).append((spot["x"], spot["y"]))
+            else:
+                missed.pop(key, None)
+            browser._screen_misses = missed
+            # one look after the click, so a game move is ONE step (the agent saw "no text changed" and looked again
+            # after every move, and ran out of steps mid-game)
+            now, t2 = vision.look(llm, browser.screenshot(quality=80), vision.AFTER_CLICK, max_tokens=350)
+            return ToolResult(f'Found "{args.target}" ({spot.get("what", "")}). {out}\nThe screen now: {now}',
+                              tokens=tokens + t2)
         if name == "answer":
             from webagent.agent import forms
             return ToolResult(forms.answer(browser, args.question, args.value)

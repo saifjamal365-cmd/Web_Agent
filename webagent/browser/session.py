@@ -1992,6 +1992,32 @@ class BrowserSession:
                     "answer: none. Do not retype the same search in other forms.")
         return f"Opened {self.url}"
 
+    def click_at(self, x: float, y: float) -> str:
+        """A real mouse click at a point of the screen (page pixels of the view): for pages drawn on a canvas, where
+        the thing to click is not an element (user 9 Dec: a tic-tac-toe game)."""
+        w, h = self.viewport
+        if not (0 <= x < w and 0 <= y < h):
+            raise BrowserError(f"The point ({x:.0f}, {y:.0f}) is outside the screen ({w} x {h}).")
+        before_url, before_pages, before_lines = self.url, len(self.pages), self._body_lines()
+        try:
+            before = self.page.screenshot(type="jpeg", quality=40, scale="css", timeout=8000)
+        except Exception:
+            before = b""
+        self.page.mouse.move(x, y)
+        self.page.mouse.click(x, y)
+        out = self._after_action(before_url, before_pages, before_lines)
+        self.page.wait_for_timeout(600)   # games and drawn apps animate after a click
+        try:
+            changed = self.page.screenshot(type="jpeg", quality=40, scale="css", timeout=8000) != before
+        except Exception:
+            changed = True
+        if changed:   # a drawn page changes pixels, not text: "no text changed" would mislead the agent
+            out = out.replace("No visible text changed on the page.", "").strip()
+            note = " The screen changed."
+        else:
+            note = " The screen did not change: the click may have missed."
+        return f"Clicked the screen at ({x:.0f}, {y:.0f}).{note} {out}".strip()
+
     def click(self, ref: str) -> str:
         loc = self._locator(ref)
         before_url, before_pages, before_lines = self.url, len(self.pages), self._body_lines()

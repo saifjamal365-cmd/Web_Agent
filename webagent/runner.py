@@ -9,7 +9,7 @@ from typing import Callable
 
 from langgraph.types import Command
 
-from webagent import control, files, tracing
+from webagent import control, files, outcome, tracing
 from webagent.agent import safety, smalltalk
 from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer, start_plan_early
 from webagent.charts import without_charts
@@ -30,6 +30,8 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
         status = h.get("status") or "done"
         if status == "failed":
             answer = "[THIS TASK FAILED] " + answer
+        elif status == "partial":
+            answer = "[PARTLY DONE, missing: " + (h.get("error") or "a part") + "] " + answer
         elif status == "cancelled":
             answer = "[STOPPED by the person before it finished] " + answer
         elif status in db.WAITING:
@@ -386,8 +388,19 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
             status = "cancelled"
         answer = result.get("answer") or ("Cancelled by the person." if status == "cancelled" else "No answer.")
         sources = result.get("sources") or []
-        db.update_task(task_id, status=status, answer=answer, sources=sources,
-                       error=None if status == "done" else answer)
+        error = None if status == "done" else answer
+        if status == "done" and not task.get("watch_id"):
+            # Done only when everything asked for was retrieved or completed; Partly done when useful facts came
+            # back but a part is missing; Failed when nothing useful did. The answer (what was found) is always
+            # kept, with a short reason (user 9 Dec). Watches keep their own "changed / no change" result.
+            judged = outcome.classify(task.get("request") or "", answer, llm if isinstance(llm, GroqLLM) else None)
+            if judged["outcome"] in ("partial", "failed"):
+                status = judged["outcome"]
+                error = judged["reason"] or "Not everything asked for was done."
+                db.add_step(task_id, node="check", tool="check", args={}, why="Was everything asked for done?",
+                            result=("Partly done: " if status == "partial" else "Not completed: ") + error,
+                            ok=False, url=None)
+        db.update_task(task_id, status=status, answer=answer, sources=sources, error=error)
         if task.get("watch_id"):
             db.record_watch_result(task["watch_id"], status, answer)
     except Exception as exc:

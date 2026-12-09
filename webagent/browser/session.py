@@ -1328,7 +1328,24 @@ class BrowserSession:
         loc = root.locator(f'[data-wa-ref="{ref}"]')
         if loc.count() == 0:
             raise BrowserError(f"Element {ref} is no longer on the page (the page changed). Look at the new page list.")
+        self._show(loc.first)
         return loc.first
+
+    @staticmethod
+    def _show(loc) -> None:
+        """User 9 Dec (hosted): the live picture did not show what the agent did; it ticked boxes at the very edge of
+        the screen or below it. An element the agent acts on that is near an edge or out of sight is brought to the
+        middle first, so the person watching sees each tick and typed answer. One already in the middle area does not
+        move (an open menu is not scrolled away)."""
+        try:
+            loc.evaluate("""e => {
+              if (e.closest('[role=menu],[role=listbox],[role=dialog],dialog')) return;
+              const r = e.getBoundingClientRect(), h = window.innerHeight || 800;
+              if (r.height && (r.top < h * 0.15 || r.bottom > h * 0.85))
+                e.scrollIntoView({block: 'center', inline: 'nearest'});
+            }""", timeout=1500)
+        except Exception:
+            pass
 
     def _body_lines(self) -> list[str]:
         try:

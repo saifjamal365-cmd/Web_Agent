@@ -56,3 +56,22 @@ def test_partly_done_is_a_final_state_the_voice_knows():
          "steps": 3, "told_while_working": [], "question": None}
     said = task_view.news(v, {"id": "j1", "version": "v1", "finished": False, "steps": 3})
     assert said[0]["priority"] == "now" and "Missing: The Amazon price." in said[0]["what"]
+
+
+def test_the_reason_is_in_the_persons_language_never_another():
+    """Local 9 Dec: reasons came back in Chinese and Spanish for English requests."""
+    from webagent import outcome
+
+    class Fake:
+        def __init__(self, text):
+            self.text, self.prompts = text, []
+        def chat(self, messages, **kw):
+            self.prompts.append(messages[0]["content"])
+            return type("R", (), {"text": self.text})()
+    llm = Fake('{"outcome": "failed", "reason": "提供的 Python 版本和发布日期不正确"}')
+    got = outcome.classify("What is the latest Python version?", "I could not open python.org.", llm)
+    assert got["outcome"] == "failed" and "提供" not in got["reason"]
+    assert "written in English only" in llm.prompts[0]
+    ar = Fake('{"outcome": "partial", "reason": "لم يذكر المصدر"}')
+    assert outcome.classify("في أي سنة انضم الأردن للأمم المتحدة؟", "1955", ar)["reason"] == "لم يذكر المصدر"
+    assert "written in Arabic only" in ar.prompts[0]

@@ -38,8 +38,17 @@ Reply with JSON only: {{"outcome": "done" or "partial" or "failed", "reason": ".
 - "failed": nothing useful for the request: the agent could not open, find, read, reach, log in or finish, and
   gives no real part of what was asked (only an apology, an error, or advice to do it yourself).
 - A friendly reply to small talk ("hi", "thanks") is "done".
-- reason: one short sentence, in the language of the request. For partial and failed say what is missing; for done
+- reason: one short sentence, written in {language} only. For partial and failed say what is missing; for done
   say what was delivered. No links."""
+
+# Local 9 Dec: reasons came back in Spanish and Chinese for English requests ("in the language of the request" was
+# not enough). The language is now named, and a reason in another script is dropped.
+FOREIGN = re.compile(r"[぀-ヿ㐀-鿿가-힯Ѐ-ӿ]")
+
+
+def _language(text: str) -> str:
+    return "Arabic" if re.search(r"[؀-ۿ]", text or "") else "English"
+
 
 # Clear "could not" words, for when no model can be asked
 NOT_DONE = re.compile(
@@ -79,13 +88,16 @@ def classify(request: str, answer: str, llm=None) -> dict:
     if llm is not None:
         try:
             from webagent.llm import parse_json
-            reply = llm.chat([{"role": "user", "content": PROMPT.format(request=(request or "")[:2000],
+            reply = llm.chat([{"role": "user", "content": PROMPT.format(language=_language(request), request=(request or "")[:2000],
                                                                          answer=answer[:4000])}],
                              json_mode=True, max_tokens=400, temperature=0, reasoning="low")
             got = parse_json(reply.text or "")
             outcome = str(got.get("outcome") or "").strip().lower()
             if outcome in OUTCOMES:
-                return {"outcome": outcome, "reason": str(got.get("reason") or "").strip()[:300]}
+                reason = str(got.get("reason") or "").strip()[:300]
+                if _language(reason) != _language(request) or FOREIGN.search(reason):
+                    reason = by_words(answer)["reason"] if outcome != "done" else ""   # never a reason in a language the person did not use
+                return {"outcome": outcome, "reason": reason}
         except Exception as exc:   # a classifier problem never changes a job: the words decide instead
             log.info("Outcome: the model could not classify, using the words: %s", exc)
     return by_words(answer)

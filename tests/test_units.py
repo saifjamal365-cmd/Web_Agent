@@ -3289,3 +3289,14 @@ def test_a_filled_required_field_is_not_asked_again_and_yes_no_questions_are_kep
     nxt = "Did you experience stress, anxiety, or homesickness after moving abroad? Please answer Yes, No, or sometimes."
     assert "First put the person's last answer" in graph._form_question(ctx, {"task": "fill " + form, "steps": steps + [{"n": 3, "tool": "go_to", "url": form, "ok": True}]}, nxt)
 
+
+
+def test_a_stuck_job_says_what_blocked_it():
+    """User 9 Dec (hosted): "The agent got stuck and stopped after several new plans" with no reason."""
+    from webagent.agent import graph
+    state = {"task": "fill the form", "steps": [
+        {"n": 28, "tool": "click", "args": {"ref": "e3"}, "ok": False,
+         "result": 'Refused: The person never gave this value: "I confirm" for "consent to participate". Never invent.'},
+        {"n": 29, "tool": "reflect", "result": "New plan", "ok": True}]}
+    text = graph._give_up_text(state)
+    assert text.startswith(graph.GIVE_UP) and "step 28, click" in text and "consent to participate" in text

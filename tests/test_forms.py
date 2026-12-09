@@ -131,7 +131,7 @@ def test_a_task_with_a_part_filled_form_keeps_its_browser_while_it_waits():
     class Ctx:
         def __init__(self, snap):
             self.browser = type("B", (), {"snapshot": lambda _self: snap})()
-    assert runner._filling(Ctx(page({"CANADA"}))) is True
+    assert runner._filling(Ctx(page({"CANADA"}))) is True   # a Google Forms address
     empty = page()
     empty.refs["e1"]["value"] = ""
     assert runner._filling(Ctx(empty)) is False      # nothing filled yet: parking loses nothing
@@ -168,3 +168,16 @@ def test_a_long_form_gets_steps_for_its_size():
     ctx.snap = page()
     state = {"task": "fill https://docs.google.com/forms/d/e/x/viewform", "steps": []}
     assert graph._step_limit(ctx, state) >= ctx.max_steps + 3 * len(forms.questions(ctx.snap))
+
+
+def test_a_shop_or_wiki_page_with_filters_is_not_a_form():
+    """Local 9 Dec: Amazon's price filters and Wikipedia's map buttons were taken as a form, so the form list and the
+    form rules changed how a shopping task was handled (a regression of PR #27)."""
+    refs = {"e1": {"role": "input:range", "name": "Minimum price", "y": 1},
+            "e2": {"role": "input:range", "name": "Maximum price", "y": 2},
+            "e3": {"role": "checkbox", "name": "Apple", "group": "Brand", "checked": False, "y": 3}}
+    shop = Snapshot(url="https://www.amazon.com/s?k=iPhone+15", title="Amazon", text="", captcha=False, refs=refs)
+    qs = forms.questions(shop)
+    assert not forms.is_form(qs, shop.url, "open amazon and give me iphone 15 with good price with their link")
+    assert forms.is_form(qs, shop.url, "fill the sign up form on this page")
+    assert forms.is_form(forms.questions(page()), "https://docs.google.com/forms/d/e/x/viewform", "")

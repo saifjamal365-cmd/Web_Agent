@@ -325,3 +325,19 @@ def test_element_names_stay_the_same_when_the_page_scrolls(browser, site_url):
     again = name_of(browser.snapshot())
     new = [r for r, n in again.items() if n == "Brand new"]
     assert new and new[0] not in before
+
+
+def test_the_element_the_agent_acts_on_is_brought_to_the_middle_of_the_screen(browser, site_url):
+    """User 9 Dec (hosted): the live picture did not show what the agent ticked; the boxes were at the screen's edge
+    or below it. Now the element is brought to the middle before the agent clicks or types."""
+    browser.goto(site_url + "/index.html")
+    browser.page.evaluate("""() => { const box = document.createElement('div');
+        for (let i = 0; i < 60; i++) { const b = document.createElement('button'); b.textContent = 'Option ' + i;
+            b.style.display = 'block'; b.style.height = '60px'; box.appendChild(b); }
+        document.body.appendChild(box); window.scrollTo(0, 0); }""")
+    snap = browser.snapshot()
+    ref = next(r for r, e in snap.refs.items() if e.get("name") == "Option 40")
+    browser.click(ref)
+    top, h = browser.page.evaluate(f"""() => [document.querySelector('[data-wa-ref="{ref}"]').getBoundingClientRect()
+                                           .top, window.innerHeight]""")
+    assert h * 0.15 <= top <= h * 0.85

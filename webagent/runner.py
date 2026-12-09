@@ -112,14 +112,15 @@ def _answer_unattended(task_id: str, payload: dict) -> dict:
 PARKED = {"parked": True}  # the task gave its browser back and waits without a worker
 
 
-def _filling(ctx) -> bool:
+def _filling(ctx, request: str = "") -> bool:
     """Is a form on the page part-filled and not sent? Then the task keeps its browser while it waits for the person:
     a parked task reopens the page EMPTY (local 9 Dec, job 76fc42b51b06: each answer that took over 30 s wiped the
     ticks so far; the agent re-ticked questions 1-4, re-asked others and ran out of steps)."""
     try:
         from webagent.agent import forms
-        qs = forms.questions(ctx.browser.snapshot() if ctx and ctx.browser else None)
-        return forms.is_form(qs) and any(q["answer"] for q in qs)
+        snap = ctx.browser.snapshot() if ctx and ctx.browser else None
+        qs = forms.questions(snap)
+        return forms.is_form(qs, getattr(snap, "url", ""), request) and any(q["answer"] for q in qs)
     except Exception:
         return False
 TAKEOVER_NOTE = ("The person took over the browser and used it themselves (for example to sign in), then gave it "
@@ -381,7 +382,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 else:
                     desk = ctx.env.desktop  # an open desktop app cannot be handed over: wait in place
                     answer = _wait_for_person(task_id, intr[0].value, browser, poll,
-                                              can_park=not (desk is not None and desk.windows) and not _filling(ctx))
+                                              can_park=not (desk is not None and desk.windows) and not _filling(ctx, task.get("request") or ""))
                 if answer is PARKED:
                     return db.get_task(task_id)  # the browser closes below; the answer starts the task again
                 if answer is None:

@@ -1256,7 +1256,7 @@ def _decide(state: AgentState, config) -> dict:
             snap_text = (_check_text({"result": cells}, 2500) + "\n(read_table gives every row of this tab)\n\n"
                          "PAGE ELEMENTS:\n" + snap_text)
         qs = forms.questions(snap)
-        if forms.is_form(qs):   # a form is shown as its questions (user 9 Dec: agentic, not boxes and rules)
+        if forms.is_form(qs, snap.url, _asked_words(state)):   # a form is shown as its questions (user 9 Dec: agentic, not boxes and rules)
             snap_text = forms.render(qs, [(q, a) for _, q, a in _answers(state)]) + "\n\nPAGE ELEMENTS:\n" + snap_text
         if browser.url and browser.url != "about:blank":
             ctx.seen.pop(browser.url, None)
@@ -2005,7 +2005,7 @@ def gate(state: AgentState, config) -> dict:
     made_up = T.invented_personal(p["name"], args, ctx.snap, _person_text(state))
     if made_up:
         return {"decision": {"refused": made_up}}
-    on_form = forms.is_form(forms.questions(ctx.snap)) if ctx.snap is not None else False
+    on_form = forms.is_form(forms.questions(ctx.snap), ctx.snap.url, _asked_words(state)) if ctx.snap is not None else False
     if p["name"] == "ask_user":
         if on_form:
             # User 9 Dec: "this deterministic approach is not approved". On a form the model leads: it sees THE FORM
@@ -3129,7 +3129,16 @@ GIVE_UP_AR = "توقف الوكيل لأنه لم يتقدم رغم عدة خط�
 
 
 def _give_up_text(state: AgentState) -> str:
-    return (GIVE_UP_AR if _arabic(state) else GIVE_UP) + _notes_summary(state)
+    """User 9 Dec (hosted): "failed after several plans without reason". The answer now says what blocked the agent:
+    the last refused or failed step, in a short line."""
+    last = next((s for s in reversed(state.get("steps") or []) if s.get("tool") not in ("reflect", "plan", "check")
+                 and (str(s.get("result") or "").startswith("Refused") or s.get("ok") is False)), None)
+    why = ""
+    if last:
+        said = re.sub(r"^Refused:\s*", "", str(last.get("result") or "")).split(". ")[0][:220]
+        why = (f"آخر ما أوقفه (الخطوة {last.get('n')}، {last.get('tool')}): {said}. " if _arabic(state) else
+               f"What blocked it last (step {last.get('n')}, {last.get('tool')}): {said}. ")
+    return (GIVE_UP_AR if _arabic(state) else GIVE_UP) + why + _notes_summary(state)
 
 
 HOLLOW_MARK = HOLLOW[:60]

@@ -89,8 +89,19 @@ def questions(snap) -> list[dict]:
     return qs
 
 
-def is_form(qs: list[dict]) -> bool:
-    return len(qs) >= 2
+FORM_SITE = re.compile(r"(?:/forms?/|forms\.gle/|typeform\.com|jotform\.com|surveymonkey\.com|forms\.office\.com|"
+                       r"microsoft\.com/forms)", re.I)
+FORM_TASK = re.compile(r"\bforms?\b|\bfill\b|apply|application|register|sign ?up|booking|\bbook (a|an|the)\b|survey|"
+                       r"contact (form|us)|subscribe|questionnaire|استبيان|استمارة|نموذج|سجل|سجّل|احجز|عبي|عبّي|املأ|"
+                       r"تعبئة", re.I)
+
+
+def is_form(qs: list[dict], url: str = "", task: str = "") -> bool:
+    """A form to fill with the person: two questions or more, on a form site or in a task that fills something.
+    Local 9 Dec: Amazon's price slider and Wikipedia's map buttons were taken as a form, and the form view and rules
+    changed how normal pages were handled."""
+    return len(qs) >= 2 and bool(FORM_SITE.search(url or "") or FORM_SITE.search(task or "")
+                                 or FORM_TASK.search(task or ""))
 
 
 def render(qs: list[dict], said: list[tuple[str, str]] | None = None) -> str:

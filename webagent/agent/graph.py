@@ -26,7 +26,7 @@ from langgraph.types import Command, interrupt
 from webagent import files as F
 from webagent import tracing
 from webagent.charts import WANTS_CHART, chart_block
-from webagent.agent import forms, memory, prompts, safety, vision
+from webagent.agent import forms, guard, memory, prompts, safety, vision
 from webagent.agent import split as SP
 from webagent.agent import tools as T
 from webagent.browser.session import (BOT_CHECK_NEXT, GREW_MARK, HOLLOW, SHEET_SUMMARY, SITE_BLOCKED, BrowserError,
@@ -1370,10 +1370,7 @@ def _refused(ctx: "Ctx", state: AgentState, text: str, url: str) -> dict:
     said = re.sub(r"\s+", " ", text or "").strip()[:200]
     log.warning("The model declined the task: %s", said)
     if state.get("model_refused"):
-        answer = (f"رفض النموذج تنفيذ هذه المهمة مرتين (قال: \"{said}\")، لذلك لم يُنفَّذ أي شيء. جرّب صياغة الطلب "
-                  "بطريقة أخرى أو نفّذه بنفسك." if _arabic(state) else
-                  f"The model declined this task twice (it said: \"{said}\"), so nothing was done. Try wording the "
-                  "request differently, or do it yourself.")
+        answer = guard.refusal_text(text or "", state.get("task") or "")   # clean words, never raw JSON
         return {**_record(ctx, state, {"tool": "model", "args": {}, "why": "", "ok": False, "url": url,
                                        "result": f"The model declined again: {said}"}),
                 "status": "failed", "answer": answer, "pending": None}

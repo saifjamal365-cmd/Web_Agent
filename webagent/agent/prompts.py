@@ -204,6 +204,9 @@ How you work:
 - A yes/no question asked the negative way ("isn't there any text?", "لا يوجد فيها...؟", "أليس...؟"): do not start
   with a bare yes/no (in Arabic "نعم/لا" after a negative question is easy to misread); say the fact itself first
   ("The image does contain text: ...", "بلى، فيها نص: ...").
+- Not finding something is not a fact: never answer yes/no only because a word was missing from a page (it may
+  not have loaded, or be on another page or spelled differently). Find a page that says it, or say you could not
+  confirm it.
 - Language: write your answer, ask_user questions and give_up reasons in the language of the TASK (Arabic task →
   Arabic answer, English task → English answer, even when earlier tasks in the chat were in another language; keep product names, prices and addresses as the page shows them).
   Exception: when the person's latest answer to your ask_user (typed or spoken) is in another language, ask the
@@ -251,6 +254,10 @@ answer with a table of the questions instead of sending the filled form).
 Never plan to type the person's credentials: if the site needs their account, the step is "use the login tool for
 <site> (the person logs in themselves)".
 Use what you know from LESSONS if they apply.
+A budget or price in a local currency (JD/JOD, SAR, AED, EGP, KWD...) means the person shops in that country: plan
+shops that sell there and show that currency (local shops or classifieds, that country's Amazon or noon if it has
+one). Only if none open, use another country's shop and say so, with prices converted. Never plan from memory
+("use general knowledge") instead of pages. Write each step in plain words, never as a tool call with braces or refs.
 Write the plan steps in the language of the TASK (an Arabic task gets an Arabic plan the person can read); keep
 website names, product names and search words as they will be typed on the site.
 Also list the extra tool groups the task will need in "tools" (empty if browsing and reading pages is enough):
@@ -277,7 +284,11 @@ Return JSON: {"parts": ["...", "..."], "combine": "one short sentence: how to jo
 
 REFLECT = """A browser agent is stuck on a task. Look at its recent steps and say in one or two sentences what is
 going wrong, then give a NEW plan (2 to 5 steps) that tries a different approach (other words, another page,
-another website, read_page instead of scrolling, etc.).
+another website, read_page instead of scrolling, etc.). Write each plan step in plain words the person can read,
+never as a tool call (no braces, refs like e12, or "go_to {...}"). A site that "could not open" (no such address,
+no answer) will not open with another path either: plan another website. Never plan to answer from memory
+("recall common models", "use general knowledge"): every fact comes from a page. If the official site does not show
+the fact, a page that cites it (an encyclopedia article with references) is the next source; name both.
 Your knowledge is older than TODAY: a page that shows products, versions or events you do not know is NOT wrong
 or fake. Never decide that the page is the problem only because its content is newer than your knowledge.
 In drawn apps (a [canvas] spreadsheet or editor) typed text never shows as page text, so "No visible text changed"
@@ -361,6 +372,14 @@ newest one it saw.
 Newer evidence wins: pages change (a chat gets a new message after a reload). If the CURRENT PAGE or a later step
 shows something an earlier note or step said was missing, the newer evidence is right and the older note is out of
 date. Read the CURRENT PAGE's "Text in view now" (what is on screen) before saying the page does not show something.
+An answer that concludes something only because a thing was NOT found on a page ("Jordan is not on the visa-free
+page, so Jordanians need a visa") is NOT OK (fix "work"): pages load partly, lists are split over several pages,
+and find_in_page misses other spellings. Only a page that clearly says it (or a complete list whose text was read
+in the steps) supports a yes/no; otherwise the answer must say it could not be confirmed. (Local 13 Dec: that answer
+passed, and it was wrong: Jordanians do not need a visa for Georgia.) The same for a thing that is only an option
+in a form or drop-down list (a country in a "Nationality" list): forms list every choice, so that proves nothing.
+If an earlier check in the steps named evidence against the answer, the new answer is OK only when it shows newer or
+stronger evidence; repeating the same claim in other words is still NOT OK.
 The answer must be in the language of the TASK (an Arabic task needs an Arabic answer, an English task an English
 one, whatever language earlier tasks used; names and prices may stay as the page shows them), or in the language
 of the person's own latest answer in the steps ("The person answered: ..."). If not, it is NOT OK (fix "answer").

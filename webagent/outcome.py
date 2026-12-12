@@ -46,8 +46,29 @@ Reply with JSON only: {{"outcome": "done" or "partial" or "failed", "reason": ".
 FOREIGN = re.compile(r"[぀-ヿ㐀-鿿가-힯Ѐ-ӿ]")
 
 
+# Arabizi: Arabic written in Latin letters with numbers for sounds (7 = ح, 3 = ع, 2 = ء, 5 = خ, 9 = ق): "shu a7san
+# laptop ta7t 500 JD". User 13 Dec (hosted): an English answer to "7otli awwal 2 b table" was judged "Partly done:
+# the response is in English instead of Arabic". The person wrote in Latin letters: an English answer is right.
+_ARABIZI_WORD = re.compile(r"(?<![\w])(?:[a-z]*[a-z][23579][a-z]+|[23579][a-z]{2,})(?![\w])", re.I)
+
+
+def is_arabizi(text: str) -> bool:
+    t = text or ""
+    if re.search(r"[؀-ۿ]", t):
+        return False
+    words = _ARABIZI_WORD.findall(t)
+    # two such words, or one that starts with a sound number or has 7 inside ("7otli awwal 2 b table", "a7san");
+    # "b2b", "p2p", "w3schools" alone are English
+    return len(words) >= 2 or any(re.match(r"[3579]", w) or "7" in w for w in words)
+
+
 def _language(text: str) -> str:
-    return "Arabic" if re.search(r"[؀-ۿ]", text or "") else "English"
+    if re.search(r"[؀-ۿ]", text or ""):
+        return "Arabic"
+    if is_arabizi(text):
+        return ("English (the request is Arabizi: Arabic written in Latin letters, so an answer in English, or in "
+                "Arabic, is in the right language: never call that a language problem)")
+    return "English"
 
 
 # Clear "could not" words, for when no model can be asked

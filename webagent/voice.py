@@ -181,10 +181,33 @@ _LINK_WORD = re.compile(r"(?:\b(?:links?|url|source|sources|address)|رابط|ا
                         re.I | re.M)
 
 
+# A date or time pattern a form shows ("(YYYY-MM-DD)", "mm/dd/yyyy", "HH:MM"): hosted 12 Dec, the voice read it out
+# letter by letter. It stays on the screen; the person just says the date and the agent writes it in that form.
+_FORMAT_HINT = re.compile(r"\s*\(?\b(?:[ymd]{1,4}[-/.][ymd]{1,4}[-/.][ymd]{1,4}|hh:mm(?::ss)?(?:\s*[ap]m)?)\b\)?", re.I)
+# Speech-to-text heard "Amman" as "a man" (hosted 12 Dec). Only fixed when the question is about a place.
+_PLACE_QUESTION = re.compile(r"\b(city|town|address|location|live|country|where|from|residence|governorate|region)\b|"
+                             r"مدينة|عنوان|تسكن|ساكن|وين|أين|منطقة|محافظة|دولة|بلد", re.I)
+_MISHEARD_PLACES = ((re.compile(r"\b(?:a man|ammon|amen|a mann)\b(?:\s+(?:of|in)\b(?=\s+jordan))?", re.I), "Amman"),
+                    (re.compile(r"\b(?:ear bed|ear bid|irbed)\b", re.I), "Irbid"),
+                    (re.compile(r"\b(?:zarka|zarqaa)\b", re.I), "Zarqa"),
+                    (re.compile(r"\b(?:a cobber|aqabah|akaba)\b", re.I), "Aqaba"))
+
+
+def fix_place_names(heard: str, question: str) -> str:
+    """Place names speech-to-text often mishears, put right when the agent asked about a place."""
+    if not heard or not _PLACE_QUESTION.search(question or ""):
+        return heard
+    for pattern, name in _MISHEARD_PLACES:
+        heard = pattern.sub(name, heard)
+    return heard
+
+
 def speakable(text: str) -> str:
     """Text a person can hear: a link [label](address) keeps only its label; bare addresses go (a voice that reads
-    "h t t p s colon slash slash..." helps nobody: the links stay on the screen); empty "Link:" leftovers go too."""
-    t = _MD_LINK.sub(r"\1", text or "")
+    "h t t p s colon slash slash..." helps nobody: the links stay on the screen); empty "Link:" leftovers go too;
+    date and time patterns like "(YYYY-MM-DD)" go (they are for the screen, not the ear)."""
+    t = _FORMAT_HINT.sub("", text or "")
+    t = _MD_LINK.sub(r"\1", t)
     t = _URL.sub("", t)
     t = _LINK_WORD.sub("", t)
     t = re.sub(r"\(\s*\)|\[\s*\]", "", t)

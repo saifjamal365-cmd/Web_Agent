@@ -3309,3 +3309,21 @@ def test_the_task_language_is_decided_in_code_not_by_a_language_named_in_it():
     assert "written in English" in en and "not the language to write in" in en
     ar = G._plan_prompt({"task": "ابدأ محادثة مع شخص يتكلم الإنجليزية"})
     assert "written in Arabic" in ar
+
+
+def test_the_voice_does_not_read_date_patterns_aloud():
+    # hosted 12 Dec: "(YYYY-MM-DD)" was read letter by letter
+    from webagent import voice
+    assert voice.speakable("Please provide your Date of Birth (YYYY-MM-DD):") == "Please provide your Date of Birth:"
+    assert voice.speakable("Date of Birth mm/dd/yyyy") == "Date of Birth"
+    assert voice.speakable("Best time to call (HH:MM)") == "Best time to call"
+    assert voice.speakable("Born on 2001-05-12, my dad said") == "Born on 2001-05-12, my dad said"
+
+
+def test_amman_is_put_right_only_for_a_place_question():
+    # hosted 12 Dec: "Amman, Jordan" was heard as "a man of Jordan"
+    from webagent import voice, voice_call
+    assert voice.fix_place_names("a man of Jordan", "Which city do you live in?") == "Amman Jordan"
+    assert voice.fix_place_names("I live in a man", "What is your address?") == "I live in Amman"
+    assert voice.fix_place_names("a man", "What is your gender?") == "a man"
+    assert "Amman" in voice_call.VOCABULARY and "عمّان" in voice_call.VOCABULARY

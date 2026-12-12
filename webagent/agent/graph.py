@@ -745,7 +745,7 @@ CHAT_PAGE = ("That is where the last message in this chat ended. Words like sear
 
 
 def _plan_prompt(state: dict) -> str:
-    user = f"TASK: {state['task']}\n{_today_line()}\n"
+    user = f"TASK: {state['task']}\n{_language_line(state)}\n{_today_line()}\n"
     if state.get("history"):
         user += "EARLIER IN THIS CHAT:\n" + "\n".join(f"- Q: {h['request']}\n  A: {h['answer']}" for h in state["history"]) + "\n"
     if state.get("lessons"):
@@ -856,7 +856,7 @@ def split(state: AgentState, config) -> dict:
         return {}
     if not SP.may_split(state["task"], state.get("start_url") or "", state.get("chat_page") or ""):
         return {}
-    data = _chat_json(ctx, prompts.SPLIT, SP.split_prompt(state["task"], _today_line(), state.get("history")),
+    data = _chat_json(ctx, prompts.SPLIT, SP.split_prompt(state["task"], _today_line(), state.get("history")) + _language_line(state) + "\n",
                       max_tokens=800)
     parts = SP.group(SP.clean_parts(data, state["task"]), settings.helpers)   # one helper per part, up to 6
     if not parts:
@@ -1130,7 +1130,7 @@ def _reloaded(state: AgentState, i: int, url: str) -> bool:
 
 
 def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> str:
-    parts = [f"TASK: {state['task']}", _today_line()]
+    parts = [f"TASK: {state['task']}", _language_line(state), _today_line()]
     if state.get("history"):
         parts.append("EARLIER IN THIS CHAT (for follow-up questions):\n" + "\n".join(
             f"- Q: {h['request']}\n  A: {(h.get('answer') or '')[:600]}" for h in state["history"]))
@@ -1451,6 +1451,18 @@ def _invalid_call_hint(offered: set[str]) -> str:
 def _arabic(state: AgentState) -> bool:
     """The person wrote the task in Arabic: the system's own messages to them are in Arabic too."""
     return len(re.findall(r"[ء-ي]", state.get("task") or "")) >= 3
+
+
+def _language_line(state: dict) -> str:
+    """The language to write in, decided in code from the task's letters. The model was left to judge "the language
+    of the TASK" and got it wrong (hosted 12 Dec: "Start a conversation with someone who speaks Arabic" got an Arabic
+    plan and Arabic step notes, while the person wrote, and the voice spoke, English)."""
+    if _arabic(state):
+        return ("LANGUAGE: the TASK is written in Arabic: write the plan, your why, questions and the answer in "
+                "Arabic.")
+    return ("LANGUAGE: the TASK is written in English: write the plan, your why, questions and the answer in English. "
+            "A language named inside the task (\"someone who speaks Arabic\", \"translate to French\") is what the "
+            "task is about, not the language to write in; only text you type on the site for the person may be in it.")
 
 
 def _notes_summary(state: AgentState) -> str:

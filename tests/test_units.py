@@ -3300,3 +3300,12 @@ def test_a_stuck_job_says_what_blocked_it():
         {"n": 29, "tool": "reflect", "result": "New plan", "ok": True}]}
     text = graph._give_up_text(state)
     assert text.startswith(graph.GIVE_UP) and "step 28, click" in text and "consent to participate" in text
+
+
+def test_the_task_language_is_decided_in_code_not_by_a_language_named_in_it():
+    # hosted 12 Dec: "someone who speaks Arabic" gave an Arabic plan for an English task
+    from webagent.agent import graph as G
+    en = G._plan_prompt({"task": "Start a conversation with someone who speaks Arabic"})
+    assert "written in English" in en and "not the language to write in" in en
+    ar = G._plan_prompt({"task": "ابدأ محادثة مع شخص يتكلم الإنجليزية"})
+    assert "written in Arabic" in ar

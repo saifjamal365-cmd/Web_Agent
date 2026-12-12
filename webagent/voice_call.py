@@ -957,7 +957,11 @@ def hearing_provider() -> str:
 VOCABULARY = ("Google Form", "Gmail", "Hotmail", "Outlook", "Yahoo", "at", "dot com", "Single", "Married", "Divorced",
               "Widowed", "AI Engineer", "Full Name", "Email Address", "Birthday", "Job Title", "Marital Status",
               "Years of Experience", "Submit", "أربعة", "أربعين", "أرسل", "جيميل", "هوتميل", "آت", "دوت كوم", "أعزب",
-              "متزوج", "مطلق", "أرمل")
+              "متزوج", "مطلق", "أرمل",
+              # places people give in forms (hosted 12 Dec: "Amman" was heard as "a man")
+              "Amman", "Irbid", "Zarqa", "Aqaba", "Madaba", "Jerash", "Karak", "Mafraq", "Jordan", "Riyadh", "Jeddah",
+              "Mecca", "Medina", "Dammam", "Khobar", "Saudi Arabia", "عمّان", "إربد", "الزرقاء", "العقبة", "مادبا",
+              "جرش", "الكرك", "المفرق", "الأردن", "الرياض", "جدة", "مكة", "المدينة", "الدمام", "الخبر", "السعودية")
 
 
 def make_settings():
@@ -1170,6 +1174,8 @@ def relay_spoken_answer(call_id: str, heard: str) -> bool:
         p = db.pending_interaction(t["id"])
         if not p or p["kind"] != "question" or (p.get("action") or {}).get("tool") == "login":
             return False   # an approval is a yes or no on screen; a sign-in is done by the person
+        from webagent.voice import fix_place_names
+        words = fix_place_names(words, p.get("message") or "")
         q = task_view.question_of(t["id"], p)
         waiting = _draft_of(c, t["id"], p["id"]) is not None
         # Siri step 2: the turn becomes one typed command before anything acts. Cancel, wait and questions back go

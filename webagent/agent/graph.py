@@ -678,12 +678,25 @@ def _chat_json(ctx: Ctx, system: str, user: str, max_tokens: int = 1500) -> dict
 
 def _today() -> str:
     """The model's knowledge stops at its training date; the real date keeps it from calling new things fake."""
-    return time.strftime("%d %B %Y")
+    return time.strftime("%A %d %B %Y")
 
 
 def _today_line() -> str:
-    return (f"TODAY: {_today()}. Websites may show products, versions or events newer than you know: "
-            "trust the page, not your memory.")
+    """With the weekday and the local weekend. User 13 Dec (hosted, a Sunday): "hotels in Petra for 2 nights next
+    weekend" was searched for Sun 20 - Tue 22 Dec; the weekend in Jordan and Saudi Arabia is Friday and Saturday."""
+    # Local 13 Dec: told only the date, the model still counted weekdays wrong ("Thursday 19 Dec" was a Saturday) and
+    # spent the task looking for a day that does not exist. The next 14 days are given, with their weekdays.
+    now = time.time()
+    days = [time.localtime(now + 86400 * i) for i in range(1, 15)]
+    cal = ", ".join(time.strftime("%a %d %b", d) for d in days)
+    fri = next(d for d in days if d.tm_wday == 4)
+    thu, sat = (time.localtime(time.mktime(fri) + 86400 * k) for k in (-1, 1))
+    return (f"TODAY: {_today()}. THE NEXT DAYS: {cal}. In Jordan, Saudi Arabia and the Gulf the weekend is Friday and "
+            f"Saturday: \"this weekend\" / \"next weekend\" mean {time.strftime('%A %d %B', fri)} and "
+            f"{time.strftime('%A %d %B %Y', sat)} (a 2-night weekend stay: check in {time.strftime('%A %d %B', thu)}, "
+            f"check out {time.strftime('%A %d %B', sat)}), unless the task names other dates or a country with a "
+            "Saturday-Sunday weekend. Use these dates; never work out a weekday yourself. Websites may show products, "
+            "versions or events newer than you know: trust the page, not your memory.")
 
 
 def _domains_in(text: str) -> list[str]:
@@ -832,6 +845,27 @@ def _plan_without_sheet_edits(state: dict, steps: list[str]) -> list[str]:
     return out
 
 
+# A plan step written as a tool call: "go_to {'url': 'https://migration.gov.ge/...'}", "click {'ref': '<ref...>'}".
+# Hosted and local 13 Dec: plans shown to the person read like code; the person must be able to read the plan.
+_CALL_STEP = re.compile(r"^\s*(?:\d+[.)]\s*)?([a-z_]+)\s*(\{.*\})\s*(.*)$", re.S)
+
+
+def _plain_steps(steps: list[str]) -> list[str]:
+    out = []
+    for st in steps:
+        m = _CALL_STEP.match(st)
+        if m:
+            vals = [v for v in re.findall(r":\s*['\"]([^'\"]+)['\"]", m.group(2)) if not re.fullmatch(r"e\d+|<[^>]*>", v)]
+            words = {"go_to": "Open", "find_in_page": "Find on the page", "click": "Click the right link",
+                     "extract": "Read from the page", "read_page": "Read the page", "web_search": "Search the web for",
+                     "type": "Type", "note": "Note", "finish": "Answer"}.get(m.group(1), m.group(1).replace("_", " ").capitalize())
+            st = " ".join(x for x in [words, ", ".join(vals), m.group(3).strip()] if x)
+        st = re.sub(r"<ref[^>]*>|\bref\s*[:=]?\s*['\"]?e\d+['\"]?", "", st).strip()
+        if st:
+            out.append(st)
+    return out
+
+
 def plan(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     user = _plan_prompt(state)
@@ -840,7 +874,7 @@ def plan(state: AgentState, config) -> dict:
         data = _chat_json(ctx, prompts.PLAN, user, max_tokens=1500)
     steps = [str(s)[:200] for s in (data.get("plan") or []) if str(s).strip()][:6] or [
         "Find the right website", "Find the information or do the action", "Check it and answer"]
-    steps = _plan_without_sheet_edits(state, steps)
+    steps = _plan_without_sheet_edits(state, _plain_steps(steps) or steps)
     ctx.on_plan(steps)
     picked = {str(g).strip().lower() for g in (data.get("tools") or []) if isinstance(g, str)} & set(T.GROUPS)
     return {"plan": steps, "tool_groups": sorted(set(state.get("tool_groups") or []) | picked)}
@@ -1457,9 +1491,25 @@ def _language_line(state: dict) -> str:
     if _arabic(state):
         return ("LANGUAGE: the TASK is written in Arabic: write the plan, your why, questions and the answer in "
                 "Arabic.")
+    from webagent.outcome import is_arabizi
+    if is_arabizi(state.get("task") or ""):
+        return ("LANGUAGE: the TASK is written in Arabizi: Arabic in Latin letters with numbers for sounds (7 = ح, "
+                "3 = ع, 2 = ء, 5 = خ, 9 = ق; \"shu a7san\" = شو أحسن \"what is the best\", \"ta7t\" = تحت \"under\", "
+                "\"7otli\" = حطلي \"put for me\", \"b\" = ب \"in\"). Read it as Arabic and understand it fully. Write the "
+                "plan, your why, questions and the answer in English, as the person wrote in Latin letters; an English "
+                "(or Arabic) answer is in the right language, never a language problem. Search the web in English.")
     return ("LANGUAGE: the TASK is written in English: write the plan, your why, questions and the answer in English. "
             "A language named inside the task (\"someone who speaks Arabic\", \"translate to French\") is what the "
             "task is about, not the language to write in; only text you type on the site for the person may be in it.")
+
+
+def _answer_language_line(state: dict) -> str:
+    """For the checker: only the language the answer must be in. Local 13 Dec: the checker read the agent's language
+    line ("write the plan, your why, questions and the answer in English") as content the answer must have, failed a
+    right table for "lacking the plan, the why and clarifying questions", and the agent then wrote them into it."""
+    from webagent.outcome import _language
+    return (f"ANSWER LANGUAGE: {_language(state.get('task') or '')}. This is only about the language: the answer needs "
+            "no plan, no why and no questions.")
 
 
 def _notes_summary(state: AgentState) -> str:
@@ -2096,6 +2146,8 @@ def gate(state: AgentState, config) -> dict:
                          "key": key, "what": what}, **_pause_out(state, answer)}
 
 
+DEAD_HOST = re.compile(r"^Could not open \S+: Page\.goto: net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_TIMED_OUT|"
+                       r"CONNECTION_REFUSED|ADDRESS_UNREACHABLE|TIMED_OUT)")
 REPEAT_OK = {"scroll", "press", "back", "finish", "give_up", "ask_user"}  # repeating these can be normal
 # A question that asks the person to pass a bot check (only allowed when the page really shows one).
 CHECK_WORDS = re.compile(r"captcha|recaptcha|bot[- ]check|verify (that )?you are|i'?m not a robot|press and hold|"
@@ -2226,6 +2278,15 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
             # Local 6 Dec: noon.com blocked the browser, then the agent read noon through r.jina.ai/http://noon...
             return (f"{site} fetches other websites' pages for you: that gets around a site's own rules and blocks. "
                     "Never use such a service: open the site itself, or get the information from another website.")
+        host = (urlparse(str(args["url"])).hostname or "").lower().removeprefix("www.")
+        for s in steps_all:
+            dead = DEAD_HOST.search(str(s.get("result") or "")) if s.get("tool") == "go_to" else None
+            if dead and host and (urlparse(str((s.get("args") or {}).get("url") or "")).hostname or ""
+                                  ).lower().removeprefix("www.") == host:
+                # Local 13 Dec: migration.gov.ge did not exist, and the agent opened it 5 times (other paths, /en).
+                why = "does not exist (no such address)" if "NAME_NOT_RESOLVED" in dead.group(0) else "does not answer"
+                return (f"{host} {why}: step {s.get('n')} could not open it. Other paths or http on the same site will "
+                        "not work either. Use another website or a page you already opened.")
         for s in steps_all:
             if SITE_BLOCKED not in str(s.get("result") or ""):
                 continue
@@ -2477,13 +2538,13 @@ def execute(state: AgentState, config) -> dict:
 def reflect(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     recent = (state.get("steps") or [])[-10:]
-    user = (f"TASK: {state['task']}\n{_today_line()}\nPLAN: {state.get('plan')}\nNOTES: {state.get('notes')}\nRECENT STEPS:\n" +
+    user = (f"TASK: {state['task']}\n{_language_line(state)}\n{_today_line()}\nPLAN: {state.get('plan')}\nNOTES: {state.get('notes')}\nRECENT STEPS:\n" +
             "\n".join(f"{s['n']}. {s.get('tool')} {s.get('args')} -> {(s.get('result') or '')[:200]}" for s in recent) +
             f"\nCURRENT PAGE: {ctx.browser.url}")
     if state.get("rejected"):
         user += "\nTHE PERSON REJECTED: " + "; ".join(dict.fromkeys(r["what"] for r in state["rejected"]))
     data = _chat_json(ctx, prompts.REFLECT, user, max_tokens=1500)
-    new_plan = [str(s)[:200] for s in (data.get("plan") or [])][:5] or state.get("plan") or []
+    new_plan = _plain_steps([str(s)[:200] for s in (data.get("plan") or [])][:5]) or state.get("plan") or []
     problem = str(data.get("problem") or "Repeating the same actions without progress.")[:300]
     ctx.on_plan(new_plan)
     out = {"plan": new_plan, "reflections": state.get("reflections", 0) + 1,
@@ -2860,7 +2921,7 @@ def check(state: AgentState, config) -> dict:
         page = _page_for_check(page_text)
     except Exception:
         page_text, page = "", "(not available)"
-    user = (f"TASK: {_task_with_changes(state)}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
+    user = (f"TASK: {_task_with_changes(state)}\n{_answer_language_line(state)}\n{_today_line()}\n\nANSWER: {state.get('answer')}\nSOURCES: {state.get('sources')}\n\n"
             f"NOTES: {json.dumps(state.get('notes') or [], ensure_ascii=False)[:3000]}\n\n"
             f"DONE IN THIS TASK (from all steps, real results): {'; '.join(_done_so_far(state)) or 'nothing recorded'}\n\n"
             # Local 6 Dec: noon.com's block was step 2 of 15, out of the last 14 steps, and the checker twice sent

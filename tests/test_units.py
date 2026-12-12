@@ -254,7 +254,8 @@ def test_model_gets_todays_date_and_trusts_the_page():
     from webagent.agent import prompts
     from webagent.agent.graph import _render
     text = _render({"task": "The iphone comparison", "plan": ["Compare"], "steps": []}, "(page)")
-    assert f"TODAY: {time.strftime('%d %B %Y')}" in text and "trust the page" in text
+    assert f"TODAY: {time.strftime('%A %d %B %Y')}" in text and "trust the page" in text
+    assert "weekend is Friday and Saturday" in text
     assert "newer" in prompts.SYSTEM and "newer" in prompts.REFLECT and "newer" in prompts.CHECK
 
 

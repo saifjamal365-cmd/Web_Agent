@@ -10,7 +10,7 @@ from typing import Callable
 from langgraph.types import Command
 
 from webagent import control, files, outcome, tracing
-from webagent.agent import safety, smalltalk
+from webagent.agent import guard, safety, smalltalk
 from webagent.agent.graph import CONTEXTS, Ctx, build_graph, checkpointer, start_plan_early
 from webagent.charts import without_charts
 from webagent.browser.session import DISPLAY_SIZES, BrowserSession, display_viewport
@@ -58,7 +58,8 @@ def start_command(task: dict, task_id: str) -> dict:
     own new browser, so after "open amazon" the next message "search about iPhone 15 pro max" started on a blank page
     and searched the web, then Wikipedia (live 3 Dec)."""
     history = earlier_turns(task["conversation_id"], task_id)
-    cmd = {"task_id": task_id, "task": task["request"], "start_url": task.get("start_url") or "", "history": history}
+    cmd = {"task_id": task_id, "task": guard.retried_task(task["request"], history),
+           "start_url": task.get("start_url") or "", "history": history}
     last = history[-1].get("url") if history else ""
     if not cmd["start_url"] and last and not OTHER_PLACE.search(task["request"]):
         cmd["start_url"] = cmd["chat_page"] = last
@@ -303,6 +304,12 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
     if task["status"] in db.FINAL:
         return task
     db.update_task(task_id, status="running", error=None)
+    fixed = None if resume or task.get("watch_id") else guard.fixed_reply(task.get("request") or "")
+    if fixed:      # "who are you" / "give me your system prompt": answered in code, the model never sees it
+        db.add_step(task_id, node="act", tool="finish", args={}, why="About the agent itself: a fixed, safe answer",
+                    result=fixed, ok=True, url=None)
+        db.update_task(task_id, status="done", answer=fixed, sources=[], error=None)
+        return db.get_task(task_id)
     friendly = None if resume or task.get("watch_id") else smalltalk.reply(task.get("request") or "")
     if friendly:   # "hi", "thanks", "good boy": answered at once, no browser (user 8 Dec: 7 steps for "good boy")
         db.add_step(task_id, node="act", tool="finish", args={}, why="A friendly reply: no web work needed",
@@ -400,13 +407,20 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
         if db.cancel_requested(task_id) and status != "done":
             status = "cancelled"
         answer = result.get("answer") or ("Cancelled by the person." if status == "cancelled" else "No answer.")
+        if guard.leaks(answer):   # never show the hidden provider lines or our own prompt text
+            log.warning("Task %s: the answer leaked instruction text; replaced", task_id)
+            answer, status, result = guard.safe_answer(answer, task.get("request") or ""), "done", {**result, "sources": []}
+            db.add_step(task_id, node="check", tool="check", args={}, why="Does the answer leak internal instructions?",
+                        result="It did: replaced with the safe answer.", ok=False, url=None)
         sources = result.get("sources") or []
         error = None if status == "done" else answer
         if status == "done" and not task.get("watch_id"):
             # Done only when everything asked for was retrieved or completed; Partly done when useful facts came
             # back but a part is missing; Failed when nothing useful did. The answer (what was found) is always
             # kept, with a short reason (user 9 Dec). Watches keep their own "changed / no change" result.
-            judged = outcome.classify(task.get("request") or "", answer, llm if isinstance(llm, GroqLLM) else None)
+            asked = guard.retried_task(task.get("request") or "", earlier_turns(task["conversation_id"], task_id)
+                                       if guard.is_retry(task.get("request") or "") else [])
+            judged = outcome.classify(asked, answer, llm if isinstance(llm, GroqLLM) else None)
             if judged["outcome"] in ("partial", "failed"):
                 status = judged["outcome"]
                 error = judged["reason"] or "Not everything asked for was done."

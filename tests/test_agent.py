@@ -360,7 +360,7 @@ def test_a_task_the_model_refuses_twice_fails_honestly_and_teaches_nothing(site_
     before = len(db.list_skills())
     t = db.create_task("Open instagram and say hi to Mohammed in the chats", None, None)
     out = run_task(t["id"], llm=AlwaysRefuses([]), poll=0.1)
-    assert out["status"] == "failed" and "declined this task twice" in out["answer"], out
+    assert out["status"] == "failed" and out["answer"].startswith("Sorry, I can't help") and "{" not in out["answer"], out
     tools = [s["tool"] for s in db.get_steps(t["id"])]
     assert tools == ["model", "model"], tools          # never a finish, never "Answer OK", no learn step
     assert len(db.list_skills()) == before

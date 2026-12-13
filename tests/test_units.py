@@ -3328,3 +3328,12 @@ def test_amman_is_put_right_only_for_a_place_question():
     assert voice.fix_place_names("I live in a man", "What is your address?") == "I live in Amman"
     assert voice.fix_place_names("a man", "What is your gender?") == "a man"
     assert "Amman" in voice_call.VOCABULARY and "عمّان" in voice_call.VOCABULARY
+
+
+def test_a_rejection_note_that_asks_for_a_change_is_not_a_plain_no():
+    from webagent.agent.graph import is_change_request
+    for note in ("write عمان as amman", "no, write it as amman", "use my work email instead", "اكتبها بالانجليزي"):
+        assert is_change_request(note), note
+    for note in ("", "no", "No.", "don't", "no thanks", "لا", "بلاش", "stop", "too expensive", "wait, not this one", "No decision was made in time.",
+                 "This is a scheduled run and nobody is here to approve.", "Approved in the chat: yes"):
+        assert not is_change_request(note), note

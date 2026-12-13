@@ -588,3 +588,31 @@ def test_plan_is_made_while_the_browser_opens(site_url):
     assert seen["plan calls when the browser was ready"] == 1          # made while the browser opened
     plan_calls = [c for c in llm.calls if c["json"] and _is_plan(c["user"])]
     assert len(plan_calls) == 1                                          # and used, not made again
+
+
+def test_a_no_that_asks_for_a_change_is_followed_not_a_stop(site_url):
+    """User 13 Dec: on "Needs your OK" they wrote "write عمان as amman". The agent must redo the action with the
+    change (asking again), not stop or start the task over."""
+    buy = ("click", lambda page: {"ref": ref_for(page, "Buy now")})
+    seen = {}
+
+    def done(page):
+        seen["page"] = page
+        return {"answer": "Bought.", "sources": []}
+
+    llm = FakeLLM([("go_to", {"url": site_url + "/product-laptop.html"}), buy, buy, ("finish", done)])
+    t = db.create_task("Buy the Aero Laptop", None, None)
+    answers = [{"approved": False, "note": "use the cheaper option instead"}, {"approved": True}]
+
+    def person():
+        end = time.time() + 60
+        while answers and time.time() < end:
+            p = db.pending_interaction(t["id"])
+            if p and p["kind"] == "approval":
+                db.answer_interaction(t["id"], answers.pop(0), kind="approval")
+            time.sleep(0.2)
+    threading.Thread(target=person, daemon=True).start()
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    clicks = [s for s in db.get_steps(t["id"]) if s["tool"] == "click"]
+    assert "asked for a change" in clicks[0]["result"] and "REJECTED" not in clicks[0]["result"]
+    assert clicks[1]["ok"] and out["status"] == "done"

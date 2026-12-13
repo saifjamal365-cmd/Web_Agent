@@ -270,6 +270,17 @@ def say(task_id: str, body: SayIn) -> dict:
         _continue_if_parked(task_id)
         return {"ok": True, "as": "reply"}
     if pending and pending["kind"] == "approval":
+        # Typed in the chat box while the agent waits for an OK (user 13 Dec: "write عمان as amman" started a new
+        # task). A plain yes approves (payments still need the Approve button); anything else is a no with these
+        # words, and the agent follows a requested change ("write it as amman") instead of stopping.
+        problem = voice.voice_approval_problem(text_, pending)
+        if problem == "money" and voice.YES.search(text_) and not voice.NO.search(text_):
+            raise HTTPException(409, "This one involves paying or buying: please press Approve yourself.")
+        if not problem:
+            db.answer_interaction(task_id, {"approved": True, "note": "Approved in the chat: " + text_[:200]},
+                                  kind="approval")
+            _continue_if_parked(task_id)
+            return {"ok": True, "as": "approval"}
         db.answer_interaction(task_id, {"approved": False, "note": text_}, kind="approval")
         _continue_if_parked(task_id)
         return {"ok": True, "as": "rejection"}

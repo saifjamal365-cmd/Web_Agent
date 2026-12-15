@@ -5,6 +5,7 @@ Every tool has a `why` argument, so each step in the trace says why the agent di
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Literal
 import logging
 import os
@@ -156,12 +157,15 @@ class Extract(BaseModel):
 
 
 class Look(BaseModel):
-    """Look with a vision model at a screenshot of the page, or at an image file the person gave you (file=).
-    Use it whenever the answer is in how the page looks, not in its text: what a photo, picture, cover, logo or
-    chart shows, colours, icons, a canvas, the layout. Page text and image addresses cannot show a picture."""
+    """Look with a vision model at a screenshot of the page, at an image file (file=), or at one page of a PDF
+    (file= and page=). Use it whenever the answer is in how something looks, not in its text: what a photo, picture,
+    cover, logo, chart, figure or diagram shows, colours, icons, a canvas, the layout. Page text and image addresses
+    cannot show a picture. A PDF page you look at is saved as a picture that the person sees with your answer: use
+    it to SHOW a figure or diagram from a paper."""
     question: str
-    file: str = Field(default="", description="An image file from list_files (png, jpg, webp...) to look at "
-                                              "instead of the page")
+    file: str = Field(default="", description="An image file or a PDF from list_files to look at instead of the page")
+    page: int = Field(default=0, description="For a PDF: the page to see (1 = first). read_file shows the page "
+                                             "numbers (--- page N ---) and figure captions (\"Figure 2. ...\")")
     ref: str = Field(default="", description="To see ONE picture on the page: the ref of that picture or of the link "
                                              "around it (from the element list). Only that picture is shown to the "
                                              "vision model, not the captions and links around it. For small "
@@ -1133,7 +1137,13 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
             if F.is_image(path):
                 text, tokens = vision.look_file(llm, path, vision.READ_ALL)
                 return ToolResult(f"Image {path.name}, read by the vision model:\n{text}", tokens=tokens)
-            return ToolResult(F.read_part(path, args.part))
+            text = F.read_part(path, args.part)
+            if path.suffix.lower() == ".pdf" and args.part == 1:
+                figs = F.figure_pages(path)
+                if figs:
+                    text += (f"\nFIGURES in {path.name} (to SEE one: look file=\"{path.name}\" page=N): "
+                             + "; ".join(f"page {p}: {c}" for p, c in figs[:12]))
+            return ToolResult(text)
         if name == "login":
             dom = safety.domain_of(args.site)
             if browser.load_login(dom):
@@ -1174,15 +1184,17 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
             it.get("role") == "canvas" for it in snap.refs.values()) else ""
         if name == "read_page":
             text = browser.read_text(args.part)
-            return ToolResult(text + ("" if SHEET_CELLS in text else drawn_hint))
+            return ToolResult(text + ("" if SHEET_CELLS in text else drawn_hint) + _pdf_hint(browser.url))
         if name == "find_in_page":
             text = browser.find_text(args.words)
-            return ToolResult(text + ("" if SHEET_CELLS in text else drawn_hint))
+            return ToolResult(text + ("" if SHEET_CELLS in text else drawn_hint) + _pdf_hint(browser.url))
         if name == "extract":
             return _extract(browser, llm, args.question, drawn_hint, env.task)
         if name == "look":
             if args.file:
                 path = F.resolve(args.file, env.task_id)
+                if path.suffix.lower() == ".pdf":
+                    return _look_pdf(llm, path, args, env)
                 if not F.is_image(path):
                     return ToolResult(f"{path.name} is not an image: read it with read_file.", ok=False)
                 text, tokens = vision.look_file(llm, path, args.question)
@@ -1197,6 +1209,7 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
                     text, tokens = vision.look(llm, shot, args.question, prompt=vision.PICTURE_PROMPT)
                     return ToolResult(f"Vision (only the picture {args.ref}): " + text, tokens=tokens)
             text, tokens = vision.look(llm, browser.screenshot(), args.question)
+            text += _pdf_hint(browser.url)
             if args.ref:
                 text += f"\n(The picture {args.ref} could not be cut out: this answer is about the whole screen.)"
             return ToolResult("Vision: " + text, tokens=tokens)
@@ -1221,6 +1234,35 @@ def run(name: str, args: BaseModel, browser: BrowserSession, llm: LLM, snap: Sna
     except Exception as exc:  # unexpected browser/library error: tell the model, keep going
         return ToolResult(f"{name} failed: {type(exc).__name__}: {str(exc).splitlines()[0][:200]}", ok=False)
     return ToolResult(f"Tool {name} is not available.", ok=False)
+
+
+PDF_URL = re.compile(r"\.pdf($|[?#])|/pdf/", re.I)
+
+
+def _pdf_hint(url: str) -> str:
+    """Local 15 Dec: arxiv.org/pdf/... opened in the browser's PDF viewer: read_page was empty, look saw page 1 only,
+    and the agent noted "the PDF has no architecture diagram"."""
+    if not PDF_URL.search(url or ""):
+        return ""
+    return (f"\nThis is a PDF in the browser's viewer: you see only its first page here, and its text is not page "
+            f"text. read_file url=\"{url}\" gives the whole text with page numbers and figure captions; then look "
+            "file=\"<that file>\" page=N shows a page (a figure or diagram). One page is not the whole PDF: never "
+            "say it has no figure from what this view shows.")
+
+
+def _look_pdf(llm, path: Path, args: BaseModel, env: Env) -> ToolResult:
+    """look at one page of a PDF: drawn as a picture, saved with the task's files (the person sees it), then seen."""
+    if not args.page:
+        figs = F.figure_pages(path)
+        where = ("; ".join(f"page {p}: {c}" for p, c in figs[:12]) if figs else
+                 "no figure captions were found in its text (try the pages read_file shows)")
+        return ToolResult(f"Give page=N to see a page of {path.name}. Figures: {where}.", ok=False)
+    picture, count = F.pdf_page_picture(path, args.page, env.task_id)
+    text, tokens = vision.look_file(llm, picture, args.question)
+    return ToolResult(f"Vision (page {args.page} of {count} of {path.name}): {text}\nSaved this page as "
+                      f"\"{picture.name}\": the person sees it under your answer by itself. In the answer just say so "
+                      "(\"the diagram is shown below\"); do not write the picture as markdown or a link.",
+                      tokens=tokens)
 
 
 def _run_desktop(name: str, args: BaseModel, browser: BrowserSession, env: Env) -> ToolResult:

@@ -1726,6 +1726,9 @@ class BrowserSession:
 
         if not self.downloads_dir:
             raise BrowserError("Downloads are switched off.")
+        for d in reversed(self.downloaded):   # the same address again (part 2, then look): use the copy we have
+            if d.get("url") == url and Path(d["path"]).is_file():
+                return Path(d["path"])
         try:
             resp = self._context.request.get(url, timeout=30000)
         except Exception as exc:
@@ -1734,8 +1737,12 @@ class BrowserSession:
             raise BrowserError(f"Could not download {url}: HTTP {resp.status}")
         name = files.safe_name(urlparse(url).path.rsplit("/", 1)[-1] or "download")
         ctype = (resp.headers.get("content-type") or "").lower()
-        if "." not in name:
-            name += ".pdf" if "pdf" in ctype else (".html" if "html" in ctype else ".txt")
+        # arXiv's "/pdf/2607.17331" has a dot but no file type: name it by what the server says it is.
+        kind = ".pdf" if "pdf" in ctype else ".html" if "html" in ctype else ".csv" if "csv" in ctype else ""
+        if kind and not name.lower().endswith(kind):
+            name += kind
+        elif "." not in name:
+            name += ".txt"
         if files.blocked(name):
             raise BrowserError(f"{name} is a program file: it is never downloaded.")
         path = files.unique_path(self.downloads_dir, name)

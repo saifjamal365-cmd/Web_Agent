@@ -114,6 +114,47 @@ def human_size(n: int) -> str:
     return f"{n} bytes"
 
 
+# ---------------------------------------------------------------- PDF pages as pictures
+
+FIGURE = re.compile(r"^\s*(fig(ure)?\.?\s*\d+|figure\s+[ivx]+\b|الشكل\s*\(?\d+)", re.I | re.M)
+
+
+def figure_pages(path: Path) -> list[tuple[int, str]]:
+    """Pages of a PDF with a figure caption on them ("Figure 2. ..."), with that caption. Hosted 15 Dec: the agent
+    read the text of a paper and could not show its architecture diagram."""
+    from pypdf import PdfReader
+
+    found = []
+    for i, page in enumerate(PdfReader(str(path)).pages, 1):
+        text = page.extract_text() or ""
+        for m in FIGURE.finditer(text):
+            line = text[m.start():].split("\n", 1)[0].strip()
+            found.append((i, line[:120]))
+    return found
+
+
+def pdf_page_picture(path: Path, page: int, task_id: str, width: int = 1600) -> tuple[Path, int]:
+    """Draw one page (1 = first) of a PDF as a PNG in the task's downloads; returns (picture, number of pages).
+    The person sees it with the answer, and the vision model can look at it."""
+    import pypdfium2 as pdfium
+
+    if path.suffix.lower() != ".pdf":
+        raise FileError(f"{path.name} is not a PDF.")
+    doc = pdfium.PdfDocument(str(path))
+    try:
+        count = len(doc)
+        if not 1 <= page <= count:
+            raise FileError(f"{path.name} has {count} pages: give page= from 1 to {count}.")
+        pg = doc[page - 1]
+        scale = max(1.0, min(3.0, width / max(pg.get_width(), 1)))
+        image = pg.render(scale=scale).to_pil()
+        out = unique_path(downloads_dir(task_id), f"{path.stem} page {page}.png")
+        image.save(out, "PNG", optimize=True)
+        return out, count
+    finally:
+        doc.close()
+
+
 # ---------------------------------------------------------------- reading
 
 def extract_text(path: Path) -> str:

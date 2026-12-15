@@ -394,3 +394,64 @@ def test_enter_in_a_form_the_page_marks_get_needs_no_approval(browser, site_url)
     enter = T.validate("press", {"key": "Enter"})
     assert T.gate("press", enter, snap, last_typed=get_box).kind == "ok"
     assert T.gate("press", enter, snap, last_typed=plain_box).kind == "approval"   # its script may still send it
+
+
+def _pdf_with_text(path, pages):
+    """A small real PDF: one line of text per page (Helvetica)."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for text in pages:
+        stream = f"BT /F1 18 Tf 72 700 Td ({text}) Tj ET".encode()
+        objs.append(f"<< /Length {len(stream)} >>\nstream\n{stream.decode()}\nendstream")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
+                    f"/Contents {len(objs)} 0 R >>")
+        kids.append(f"{len(objs)} 0 R")
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>"
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += "".join(f"{o:010d} 00000 n \n" for o in offsets).encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    path.write_bytes(out)
+    return path
+
+
+def test_look_shows_a_pdf_page_as_a_picture_the_person_sees(monkeypatch):
+    """Hosted 15 Dec: "display the architecture diagram" of a paper failed: read_file gives only text and look
+    refused PDFs. Now look file= page= draws the page, saves it with the task's files and asks the vision model."""
+    from webagent.agent import vision
+    seen = {}
+
+    def fake_look_file(llm, path, question, max_tokens=4000):
+        seen["path"] = path
+        return "A diagram with three boxes: Planner, Executor, Reflector.", 7
+    monkeypatch.setattr(vision, "look_file", fake_look_file)
+    env = T.Env(task_id="t-pdf-figure")
+    _pdf_with_text(F.downloads_dir("t-pdf-figure") / "paper.pdf",
+                   ["Introduction", "Figure 2. Agentic RPA architecture", "References"])
+
+    hint = T.run("look", T.validate("look", {"question": "the diagram", "file": "paper.pdf"}), None, None, None, env=env)
+    assert not hint.ok and "page 2: Figure 2. Agentic RPA architecture" in hint.text
+
+    res = T.run("look", T.validate("look", {"question": "the diagram", "file": "paper.pdf", "page": 2}), None, None,
+                None, env=env)
+    assert res.ok and "Planner, Executor" in res.text and "page 2 of 3" in res.text
+    assert 'Saved this page as "paper page 2.png"' in res.text
+    assert seen["path"].name == "paper page 2.png" and seen["path"].stat().st_size > 1000
+    assert "paper page 2.png" in [f["name"] for f in F.list_files("t-pdf-figure")]
+
+    bad = T.run("look", T.validate("look", {"question": "x", "file": "paper.pdf", "page": 9}), None, None, None, env=env)
+    assert not bad.ok and "has 3 pages" in bad.text
+
+
+def test_reading_a_pdf_lists_its_figure_pages_and_a_pdf_viewer_points_to_read_file(browser):
+    from webagent.agent.tools import _pdf_hint
+    _pdf_with_text(F.downloads_dir("t-pdf-figs") / "paper2.pdf", ["Intro", "Fig. 3 The agent loop"])
+    res = T.run("read_file", T.validate("read_file", {"file": "paper2.pdf"}), browser, None, None,
+                env=T.Env(task_id="t-pdf-figs"))
+    assert 'look file="paper2.pdf" page=N' in res.text and "page 2: Fig. 3 The agent loop" in res.text
+    assert 'read_file url="https://arxiv.org/pdf/2607.17331"' in _pdf_hint("https://arxiv.org/pdf/2607.17331")
+    assert _pdf_hint("https://arxiv.org/abs/2607.17331") == ""

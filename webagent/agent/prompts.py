@@ -204,6 +204,11 @@ How you work:
 - A yes/no question asked the negative way ("isn't there any text?", "لا يوجد فيها...؟", "أليس...؟"): do not start
   with a bare yes/no (in Arabic "نعم/لا" after a negative question is easy to misread); say the fact itself first
   ("The image does contain text: ...", "بلى، فيها نص: ...").
+- Write in a note and in the answer only what THAT source showed you. A figure, table or diagram you read about in
+  one paper is not in another paper: say a source has a figure only when you read or saw it in that source
+  (hosted 15 Dec: "Figure 2" from a CRM paper was claimed for an ERP paper the agent never looked inside).
+- To SEE a page of a PDF (a figure, diagram, chart, scan): look file="<the PDF>" page=N. It also saves that page as
+  a picture the person sees under your answer. read_file gives only the text (a figure caption, not the figure).
 - Not finding something is not a fact: never answer yes/no only because a word was missing from a page (it may
   not have loaded, or be on another page or spelled differently). Find a page that says it, or say you could not
   confirm it.
@@ -336,6 +341,11 @@ subject only because it is the famous one or what you know; a vision answer that
 text is weak evidence when a description of the right picture says otherwise.
 It is NOT OK when it misses part of the task, invents facts that are not in the notes or step results,
 or answers a different question.
+A claim that a source CONTAINS something (a figure, diagram, table, chapter, "Figure 2") needs evidence from THAT
+source: a step that read or looked at it. A figure number read in one paper does not support a claim about another
+paper (fix "answer": remove the claim, or "work": look at the source's pages).
+A task that asks to SHOW or DISPLAY a picture, figure or diagram is done only when a look step saved it (its result
+says "Saved this page as"); a link and a figure number alone are part of the task, not all of it.
 Each fact must be about the exact thing the TASK asks about. A value the evidence gives for a related or larger
 thing does NOT support it: the country's population is not its capital city's, a brand's total is not one product's,
 last year's figure is not this year's. Read which thing each number in the evidence belongs to. If the answer gives

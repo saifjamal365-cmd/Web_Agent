@@ -1512,8 +1512,25 @@ def _answer_language_line(state: dict) -> str:
             "no plan, no why and no questions.")
 
 
+def distinct_notes(notes: list[dict]) -> list[dict]:
+    """Notes without repeats: the same fact noted twice, or once more with a few words added (hosted 15 Dec: the
+    answer listed the same paper twice). The longer one is kept, in the place of the first."""
+    def key(n: dict) -> str:
+        return re.sub(r"[\W_]+", " ", str(n.get("fact") or "")).strip().lower()
+    out: list[dict] = []
+    for n in notes:
+        k = key(n)
+        same = next((i for i, o in enumerate(out) if o.get("source") == n.get("source")
+                     and (key(o).startswith(k) or k.startswith(key(o)))), None)
+        if same is None:
+            out.append(n)
+        elif len(k) > len(key(out[same])):
+            out[same] = n
+    return out
+
+
 def _notes_summary(state: AgentState) -> str:
-    notes = state.get("notes") or []
+    notes = distinct_notes(state.get("notes") or [])
     if not notes:
         return ""
     return ("ما تم العثور عليه حتى الآن: " if _arabic(state) else "What was found so far: ") + "; ".join(f"{n['fact']} ({n['source']})" for n in notes[-6:])
@@ -2369,6 +2386,14 @@ def _repeat_reason(state: AgentState, name: str, raw_args: dict | None, url: str
         return ("You are going back and forth between the same two pages again. Stop moving: read the page you are "
                 "on (extract or find_in_page), note what it has, then go on to a page you have not seen.")
     if name == "click":
+        got = [m.group(1) for s in steps if s.get("tool") == "click" and (s.get("args") or {}).get("ref") == args.get("ref")
+               and s.get("url") == url and (m := re.match(r"Downloaded the file (.+?) \(", str(s.get("result") or "")))]
+        if got:
+            # Hosted 15 Dec (arXiv): the same PDF link was clicked 5 times (5 copies of one 6.7 MB file) and another
+            # 4 times; the task ran out of steps. A download does not change the page, so the guard below missed it.
+            return (f"You already downloaded this file by clicking {args.get('ref')} (as {got[0]}). Clicking again only "
+                    f"makes another copy. Use the copy you have: read_file file=\"{got[0]}\" for its text, or look "
+                    f"file=\"{got[0]}\" page=N to SEE a page (figures, diagrams, charts).")
         dead = [s for s in steps if s.get("tool") == "click" and (s.get("args") or {}).get("ref") == args.get("ref")
                 and s.get("url") == url and str(s.get("result") or "").startswith("No visible text changed")]
         if len(dead) >= 2:
@@ -3244,7 +3269,7 @@ def _salvage(ctx: Ctx, state: AgentState) -> dict | None:
     The checker still decides."""
     notes = state.get("notes") or []
     if notes:
-        notes_text = "\n".join(f"- {n['fact']} (source: {n['source']})" for n in notes)
+        notes_text = "\n".join(f"- {n['fact']} (source: {n['source']})" for n in distinct_notes(notes))
         data = _chat_json(ctx, prompts.SALVAGE, f"TASK: {state['task']}\n\nNOTES:\n{notes_text}", max_tokens=1500)
         answer = str(data.get("answer") or "").strip()
         if answer:

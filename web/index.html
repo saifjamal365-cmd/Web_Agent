@@ -300,6 +300,8 @@
   /* Arabic (and any right-to-left text): each paragraph takes the direction of its own first letter. */
   .msg, .plan li, .step .why, .step .res, .ask-card, .watch .wq, textarea, input[type=text] {
     unicode-bidi: plaintext; text-align: start; }
+.figs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.figs img{max-width:100%;max-height:420px;border:1px solid var(--line, #ddd);border-radius:8px;background:#fff}
 </style>
 </head>
 <body>
@@ -457,7 +459,9 @@ function drawChart(c) {
   return `<div class="chart">${title}${rows}</div>`;
 }
 function richText(text) {
-  const lines = String(text || "").replace(/\r/g, "").split("\n"), out = [];
+  // A picture written as markdown (![diagram](file.png)) is not shown as text: the saved pictures are shown under
+  // the answer (local 15 Dec).
+  const lines = String(text || "").replace(/\r/g, "").replace(/!\[[^\]\n]*\]\([^)\n]*\)\s*/g, "").split("\n"), out = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^\s*```chart\s*$/.test(line)) {   // one or more chart blocks in a row: drawn side by side
@@ -568,7 +572,10 @@ function renderChat() {
         ? `<div class="macts user"><span class="ask">Delete this message and its answer?</span><button class="danger" data-delyes="${t.id}">Delete</button><button data-delno>Cancel</button></div>`
         : `<div class="macts user"><button data-edit="${t.id}" title="Change your words and ask again">Edit</button><button data-retry="${t.id}" title="Ask the same again (this answer stays)">Retry</button><button class="danger" data-delmsg="${t.id}" title="Delete this message and its answer">Delete</button></div>`);
     const copy = done && (t.answer || "").trim() ? `<div class="macts agent"><button data-copy="${t.id}">${MSG.copied === t.id ? MSG.copyText : "Copy answer"}</button></div>` : "";
-    return `${user}${talkOf(t)}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${src}${meta}</div>${copy}`;
+    if (done && !(t.id in FIGS)) loadFigs(t.id);
+    const figs = Array.isArray(FIGS[t.id]) && FIGS[t.id].length ? `<div class="figs">${FIGS[t.id].map(f =>
+      `<a href="${f.url}" target="_blank" rel="noopener" title="${esc(f.name)}"><img src="${f.url}" alt="${esc(f.name)}"></a>`).join("")}</div>` : "";
+    return `${user}${talkOf(t)}<div class="msg agent ${t.id === selected ? "sel" : ""}" data-id="${t.id}">${badge(t.status)}<br>${body}${figs}${src}${meta}</div>${copy}`;
   }).join("");
   if (chat.dataset.html !== html) { chat.innerHTML = html; chat.dataset.html = html; }   // unchanged: keep it (and any text you selected)
   const sig = tasks.map(t => t.id + t.status).join();
@@ -688,6 +695,24 @@ function openTask(c, id) {
   view++;
   if (c && c !== conv) { conv = c; saveConv(); }
   selected = id; lastShot = 0; chatSig = ""; $("#askcard").dataset.key = ""; refresh();
+}
+
+// PDF pages the agent looked at (look file= page=) are saved as "<name> page N.png": shown under its answer, so
+// "display the diagram" really shows it (hosted 15 Dec). Loaded once per finished task.
+const FIGS = {};
+const FIG_NAME = / page \d+( \(\d+\))?\.png$/i;
+async function loadFigs(id) {
+  FIGS[id] = "loading";
+  try {
+    const fs = (await api(`api/files?task_id=${encodeURIComponent(id)}`)).filter(f => f.where === "downloads" && FIG_NAME.test(f.name));
+    const out = [];
+    for (const f of fs.slice(0, 6)) {
+      const r = await fetch(`api/files/downloads/${encodeURIComponent(f.name)}?task_id=${encodeURIComponent(id)}`);
+      if (r.ok) out.push({name: f.name, url: URL.createObjectURL(await r.blob())});
+    }
+    FIGS[id] = out;
+    if (out.length) renderChat();
+  } catch { FIGS[id] = []; }
 }
 
 async function renderDownloads(d) {

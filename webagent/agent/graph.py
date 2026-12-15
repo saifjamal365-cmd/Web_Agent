@@ -1527,6 +1527,19 @@ NOT_YES = re.compile(r"\b(no|not|don'?t|do not|never|wait|stop|change|instead|bu
                      r"غير|غيّر|عدّل|عدل|بدل|بدلا|بدلاً|مش|ما تبعث|لا ترسل)\b", re.I)
 
 
+# A rejection note that asks for a change to this action ("write عمان as amman", "use my work email instead"),
+# not a reason to stop ("too expensive", "no"). User 13 Dec.
+CHANGE = re.compile(r"\b(write|type|put|enter|fill|use|change|make it|instead|rather|replace|correct|fix|spell|select|"
+                    r"choose|pick|in english|in arabic)\b|(اكتب|اكتبها|اكتبه|حط|ضع|استخدم|استعمل|غير|غيّر|بدل|عدل|"
+                    r"عدّل|اختار|اختر|بالانجليزي|بالإنجليزي|بالعربي)", re.I)
+
+
+def is_change_request(note: str) -> bool:
+    note = (note or "").strip()
+    return bool(note) and bool(CHANGE.search(note)) and not note.startswith(
+        ("Approved", "No decision was made", "This is a scheduled run", "You are a helper"))
+
+
 def _answers(state: AgentState) -> list[tuple[int, str, str]]:
     """(step, question, answer) for every question the person answered in this task."""
     out = []
@@ -2431,6 +2444,16 @@ def execute(state: AgentState, config) -> dict:
         return {"pending": None, "decision": None}
     if "refused" in d:
         out.update(_record(ctx, state, {**base, "result": "Refused: " + d["refused"], "ok": False, "url": ctx.browser.url}))
+        return out
+    if not d.get("approved") and is_change_request(d.get("note", "")):
+        # "No, write it as amman": not a refusal of the task, a change to this action. It is not remembered as
+        # rejected, so the changed action is allowed (and asks for the OK again).
+        out.update(_record(ctx, state, {**base, "ok": False, "url": ctx.browser.url,
+                                        "result": "Not done yet: the person asked for a change: " + d["note"]}))
+        out["feedback"] = ("The person did not approve your last action AS IT WAS. They asked for this change: "
+                           f"\"{d['note']}\". Do the same action again WITH that change (it will need their OK "
+                           "again), then continue the task. Do not start the task over and do not ask again for "
+                           "things already answered.")
         return out
     if not d.get("approved"):
         note = f" The person said: {d['note']}" if d.get("note") else ""

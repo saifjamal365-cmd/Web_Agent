@@ -554,7 +554,7 @@ function renderChat() {
       : t.status === "waiting_user" ? (detail && detail.id === t.id && detail.pending && detail.pending.message
           ? `<span class="ans" dir="auto">${richText(detail.pending.message)}</span><div class="meta">Answer in the chat box below.</div>`
           : "<b>The agent asks you a question.</b> Answer in the chat box below.")
-      : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Decide in the yellow box below." + nowLine(t)
+      : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Decide in the yellow box below, or write yes or what to change in the chat box." + nowLine(t)
       : t.status === "paused" ? "<b>Paused.</b> Tell it what to do, or press Continue."
       : "Working on it…" + nowLine(t);
     const src = (t.sources || []).length ? `<div class="meta">Sources: ${(t.sources).map(s => linkify(s)).join(" · ")}</div>` : "";
@@ -833,6 +833,7 @@ async function refresh() {
     const waiting = tasks.find(t => t.status === "waiting_user" || t.status === "waiting_approval");
     const cur = tasks.find(t => t.id === selected);
     const q = $("#q"), ph = waiting && waiting.status === "waiting_user" ? "Write your answer to the agent's question… (Enter to send)"
+      : waiting ? "Write yes to approve, or what to change (\"write it as amman\")… (Enter to send)"
       : "Tell the agent what to do on the web… (Enter to send, Shift+Enter for a new line)";
     if (q.placeholder !== ph) q.placeholder = ph;
     if (waiting && waiting.id !== selected && !(cur && ["running", "queued", "paused"].includes(cur.status))) {
@@ -848,17 +849,21 @@ async function refresh() {
   } catch (e) { console.warn(e); }
 }
 
+const WAITS = new Set(["waiting_user", "waiting_approval"]);   // a task of this chat waits for you
 $("#ask").onsubmit = async e => {
   e.preventDefault();
   const request = $("#q").value.trim();
   // An answer may be one word ("no", "لا"); a new task needs a few letters.
-  if (!request || (request.length < 3 && !(parseInt($("#every").value, 10) <= 0 && tasks.find(t => t.status === "waiting_user")))) return;
+  if (!request || (request.length < 3 && !(parseInt($("#every").value, 10) <= 0 && tasks.find(t => WAITS.has(t.status))))) return;
   const every = parseInt($("#every").value, 10);
   $("#send").disabled = true;
-  // The agent waits for your answer in this chat: what you write here is that answer, not a new task.
-  const asking = every > 0 ? null : tasks.find(t => t.status === "waiting_user");
+  // The agent waits for your answer or your OK in this chat: what you write here goes to that task, not a new
+  // task (user 13 Dec: "write عمان as amman" while it waited for an OK restarted the whole form). For an OK, a
+  // plain yes approves and anything else is a no with your words (the agent follows the change you ask for).
+  const asking = every > 0 ? null : tasks.find(t => WAITS.has(t.status));
   if (asking) {
-    try { await api(`api/tasks/${asking.id}/reply`, {method: "POST", body: JSON.stringify({text: request})});
+    const ok_ = asking.status === "waiting_approval";
+    try { await api(`api/tasks/${asking.id}/${ok_ ? "say" : "reply"}`, {method: "POST", body: JSON.stringify({text: request})});
       selected = asking.id; $("#q").value = ""; }
     catch (err) { alert("Could not send your answer: " + err.message); }
     $("#send").disabled = false; refresh(); return;

@@ -132,6 +132,25 @@ def test_say_answers_a_waiting_question_or_says_no_to_an_approval(client):
     assert not db.has_instructions(t["id"])
 
 
+def test_typed_answer_to_an_approval_yes_approves_and_a_change_is_a_no_with_words(client):
+    """User 13 Dec: "write عمان as amman" typed while the agent waited for an OK started a new task instead."""
+    t = client.post("/api/tasks", json={"request": "fill this form"}).json()
+    db.open_interaction(t["id"], "approval", "Type into City?", {"tool": "type", "what": 'type "عمان" into City'})
+    assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "write عمان as amman"}).json()["as"] == "rejection"
+    assert db.last_interaction(t["id"])["answer"]["note"] == "write عمان as amman"
+    db.open_interaction(t["id"], "approval", "Send the form?", {"tool": "click", "what": "click Submit"})
+    assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "yes"}).json()["as"] == "approval"
+    assert db.last_interaction(t["id"])["answer"]["approved"] is True
+    db.open_interaction(t["id"], "approval", "Pay?", {"tool": "click", "what": "click Pay now"})
+    assert client.post(f"/api/tasks/{t['id']}/say", json={"text": "yes"}).status_code == 409   # payments: the button
+
+
+def test_the_chat_box_sends_text_to_a_task_that_waits_for_an_ok(client):
+    html = client.get("/").text
+    assert 'const WAITS = new Set(["waiting_user", "waiting_approval"])' in html
+    assert '${ok_ ? "say" : "reply"}' in html
+
+
 def test_say_and_pause_refuse_a_finished_task(client):
     t = client.post("/api/tasks", json={"request": "Anything"}).json()
     db.update_task(t["id"], status="done")

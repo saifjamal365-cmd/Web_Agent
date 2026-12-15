@@ -3337,3 +3337,45 @@ def test_a_rejection_note_that_asks_for_a_change_is_not_a_plain_no():
     for note in ("", "no", "No.", "don't", "no thanks", "لا", "بلاش", "stop", "too expensive", "wait, not this one", "No decision was made in time.",
                  "This is a scheduled run and nobody is here to approve.", "Approved in the chat: yes"):
         assert not is_change_request(note), note
+
+
+def test_clicking_a_link_that_already_downloaded_its_file_is_refused():
+    """Hosted 15 Dec (arXiv): the PDF link was clicked 5 times, 5 copies of one file, and the task ran out of steps."""
+    from webagent.agent.graph import _repeat_reason
+    url = "https://arxiv.org/abs/2607.17331"
+    got = _step("click", {"ref": "e6"}, "Downloaded the file 2607.17331v1.pdf (6.7 MB). Read it with read_file.", url)
+    why = _repeat_reason({"steps": [got]}, "click", {"ref": "e6", "why": "open the PDF"}, url)
+    assert why and 'read_file file="2607.17331v1.pdf"' in why and "page=N" in why
+    assert _repeat_reason({"steps": [got]}, "click", {"ref": "e7"}, url) is None
+
+
+def test_notes_said_twice_are_listed_once_keeping_the_longer():
+    from webagent.agent.graph import distinct_notes
+    src = "https://arxiv.org/abs/2607.17331"
+    notes = [{"fact": "The paper Agentic ERP presents a reference architecture.", "source": src},
+             {"fact": "The paper Agentic ERP presents a reference architecture and includes a diagram.", "source": src},
+             {"fact": "The paper Agentic ERP presents a reference architecture.", "source": "https://other.test"}]
+    out = distinct_notes(notes)
+    assert len(out) == 2 and out[0]["fact"].endswith("includes a diagram.") and out[1]["source"] == "https://other.test"
+
+
+def test_a_task_stopped_by_the_step_limit_with_real_findings_is_partly_done():
+    """Hosted 15 Dec: 41 steps, a real arXiv paper found and noted, and the badge said Failed."""
+    from webagent.runner import stopped_with_findings
+    src = "https://arxiv.org/abs/2607.17331"
+    answer = ("Stopped after 40 steps without finishing. What was found so far: The paper \"Agentic ERP: Multi-Agent "
+              f"LLM Architecture\" (arXiv:2607.17331, 19 Jul 2026) presents a reference architecture ({src})")
+    got = stopped_with_findings("Find a recent paper with an architecture diagram of agentic RPA", answer,
+                                [{"fact": "Agentic ERP ...", "source": src}])
+    assert got and got["sources"] == [src] and got["reason"]
+    assert stopped_with_findings("x", "Stopped after 40 steps without finishing. ", []) is None
+    assert stopped_with_findings("x", "Sorry, the site blocked the browser.", []) is None
+    gave_up = ("I found recent papers on agentic RPA such as 'InfraMind' (arXiv:2509.13704), but I could not open a PDF "
+               "to show the diagram.")
+    assert stopped_with_findings("Find a paper with an RPA diagram and show it", gave_up, []) is None   # no model
+
+    class Judge:   # the model reads it as partly done
+        def chat(self, *a, **k):
+            return type("R", (), {"text": '{"outcome": "partial", "reason": "The diagram is not shown."}'})()
+    got = stopped_with_findings("Find a paper with an RPA diagram and show it", gave_up, [], Judge())
+    assert got and got["reason"] == "The diagram is not shown."

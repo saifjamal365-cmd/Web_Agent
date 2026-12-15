@@ -92,6 +92,31 @@ def apply_display(task_id: str, browser: BrowserSession) -> bool:
     return True
 
 
+# The step or time limit stopped the task, and it had noted facts (graph._decide adds "What was found so far").
+STOPPED = re.compile(r"^(Stopped after|توقفت بعد)")
+STOPPED_WITH_FINDINGS = re.compile(r"^(Stopped after|توقفت بعد).*(What was found so far:|ما تم العثور عليه حتى الآن:)", re.S)
+
+def stopped_with_findings(request: str, answer: str, notes: list[dict], llm=None) -> dict | None:
+    """Hosted 15 Dec: out of steps, but it had found and noted a real paper with its link, and "Failed" hid that
+    (local 15 Dec: the same with give_up naming two real papers). A task that stopped or gave up is Partly done
+    when what it found is useful ({"reason", "sources"}); it
+    never finished, so never Done. None: it stays Failed."""
+    answer = answer or ""
+    if STOPPED.match(answer) and not STOPPED_WITH_FINDINGS.search(answer):
+        return None   # stopped with nothing noted
+    if not answer.strip() or answer.startswith(("Cancelled", "The task stopped because")):
+        return None
+    if not STOPPED.match(answer) and llm is None:
+        return None   # a give_up answer: only the model may judge it useful (the word rule takes "Sorry, I can't")
+    judged = outcome.classify(request, answer, llm)
+    if judged["outcome"] == "failed":
+        return None
+    reason = (judged["reason"] if judged["outcome"] == "partial" and judged["reason"]
+              else "It ran out of steps before finishing; what it found is shown.")
+    return {"reason": reason,
+            "sources": list(dict.fromkeys(n.get("source") for n in notes if n.get("source")))[:5]}
+
+
 UNATTENDED_APPROVAL = {"approved": False, "note": "This is a scheduled run and nobody is here to approve. "
                        "Do not do risky actions: choose the safe option (for example Reject or Close on a banner) "
                        "or finish and say what needs a person."}
@@ -427,6 +452,14 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 db.add_step(task_id, node="check", tool="check", args={}, why="Was everything asked for done?",
                             result=("Partly done: " if status == "partial" else "Not completed: ") + error,
                             ok=False, url=None)
+        if status == "failed" and not task.get("watch_id"):
+            found = stopped_with_findings(task.get("request") or "", answer, result.get("notes") or [],
+                                          llm if isinstance(llm, GroqLLM) else None)
+            if found:
+                status, error = "partial", found["reason"]
+                sources = sources or found["sources"]
+                db.add_step(task_id, node="check", tool="check", args={}, why="Was anything useful found?",
+                            result="Partly done: " + error, ok=False, url=None)
         db.update_task(task_id, status=status, answer=answer, sources=sources, error=error)
         if task.get("watch_id"):
             db.record_watch_result(task["watch_id"], status, answer)

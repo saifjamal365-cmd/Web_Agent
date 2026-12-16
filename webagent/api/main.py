@@ -185,6 +185,65 @@ def create_task(body: NewTask) -> dict:
     return task
 
 
+class ChatSend(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    conversation_id: str | None = Field(default=None, max_length=36)
+    display: Display | None = None
+    # auto: code decides; add: the person chose "add it to the running job"; new: they chose "start a new job"
+    choice: Literal["auto", "add", "new"] = "auto"
+
+
+RUNS = ("queued", "running", "paused")
+
+
+@app.post("/api/chat/send")
+def chat_send(body: ChatSend) -> dict:
+    """A message typed in the chat box. While a job of this chat runs, code decides whether the words are for that job
+    or a new one (user 16 Dec: a change started a new task, so the plan was dropped and Edge restarted):
+    {"as": "instruction"} the running job takes them and keeps its plan and browser; {"as": "ask", "question"} it is
+    not clear, nothing changed; {"as": "task"} a new job started (after the person's "new", the running one stops)."""
+    from webagent import followup
+    from webagent.agent import smalltalk
+    _own_chat(body.conversation_id)
+    text_ = body.text.strip()
+    if smalltalk.reply(text_):
+        # "hi", "thanks", "مرحبا": a quick friendly reply of its own, never words for a running job (user 16 Dec: "hi"
+        # could not be sent at all)
+        return {"as": "task", "task": _start_task(text_, body.conversation_id, body.display)}
+    running = None
+    if body.conversation_id:
+        rows = db.list_tasks(body.conversation_id, 20, user_id=auth.owner_filter())
+        # a greeting's quick reply is never "the running job" (live 16 Dec: "and Jeddah" went to the "hi" message)
+        running = next((t for t in rows if t["status"] in RUNS and not t.get("watch_id")
+                        and not smalltalk.reply(t["request"])), None)
+    if running and body.choice != "new":
+        kind = "change" if body.choice == "add" else followup.classify(text_, running["request"])
+        if kind == "change":
+            words = followup.as_addition(text_) if body.choice == "add" else text_ + followup.and_hint(text_)
+            r = say(running["id"], SayIn(text=words[:1000]))
+            return {"as": r.get("as", "instruction"), "task": db.get_task(running["id"])}
+        if kind == "unclear":
+            return {"as": "ask", "task": running,
+                    "question": followup.ask_text(voice.is_arabic(text_), running["request"])}
+    if running and body.choice == "new":
+        cancel(running["id"])
+    if len(text_) < 3:
+        raise HTTPException(422, "Please write a little more for a new task.")
+    task = create_task(NewTask(request=text_, conversation_id=body.conversation_id, display=body.display))
+    return {"as": "task", "task": task}
+
+
+def _start_task(text_: str, conversation_id: str | None, display: str | None) -> dict:
+    """A new task for a short message the request rules would refuse (a two-letter "hi")."""
+    task = db.create_task(text_, conversation_id, None, source="user", user_id=auth.user_id(), display=display)
+    try:
+        dispatch.submit(task["id"])
+    except Exception as exc:
+        db.update_task(task["id"], status="failed", error=f"Could not queue the task: {type(exc).__name__}")
+        raise HTTPException(503, "The task queue is not reachable.") from exc
+    return task
+
+
 @app.get("/api/tasks")
 def list_tasks(conversation_id: str | None = None, limit: int = 50) -> list[dict]:
     return db.list_tasks(conversation_id, min(max(limit, 1), 200), user_id=auth.owner_filter())

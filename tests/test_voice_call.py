@@ -918,3 +918,135 @@ def test_a_form_does_not_send_the_agent_to_sign_in():
     assert "do not need a sign-in" in graph._sign_in_on_form(c, state, "e2")
     assert graph._sign_in_on_form(c, {"task": "sign in to my Google account"}, "e2") == ""
     assert graph._sign_in_on_form(c, state, "e3") == ""
+
+
+# ---------------------------------------------------------------- Fix 1 (user 16 Dec): code decides change or new job
+
+def test_a_change_said_while_a_form_job_runs_keeps_the_same_job(tools):
+    """User 16 Dec: "write Amman in English" started a new job, the plan was dropped and Edge restarted."""
+    link = "Fill the form https://forms.gle/abc123 with my details"
+    c = ctx(heard=link)
+    run(tools["start_task"], c, request=link)
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    c.heard = "write Amman in English"
+    out = run(tools["start_task"], c, request="write Amman in English")
+    assert out["started"] is False and "forms.gle" in out["added_to_running_job"]
+    assert voice_call.call_state(c.call_id)["task"] == tid and not db.cancel_requested(tid)
+    assert any("Amman" in x for x in db.take_instructions(tid))
+
+
+def test_an_unclear_request_is_asked_first_and_only_the_callers_new_starts_it(tools):
+    link = "Fill the form https://forms.gle/abc123 with my details"
+    c = ctx(heard=link)
+    run(tools["start_task"], c, request=link)
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    c.heard = "what is the weather in Riyadh now please"
+    with pytest.raises(ToolError, match="add this to the running job, or stop it"):
+        run(tools["start_task"], c, request="the weather in Riyadh now")
+    assert not db.cancel_requested(tid) and voice_call.call_state(c.call_id)["task"] == tid
+    # the caller chooses a new job: only then the old one stops
+    c.heard = "a new one"
+    out = run(tools["start_task"], c, request="the weather in Riyadh now", replace=True)
+    assert out["started"] and db.cancel_requested(tid)
+    assert db.get_task(voice_call.call_state(c.call_id)["task"])["request"].startswith("the weather in Riyadh")
+
+
+def test_replace_without_asking_the_caller_stops_nothing(tools):
+    link = "Fill the form https://forms.gle/abc123 with my details"
+    c = ctx(heard=link)
+    run(tools["start_task"], c, request=link)
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    c.heard = "write Amman in English"
+    out = run(tools["start_task"], c, request="write Amman in English", replace=True)   # the talker guessed
+    assert out["started"] is False and not db.cancel_requested(tid)
+
+
+def test_the_callers_add_it_sends_the_offered_request_as_a_second_part(tools):
+    from webagent import followup
+    link = "Fill the form https://forms.gle/abc123 with my details"
+    c = ctx(heard=link)
+    run(tools["start_task"], c, request=link)
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    c.heard = "what is the weather in Riyadh now please"
+    with pytest.raises(ToolError, match="add this to the running job"):
+        run(tools["start_task"], c, request="the weather in Riyadh now")
+    c.heard = "add it to the same job"
+    out = run(tools["tell_agent"], c, message="add it")
+    assert out["told"] and not db.cancel_requested(tid)
+    assert db.take_instructions(tid) == [followup.ADD_PREFIX + "the weather in Riyadh now"]
+
+
+def _riyadh_job(tools):
+    c = ctx(heard="أبي أعرف كم عدد سكان الرياض.")
+    run(tools["start_task"], c, request="أبي أعرف كم عدد سكان الرياض.")
+    tid = voice_call.call_state(c.call_id)["task"]
+    db.update_task(tid, status="running")
+    return c, tid
+
+
+def test_and_jeddah_sent_with_two_tools_reaches_the_agent_once(tools):
+    """User 16 Dec call: the talker called tell_agent AND start_task for "وأبي أعرف كم عدد سكان جدة", so the agent
+    read it twice; then the talker asked "add or new?" although it was already added."""
+    c, tid = _riyadh_job(tools)
+    c.heard = "وأبي أعرف كم عدد سكان جدة."
+    run(tools["tell_agent"], c, message="كم عدد سكان جدة")
+    out = run(tools["start_task"], c, request="أبي أعرف كم عدد سكان جدة")
+    assert out["started"] is False and "never ask" in out["note"]
+    assert len(db.take_instructions(tid)) == 1
+    # and the other way round: start_task first, then tell_agent
+    c.heard = "وكم مساحة جدة؟"
+    out = run(tools["start_task"], c, request="كم مساحة جدة")
+    assert "Do not ask the caller whether to add" in out["note"]
+    run(tools["tell_agent"], c, message="كم مساحة جدة")
+    assert len(db.take_instructions(tid)) == 1
+
+
+def test_add_it_with_nothing_to_choose_never_goes_to_the_agent(tools):
+    """User 16 Dec call: "ضيفه" (add it) went to the agent as an instruction; it stopped to ask what it meant."""
+    c, tid = _riyadh_job(tools)
+    for said in ("ضيفة.", "add it", "نعم"):
+        c.heard = said
+        out = run(tools["tell_agent"], c, message=said)
+        assert out["told"] is False
+    assert db.take_instructions(tid) == []
+
+
+def test_yes_answers_a_yes_no_question_that_has_a_number_word():
+    """User 16 Dec call: the agent asked "تحتاج أوقف البحث ... عن عدد سكان جدة؟"; "نعم، صحيح" was refused as
+    "this question needs a number" because of the word "عدد"."""
+    from webagent import task_view
+    q = {"kind": "question", "type": "number", "say": "تحتاج أوقف البحث عن سكان الرياض وأجيبك عن عدد سكان جدة الآن؟"}
+    assert task_view.check_answer(q, "نعم، صحيح") == ""
+    assert task_view.check_answer(q, "yes") == ""
+    q2 = {"kind": "question", "type": "number", "say": "How many years of experience do you have?"}
+    assert task_view.check_answer(q2, "yes") != ""   # a real number question still needs a number
+
+
+def test_the_talker_is_told_one_tool_per_turn():
+    assert "ONE tool per caller turn" in voice_call.INSTRUCTIONS
+    assert "Never ask that question unless a tool told you to" in voice_call.INSTRUCTIONS
+
+
+def test_after_stop_task_the_new_request_starts_without_asking(tools):
+    """User 16 Dec call: the talker stopped the Riyadh job, then start_task("Lenovo laptops on Amazon") was refused
+    with "add or new?" because the stopping job still counted as running."""
+    c, tid = _riyadh_job(tools)
+    c.heard = "أبيك توقف وتدور على Lenovo laptops على Amazon وأعطيني أحسن خيار."
+    run(tools["stop_task"], c)
+    out = run(tools["start_task"], c, request="دور على Lenovo laptops على Amazon وأعطيني أحسن خيار")
+    assert out["started"] is True and voice_call.call_state(c.call_id)["task"] != tid
+
+
+def test_the_call_hears_talks_and_speaks_with_groq_and_the_agents_model(monkeypatch):
+    """User 16 Dec: "use just Groq for speech to text and text to speech, Groq provider and same LLM"."""
+    from webagent.config import settings
+    monkeypatch.setenv("T2V_ELEVENLABS__API_KEY", "x" * 30)   # an ElevenLabs key alone never changes it
+    for k in ("T2V_STT__PROVIDER", "WA_VOICE_HEAR", "T2V_TTS__PROVIDER", "T2V_LLM__MODEL", "T2V_LLM__PROVIDER"):
+        monkeypatch.delenv(k, raising=False)
+    s = voice_call.make_settings()
+    assert (s.stt.provider, s.tts.provider, s.llm.provider) == ("groq", "groq", "groq")
+    assert s.llm.model == settings.model

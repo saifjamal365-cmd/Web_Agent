@@ -300,6 +300,8 @@
   /* Arabic (and any right-to-left text): each paragraph takes the direction of its own first letter. */
   .msg, .plan li, .step .why, .step .res, .ask-card, .watch .wq, textarea, input[type=text] {
     unicode-bidi: plaintext; text-align: start; }
+.followask{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px;padding:8px 10px;border:1px solid var(--line, #ddd);border-radius:8px;background:var(--panel, #fffbea)}
+.followask span{flex:1 1 240px;min-width:0}
 .figs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .figs img{max-width:100%;max-height:420px;border:1px solid var(--line, #ddd);border-radius:8px;background:#fff}
 </style>
@@ -335,6 +337,7 @@
       </div>
       <div id="watches" hidden></div>
       <div id="files" title="Files the agent can attach to forms (upload_file)"></div>
+      <div class="followask" id="followask" hidden></div>
       <form id="ask">
         <textarea id="q" dir="auto" placeholder="Tell the agent what to do on the web… (Enter to send, Shift+Enter for a new line)"></textarea>
         <div class="sendcol">
@@ -878,8 +881,8 @@ const WAITS = new Set(["waiting_user", "waiting_approval"]);   // a task of this
 $("#ask").onsubmit = async e => {
   e.preventDefault();
   const request = $("#q").value.trim();
-  // An answer may be one word ("no", "لا"); a new task needs a few letters.
-  if (!request || (request.length < 3 && !(parseInt($("#every").value, 10) <= 0 && tasks.find(t => WAITS.has(t.status))))) return;
+  // Even "hi" goes: the server decides (a friendly reply, words for the running job, or "write a little more").
+  if (!request) return;
   const every = parseInt($("#every").value, 10);
   $("#send").disabled = true;
   // The agent waits for your answer or your OK in this chat: what you write here goes to that task, not a new
@@ -890,7 +893,7 @@ $("#ask").onsubmit = async e => {
     const ok_ = asking.status === "waiting_approval";
     try { await api(`api/tasks/${asking.id}/${ok_ ? "say" : "reply"}`, {method: "POST", body: JSON.stringify({text: request})});
       selected = asking.id; $("#q").value = ""; }
-    catch (err) { alert("Could not send your answer: " + err.message); }
+    catch (err) { chatNote("Could not send your answer: " + err.message); }
     $("#send").disabled = false; refresh(); return;
   }
   try {
@@ -899,15 +902,45 @@ $("#ask").onsubmit = async e => {
       conv = w.conversation_id; if (w.started_task) selected = w.started_task;
       $("#every").value = "0";
     } else {
-      const t = await api("api/tasks", {method: "POST", body: JSON.stringify({request, conversation_id: conv || null})});
-      conv = t.conversation_id; selected = t.id;
+      // While a job of this chat runs, the server decides: words for it go to it (it keeps its plan and its
+      // browser), a clearly new job starts, and when it is not clear we ask first (user 16 Dec).
+      const r = await sendChat(request, "auto");
+      if (r.as === "ask") { $("#send").disabled = false; return; }
     }
     liveFollow();   // the voice hears about what was typed: this chat and job become the call's
     view++; saveConv();
     lastShot = 0; $("#q").value = "";
-  } catch (err) { alert("Could not start the task: " + err.message); }
+  } catch (err) { chatNote(err.message); }
   $("#send").disabled = false; refresh(); refreshWatches(); refreshChats();
 };
+
+// A short note above the chat box (user 16 Dec: "ok" opened a browser pop-up "Could not start the task").
+function chatNote(text) {
+  const box = $("#followask");
+  box.innerHTML = `<span dir="auto">${esc(text)}</span><button type="button" data-c="x">OK</button>`;
+  box.hidden = false;
+  box.querySelector("button").onclick = () => { box.hidden = true; $("#q").focus(); };
+}
+
+async function sendChat(request, choice) {
+  const r = await api("api/chat/send", {method: "POST", body: JSON.stringify({text: request, conversation_id: conv || null, choice})});
+  const box = $("#followask");
+  if (r.as === "ask") {
+    box.innerHTML = `<span dir="auto">${esc(r.question)}</span><button type="button" class="btn" data-c="add">Add to it</button><button type="button" data-c="new">New job</button><button type="button" data-c="x">Cancel</button>`;
+    box.hidden = false;
+    box.querySelectorAll("button").forEach(b => b.onclick = async () => {
+      box.hidden = true;
+      if (b.dataset.c === "x") return;
+      try { await sendChat(request, b.dataset.c); $("#q").value = ""; }
+      catch (err) { chatNote(err.message); }
+      refresh(); refreshChats();
+    });
+    return r;
+  }
+  box.hidden = true;
+  conv = r.task.conversation_id; selected = r.task.id;
+  return r;
+}
 
 const EVERY = m => m % 1440 === 0 ? (m === 1440 ? "daily" : `every ${m / 1440} days`) : m % 60 === 0 ? (m === 60 ? "hourly" : `every ${m / 60} h`) : `every ${m} min`;
 async function refreshWatches() {

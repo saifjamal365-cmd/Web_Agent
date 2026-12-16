@@ -13,9 +13,10 @@ from webagent.config import settings
 
 log = logging.getLogger(__name__)
 _cv = threading.Condition()
-_waiting: list[tuple[str, bool, str | None]] = []   # (task id, resume, owner account) in arrival order
+_waiting: list[tuple[str, bool, str | None, str | None]] = []   # (task id, resume, owner, chat) in arrival order
 _running: dict[str, str | None] = {}                # task id -> owner account
 _threads: list[threading.Thread] = []
+_idle: set[str] = set()                             # worker threads waiting for a task
 
 
 def _owner(task_id: str) -> str | None:
@@ -24,30 +25,56 @@ def _owner(task_id: str) -> str | None:
     return (db.get_task(task_id) or {}).get("user_id")
 
 
+def _chat(task_id: str) -> str | None:
+    from webagent.store import db
+
+    return (db.get_task(task_id) or {}).get("conversation_id")
+
+
 def _may_start(owner: str | None) -> bool:
     """Accounts off (owner None): one person, no limit. Else at most per_user tasks of this account at once."""
     return owner is None or sum(1 for o in _running.values() if o == owner) < settings.per_user
 
 
-def _pick() -> tuple[str, bool, str | None] | None:
-    """The oldest waiting task whose account may start one more (call with _cv held)."""
+def _pick(me: str | None = None) -> tuple[str, bool, str | None, str | None] | None:
+    """The oldest waiting task whose account may start one more (call with _cv held). A chat's browser is kept open
+    in one thread (browser.pool): when that thread is free, the chat's task waits for it, and a thread that keeps
+    another chat's browser leaves new chats to a free thread that keeps none."""
+    from webagent.browser import pool
+    mine = pool.chat_of(me) if me else None
+    keeping = pool.holding_threads()
+    free_empty = bool(_idle - {me} - keeping)
     for i, item in enumerate(_waiting):
-        if item[0] not in _running and _may_start(item[2]):
-            return _waiting.pop(i)
+        if item[0] in _running or not _may_start(item[2]):
+            continue
+        if me is not None:
+            h = pool.holder(item[3])
+            if h and h != me and h in _idle:
+                continue   # the thread with this chat's open browser takes it
+            if mine and h != me and free_empty:
+                continue   # keep this thread's browser for its chat: a free thread with none starts this one
+        return _waiting.pop(i)
     return None
 
 
 def _loop() -> None:
     from webagent import runner
+    from webagent.browser import pool
 
+    me = threading.current_thread().name
     while True:
+        pool.sweep()   # a kept browser that waited too long is closed (outside the lock: it takes a moment)
         with _cv:
-            item = _pick()
-            while item is None:
-                _cv.wait()
-                item = _pick()
-            task_id, resume, owner = item
+            _idle.add(me)
+            item = _pick(me)
+            if item is None:
+                _cv.wait(timeout=30)
+                item = _pick(me)
+            if item is None:
+                continue
+            task_id, resume, owner, _conv = item
             _running[task_id] = owner
+            _idle.discard(me)
         try:
             runner.run_task(task_id, resume=resume)
         except Exception:
@@ -55,6 +82,7 @@ def _loop() -> None:
         finally:
             with _cv:
                 _running.pop(task_id, None)
+                _idle.add(me)   # free before the others wake: the chat's next task finds its kept browser here
                 _cv.notify_all()
 
 
@@ -69,10 +97,10 @@ def _ensure_threads() -> None:
 
 def submit(task_id: str, resume: bool = False) -> None:
     if settings.inline:
-        owner = _owner(task_id)
+        owner, chat = _owner(task_id), _chat(task_id)
         with _cv:
             if not any(w[0] == task_id for w in _waiting):
-                _waiting.append((task_id, resume, owner))
+                _waiting.append((task_id, resume, owner, chat))
             _ensure_threads()
             _cv.notify_all()
         return

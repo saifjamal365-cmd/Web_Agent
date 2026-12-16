@@ -115,7 +115,7 @@ def test_5_a_later_go_ahead_lifts_a_decline(site_url):
 
     def watch():
         end, done = time.time() + 40, set()
-        while time.time() < end:
+        while time.time() < end and db.get_task(t["id"])["status"] not in db.FINAL:
             p = db.pending_interaction(t["id"])
             if p and p["kind"] == "approval" and p["id"] not in done:
                 done.add(p["id"])

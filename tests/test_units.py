@@ -1282,7 +1282,10 @@ def test_a_rate_limit_waits_as_long_as_groq_asks(monkeypatch):
     # live run 25 Nov: two tasks failed after ~30 s of 2-5 s waits while the per-minute limit needed longer
     import webagent.llm as L
     slept = []
-    monkeypatch.setattr(L.time, "sleep", lambda s: slept.append(s))
+    import threading
+    me = threading.get_ident()   # only this test's sleeps: a thread of another test may still be polling
+    real_sleep = L.time.sleep
+    monkeypatch.setattr(L.time, "sleep", lambda s: slept.append(s) if threading.get_ident() == me else real_sleep(s))
 
     class Limited(Exception):
         status_code = 429

@@ -2815,31 +2815,12 @@ def test_small_talk_is_answered_at_once_without_the_browser():
 
 
 def test_the_voice_never_reads_links_aloud():
-    from webagent.voice import _for_speech, speakable, task_view
+    from webagent.voice import speakable
     said = speakable("Cheapest is X at 500 EGP ([Amazon page](https://amazon.eg/dp/B0C1234567)). "
                      "Link: https://x.com/a?b=1 . Also amazon.eg/dp/B0C99 on amazon.eg.")
     assert "http" not in said and "/dp/" not in said and "Amazon page" in said and "500 EGP" in said
     assert "Link:" not in said and ".." not in said and "amazon.eg." in said   # a plain site name may be said
-    assert "http" not in _for_speech("See https://www.oanda.com/currency-converter/en/?from=USD&to=EGP now")
-    view = task_view({"request": "rates", "status": "done",
-                      "answer": "1 USD = 53.9 EGP ([OANDA](https://www.oanda.com/x?from=USD))"})
-    assert "http" not in view and "53.9 EGP" in view and "links are on the screen" in view
-
-
-def test_the_voice_call_speaks_with_groq_and_hears_with_groq(monkeypatch):
-    """User 8 Dec: the voice (talking, speaking) on Groq. User 16 Dec: hearing on Groq too, even with an ElevenLabs
-    key; ElevenLabs only when chosen by name."""
-    from webagent import voice_call
-    for k in ("T2V_STT__PROVIDER", "T2V_TTS__PROVIDER", "WA_VOICE_HEAR"):
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("T2V_ELEVENLABS__API_KEY", "not-a-real-key")
-    s = voice_call.make_settings()
-    assert s.tts.provider == "groq" and s.llm.provider == "groq" and s.stt.provider == "groq"
-    monkeypatch.setenv("WA_VOICE_HEAR", "elevenlabs")
-    assert voice_call.hearing_provider() == "elevenlabs"
-    assert "always answer in the language the caller just spoke" in voice_call.INSTRUCTIONS
-    assert "never read a link" in voice_call.INSTRUCTIONS.lower() or "Never read a link" in voice_call.INSTRUCTIONS
-    assert "how many questions are left (form_left)" in voice_call.INSTRUCTIONS
+    assert "http" not in speakable("See https://www.oanda.com/currency-converter/en/?from=USD&to=EGP now")
 
 
 def test_a_clear_short_answer_is_applied_not_confirmed_with_the_whole_list():
@@ -2857,7 +2838,7 @@ def test_a_clear_short_answer_is_applied_not_confirmed_with_the_whole_list():
 
 
 def test_the_voice_asks_a_form_one_question_at_a_time():
-    from webagent.voice import spoken_question, task_view
+    from webagent.voice import spoken_question
     form = ("Sure! I opened the form. It asks 6 things:\n1. Full Name (text)\n2. Email Address (text)\n"
             "3. Birthday (date, format YYYY-MM-DD)\n4. Job Title\n5. Marital Status (Single, Married)\n6. Years\n\n"
             "Send them all in one message, or just the first one.")
@@ -2865,32 +2846,17 @@ def test_the_voice_asks_a_form_one_question_at_a_time():
     assert "6 questions" in said and "Full Name?" in said and "Email" not in said and "Sure!" in said
     assert "6 أسئلة" in spoken_question("أبشر! فتحت النموذج، فيه:\n" + "\n".join(f"{i}) سؤال {i}" for i in range(1, 7)))
     assert spoken_question("What is your full name?") == "What is your full name?"
-    view = task_view({"request": "fill", "status": "waiting_user", "pending": {"kind": "question", "message": form}})
-    assert "Email Address" not in view and "6 questions" in view
 
 
-def test_the_voice_hears_each_language_and_never_answers_a_form_with_its_link():
-    """Local 8 Dec voice call: every turn went to Whisper as Arabic (English came out wrong), the form's own link
-    went to the agent as the caller's answer, the agent gave up, and the narrator made up two form fields."""
-    import os
-    from webagent import voice_call
+def test_the_forms_own_link_is_no_answer_to_its_question():
+    """Local 8 Dec voice call: the form's own link went to the agent as the caller's answer, and the agent gave up."""
     from webagent.agent import graph
-    from webagent.voice import narrate
+    from webagent.api.main import _only_job_links
     form = "https://docs.google.com/forms/d/e/1FAIpQ/viewform"
-    assert voice_call._only_known_links(form, {"request": form})
-    assert not voice_call._only_known_links("Saif Ali", {"request": form})
+    assert _only_job_links({"request": form}, form) and not _only_job_links({"request": form}, "Saif Ali")
     link_only = {"n": 4, "tool": "ask_user", "args": {"question": "It asks 6 things"},
                  "result": "The person answered: " + form, "ok": True}
     assert graph._answers({"task": form, "steps": [link_only]}) == []
-
-    class NoLLM:
-        def chat(self, *a, **k):
-            raise AssertionError("a form's question is said in code, not made up by the narrator")
-    question = "Sure! I opened the form. It asks 6 things:\n" + "\n".join(f"{i}. Field {i}" for i in range(1, 7))
-    said, _ = narrate({"request": form, "status": "waiting_user", "steps": [],
-                       "pending": {"kind": "question", "message": question}}, event="waiting_user", llm=NoLLM())
-    assert "6 questions" in said and "Field 1?" in said and "Field 2" not in said
-
 
 
 def test_a_survey_choice_needs_the_persons_own_answer_every_time():
@@ -2999,32 +2965,11 @@ def test_a_choice_question_a_date_and_a_sent_form_do_not_loop():
     assert graph._resend_form(ctx, {"task": form + " send it twice", "steps": steps}, "e1") == ""
 
 
-def test_the_voice_and_the_chat_tell_one_story_in_one_language():
-    """Hosted 8 Dec (voice): the call spoke Arabic and the story English; the talker passed its own question
-    ("أرجوك اكتب اسمك الكامل") as the caller's answer, and "مع بيت اسمي" went into the Email box; the voice did not
-    know what was typed in the chat; a sent form was judged "not supported" and filled again."""
-    from webagent import voice, voice_call
+def test_an_email_box_takes_only_an_email_and_a_sent_form_is_not_filled_again():
+    """Hosted 8 Dec (voice): "مع بيت اسمي" (misheard words) went into the Email box, and a sent form was judged "not
+    supported" and filled again."""
     from webagent.agent import graph
     from webagent.browser.session import Snapshot
-    # The talker's question is not an answer; a real answer is.
-    q = "Sure! What's your full name?"
-    assert voice_call._echoes_question("أرجوك اكتب اسمك الكامل", q)
-    assert voice_call._echoes_question("what's your full name?", q)
-    assert not voice_call._echoes_question("سيف جمال", q)
-    assert not voice_call._echoes_question("saif@gmail.com", "Got it ✅ What's your email address?")
-    # Answers typed or spoken, without the "understood" note
-    steps = [{"tool": "ask_user", "args": {"question": "What's your full name?"},
-              "result": "The person answered: سيف جمال\n(The voice assistant understood: Saif Jamal)"},
-             {"tool": "type", "result": "Typed into e1."}]
-    got = voice_call._answers_so_far(steps)
-    assert len(got) == 1 and "سيف جمال" in got[0] and "understood" not in got[0]
-    # The story speaks the call's language, not the request's
-    task = {"request": "Fill out the form", "status": "running", "steps": [], "pending": None}
-    assert voice.narrate(task, 0, "", None, None, language="ar") == ("", 0)   # nothing new: nothing said
-    # The call follows the language the caller speaks
-    import os
-    os.environ.pop("T2V_STT__LIVE_LANGUAGE", None)
-    assert voice_call.make_settings().stt.live_language in ("hinted", "detected")
     # An email box takes only an email
     ctx = graph.Ctx(task_id="t-mail", browser=None, llm=None)
     ctx.snap = Snapshot(url="https://docs.google.com/forms/d/e/x/viewform", title="F", text="", captcha=False,
@@ -3105,34 +3050,6 @@ def test_the_same_field_with_a_new_ref_is_not_another_field():
     state = {"task": form, "steps": steps}
     assert graph._made_up_value(ctx, state, "type", NS(ref="e17", text="saif jamal")) == ""
     assert "another field" in graph._made_up_value(ctx, state, "type", NS(ref="e4", text="saif jamal"))
-
-
-def test_the_call_follows_the_chat_on_the_screen():
-    """Local 8 Dec: the call started before the chat existed, so it never saw the form link pasted in the chat and
-    kept asking "please paste the link"; each paste went to the agent as the answer to its name question."""
-    from webagent import voice_call
-    cid = "call-follow-test"
-    assert voice_call.follow(cid, "u1", "conv-1", "task-1")
-    assert voice_call.call_state(cid)["conv"] == "conv-1" and voice_call.call_state(cid)["task"] == "task-1"
-    assert voice_call.follow(cid, "u1", "conv-2", None)          # another chat: its job is found again
-    assert voice_call.call_state(cid)["conv"] == "conv-2" and voice_call.call_state(cid)["task"] is None
-    assert not voice_call.follow(cid, "someone-else", "conv-3", None)   # never another person's call
-    assert voice_call.call_state(cid)["conv"] == "conv-2"
-
-
-def test_the_voice_passes_only_what_the_caller_said():
-    """Local 8 Dec: the caller said "عبيه بالـ form" and the talker told the agent "سيف جمال" as the full name."""
-    from webagent import voice_call
-    name_q, mail_q = "Please provide your Full Name to complete the form:", "Please provide your Email Address:"
-    marital = "ما هي الحالة الاجتماعية؟ الخيارات: Single, Married, Divorced, Widowed, Prefer not to say"
-    assert not voice_call._from_caller("سيف جمال", "‫عبيه بالـ form.‬", name_q)
-    assert voice_call._from_caller("سيف جمال", "اسمي سيف جمال", name_q)
-    assert voice_call._from_caller("saf@gmail.com", "‫اكتب: saf@gmail.com.‬", mail_q)
-    assert voice_call._from_caller("21/2/2004", "21/2/2004.", "ما هو تاريخ ميلادك؟")
-    assert voice_call._from_caller("4", "أربعة.", "كم سنة خبرة؟")
-    assert voice_call._from_caller("Single", "أعزب", marital)
-    assert voice_call._from_caller("AI Engineer", "AI Engineer.", "ما هو المسمى الوظيفي؟")
-    assert voice_call._from_caller("anything", "", name_q)   # nothing heard this turn: nothing to compare
 
 
 def test_a_short_country_option_the_person_said_is_not_refused():
@@ -3323,15 +3240,6 @@ def test_the_voice_does_not_read_date_patterns_aloud():
     assert voice.speakable("Date of Birth mm/dd/yyyy") == "Date of Birth"
     assert voice.speakable("Best time to call (HH:MM)") == "Best time to call"
     assert voice.speakable("Born on 2001-05-12, my dad said") == "Born on 2001-05-12, my dad said"
-
-
-def test_amman_is_put_right_only_for_a_place_question():
-    # hosted 12 Dec: "Amman, Jordan" was heard as "a man of Jordan"
-    from webagent import voice, voice_call
-    assert voice.fix_place_names("a man of Jordan", "Which city do you live in?") == "Amman Jordan"
-    assert voice.fix_place_names("I live in a man", "What is your address?") == "I live in Amman"
-    assert voice.fix_place_names("a man", "What is your gender?") == "a man"
-    assert "Amman" in voice_call.VOCABULARY and "عمّان" in voice_call.VOCABULARY
 
 
 def test_a_rejection_note_that_asks_for_a_change_is_not_a_plain_no():

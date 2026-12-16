@@ -120,12 +120,12 @@ class Instruction(Base):
 
 
 class CallLine(Base):
-    """One thing said on the live voice call while it worked on a task: the caller's words or the voice's reply. The
-    chat shows them, so the chat and the call are one conversation."""
+    """One thing said on the live voice call while it worked on a task: the person's words, spoken or typed, or the
+    voice's reply. The chat shows them, so the chat and the call are one conversation."""
     __tablename__ = "call_lines"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), index=True)
-    who: Mapped[str] = mapped_column(String(10))   # caller | voice
+    who: Mapped[str] = mapped_column(String(10))   # caller | typed | voice
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -263,7 +263,8 @@ def task_dict(t: Task) -> dict:
     return {
         "id": t.id, "conversation_id": t.conversation_id, "request": t.request, "start_url": t.start_url,
         "status": t.status, "answer": t.answer, "sources": t.sources or [], "plan": t.plan or [],
-        "error": t.error, "paused": bool(t.pause_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
+        "error": t.error, "paused": bool(t.pause_requested),
+        "cancel_requested": bool(t.cancel_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
         "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
         "user_id": t.user_id, "takeover": t.takeover, "display": t.display, "handover": t.handover or None,
         "created_at": t.created_at.isoformat() if t.created_at else None,
@@ -404,6 +405,13 @@ def has_instructions(task_id: str) -> bool:
                                                      Instruction.taken_at.is_(None)).limit(1)) is not None
 
 
+def instructions(task_id: str) -> list[dict]:
+    """Everything the person said while the task ran, oldest first, read by the agent or not."""
+    with session() as s:
+        q = select(Instruction.id, Instruction.text).where(Instruction.task_id == task_id).order_by(Instruction.id)
+        return [{"id": i, "text": text_} for i, text_ in s.execute(q)]
+
+
 def take_instructions(task_id: str) -> list[str]:
     """New instructions, oldest first; they are marked as read."""
     with session() as s:
@@ -508,17 +516,19 @@ def pending_interaction(task_id: str) -> dict | None:
                 "created_at": i.created_at.isoformat()}
 
 
-def answer_interaction(task_id: str, answer: dict, kind: str | None = None) -> bool:
+def answer_interaction(task_id: str, answer: dict, kind: str | None = None, interaction_id: int | None = None) -> bool:
+    """Settle the open question or approval. False when none is open, or when the open one is not `interaction_id`: a
+    late answer is never taken for the next question. Of two answers at once only the first counts."""
     with session() as s:
-        q = select(Interaction).where(Interaction.task_id == task_id, Interaction.decided_at.is_(None))
+        q = select(Interaction.id).where(Interaction.task_id == task_id, Interaction.decided_at.is_(None))
         if kind:
             q = q.where(Interaction.kind == kind)
-        i = s.scalars(q.order_by(Interaction.id.desc()).limit(1)).first()
-        if not i:
+        open_id = s.scalars(q.order_by(Interaction.id.desc()).limit(1)).first()
+        if open_id is None or interaction_id not in (None, open_id):
             return False
-        i.answer = answer
-        i.decided_at = now()
-        return True
+        r = s.execute(update(Interaction).where(Interaction.id == open_id, Interaction.decided_at.is_(None))
+                      .values(answer=answer, decided_at=now()))
+        return r.rowcount == 1
 
 
 def unpark_interaction(interaction_id: int) -> None:
@@ -666,6 +676,7 @@ def stop_watch(watch_id: str) -> bool:
 def _chat_title(text_: str) -> str:
     text_ = (text_ or "").split("\n(A short follow-up")[0]   # notes the voice call adds to a request
     said, sep, understood = text_.partition("\n(The voice assistant understood: ")
+    said = said.split("\nLinks the person gave:")[0]
     t = " ".join((understood.rstrip(")") if sep and understood.strip(" )") else said).split())
     return t if len(t) <= 80 else t[:79].rstrip() + "…"
 

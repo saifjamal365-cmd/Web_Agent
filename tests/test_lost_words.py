@@ -140,14 +140,6 @@ def test_6_words_sent_while_queued_are_in_the_plan(site_url):
     assert any(s["tool"] == "person" for s in db.get_steps(t["id"]))
 
 
-def test_7_a_paused_job_shows_as_paused_to_the_voice():
-    from webagent import task_view
-    t = db.create_task("Find something", None, None)
-    db.update_task(t["id"], status="running", pause_requested=True)
-    v = task_view.view(db.get_task(t["id"]))
-    assert v["state"] == "paused", v
-
-
 def test_8_a_link_after_long_words_is_kept():
     from webagent.agent.graph import _said_text, _task_with_changes
     text = "x " * 400 + "the form is https://forms.gle/abc123"

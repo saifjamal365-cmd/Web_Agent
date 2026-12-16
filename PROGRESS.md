@@ -9,6 +9,22 @@ Updated as the work goes. Newest first.
 > - Run the tests: `.venv\Scripts\python -m pytest tests -q` (105 pass + 3 opt-in desktop tests, about 2.5 minutes).
 > - Docs: business proposal and technical documentation (Claude Docs; the technical doc ends with "Build status").
 
+## 2026-12-17 — one talker in front of the web agent (branch `feat/one-talker`)
+
+- Before, three things spoke in a call: the old voice, the page's narrator and the call's own talker. Now one does.
+  `webagent/talker/` hears and says everything, spoken and typed, and passes the work to the web agent, which never
+  speaks to the person. Each person's chat has its own desk, so many calls can go at once.
+- The talker reads the job from the database: its state, the open question, the step that waits, the result. An answer
+  is only for the question it was said about; a change said while a question or a step waits answers neither.
+- A yes by voice approves the one step that was read back. A step that spends money needs the Approve button.
+- Removed: `webagent/voice_call.py`, the v1 voice (one recording per turn), the narrator, `scripts/voice_scenarios.py`,
+  their routes and settings (`WA_STT_MODEL`, `WA_TALK_MODEL`, `WA_TTS_*`, `WA_VOICE_LOG`).
+- Tests: a whole job by voice against the real runner and the test website, with scripted models
+  (`tests/test_talker_whole.py`). The real page joined the real server with a fake microphone and Groq replaced.
+- Open: no call with real models yet; the words for a step that waits were never tried on `gpt-oss-120b`; the package
+  in `requirements.txt` must move to its plan 020 when that is pushed, or calls stay off; a written talker with no call
+  is a later step.
+
 ## 17:30 — paused by the person ("we can complete later")
 
 Everything is stopped: API (:8020), worker, Beat, test shop (:8765) and the agent's Edge window (:9333). No task

@@ -2,7 +2,7 @@
 Partly done when useful facts came back but a part is missing; Failed when nothing useful did."""
 from types import SimpleNamespace
 
-from webagent import outcome, task_view
+from webagent import outcome
 from webagent.store import db
 
 
@@ -49,13 +49,8 @@ def test_a_broken_model_reply_falls_back_to_the_words():
     assert outcome.classify("x", "I was unable to log in.", FakeLLM('{"outcome": "maybe"}'))["outcome"] == "failed"
 
 
-def test_partly_done_is_a_final_state_the_voice_knows():
+def test_partly_done_is_a_final_state():   # how the call tells it: tests/test_talker_worker.py
     assert "partial" in db.FINAL
-    assert task_view.STATES["partial"] == "partly_succeeded"
-    v = {"id": "j1", "version": "v2", "answers": [], "finished": True, "state": "partly_succeeded", "result": "Apple: 5,099 SAR.", "missing": "The Amazon price.",
-         "steps": 3, "told_while_working": [], "question": None}
-    said = task_view.news(v, {"id": "j1", "version": "v1", "finished": False, "steps": 3})
-    assert said[0]["priority"] == "now" and "Missing: The Amazon price." in said[0]["what"]
 
 
 def test_the_reason_is_in_the_persons_language_never_another():

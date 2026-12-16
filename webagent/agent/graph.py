@@ -2205,6 +2205,8 @@ def gate(state: AgentState, config) -> dict:
                 action["field"] = field
         answer = interrupt({"kind": "question", "message": g.reason, "action": action})
         answer = answer if isinstance(answer, dict) else {"text": str(answer or "")}
+        if answer.get("withdrawn"):   # no answer: the person changed the request instead, and the next decide reads it
+            return {"decision": {"skipped": True}, **_pause_out(state, answer)}
         return {"decision": {"approved": True, "reply": str(answer.get("text") or "")}, **_pause_out(state, answer)}
     # approval
     what = T.describe_action(p["name"], args, ctx.snap)
@@ -2224,6 +2226,8 @@ def gate(state: AgentState, config) -> dict:
                         "action": {"tool": p["name"], "args": args.model_dump(exclude={"why"}), "what": what,
                                    "why": args.why, "url": p.get("url"), "key": key}})
     answer = answer if isinstance(answer, dict) else {"approved": bool(answer)}
+    if answer.get("withdrawn"):   # neither yes nor no: the step is dropped and may be asked for again
+        return {"decision": {"skipped": True}, **_pause_out(state, answer)}
     return {"decision": {"approved": bool(answer.get("approved")), "note": answer.get("note", ""),
                          "key": key, "what": what}, **_pause_out(state, answer)}
 

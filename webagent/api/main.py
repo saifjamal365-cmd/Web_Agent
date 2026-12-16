@@ -4,8 +4,6 @@ Run: uvicorn webagent.api.main:app --port 8020
 """
 from __future__ import annotations
 
-import asyncio
-import base64
 import json
 import logging
 import os
@@ -14,22 +12,28 @@ import secrets
 import subprocess
 import sys
 import time
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+import uuid
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response as FastResponse
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
-from webagent import auth, control, files, scheduler, task_view, tracing, voice, voice_call
+from webagent import auth, control, files, scheduler, tracing, voice
 from webagent.agent import safety
 from webagent.charts import without_charts
 from webagent.config import ROOT, settings
 from webagent.store import db
+from webagent.talker import calls
+from webagent.talker.shapes import RefusedError
 from webagent.worker import dispatch
+
+if TYPE_CHECKING:
+    from webagent.talker.desks import Place
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("webagent.api")
@@ -40,19 +44,16 @@ app = FastAPI(title="Web Agent", version="1.0.0",
 app.add_middleware(auth.AuthMiddleware)   # accounts on: every /api route needs a signed-in person
 WEB = ROOT / "web"
 
-# Voice v2: the live voice call (T2 Agentic Voice), served under /voice. Its routes check their own join tokens,
-# which /api/voice/call/token gives to the signed-in person. Off with WA_VOICE_CALL=0; the v1 voice stays.
-VOICE_CALL = None
-if voice_call.available():
+# The live voice call: one talker in front of the web agent (webagent/talker), the library's own routes under /voice.
+# They check their own join tokens, which /api/voice/call/token gives to the signed-in person. Off with WA_VOICE_CALL=0.
+CALLS: calls.Calls | None = None
+if calls.available():
     try:
-        VOICE_CALL = voice_call.runtime()
-        _voice_router = VOICE_CALL.router()
-        # Started in our lifespan below instead, so a failure there never stops the API.
-        _voice_router.lifespan_context = lambda _app: nullcontext()
-        app.include_router(_voice_router, prefix="/voice")
+        CALLS = calls.Calls()
+        app.include_router(CALLS.router(), prefix="/voice")   # started in our lifespan below
     except Exception as exc:   # bad T2V_* settings: say so, keep the rest of the app
-        log.error("Voice v2 is off: %s", exc)
-        VOICE_CALL = None
+        log.error("The live voice call is off: %s", exc)
+        CALLS = None
 _voice_started = False
 
 
@@ -114,17 +115,15 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=tracing.warm, daemon=True, name="tracing-warm").start()
     global _voice_started
     async with AsyncExitStack() as voice_stack:
-        if VOICE_CALL is not None:
+        if CALLS is not None:
             try:   # loads the turn models and makes the greetings' sound once (a few seconds)
-                await voice_stack.enter_async_context(VOICE_CALL.lifespan(_app))
+                await voice_stack.enter_async_context(CALLS.running(_app))
                 _voice_started = True
-                log.info("Voice v2 (live call) ready under /voice")
+                log.info("The live voice call is ready under /voice")
             except Exception as exc:
-                log.error("Voice v2 could not start, the v1 voice stays: %s", exc)
+                log.error("The live voice call could not start: %s", exc)
         yield
         _voice_started = False
-        if VOICE_CALL is not None:
-            await voice_call.close_speech()
 
 
 app.router.lifespan_context = lifespan
@@ -143,33 +142,9 @@ def health() -> dict:
     info = settings.describe()
     if settings.inline:
         info["load"] = dispatch.busy()
-    if _voice_started:   # the story and the v1 voice speak and hear with the call's own voice (voice_call.speak)
-        info["voice"] = voice_call.describe()
+    if _voice_started and CALLS is not None:
+        info["voice"] = CALLS.describe()
     return {"ok": ok, "database": database, "queue": queue, **info, "voice_call": _voice_started}
-
-
-async def _speak(text: str) -> bytes:
-    """A line read aloud: in the live call's voice when it runs (Groq Orpheus, or ElevenLabs if chosen), else Groq."""
-    if _voice_started:
-        t = voice._for_speech(text)
-        try:
-            return await voice_call.speak(t, voice.is_arabic(t))
-        except Exception as exc:
-            log.warning("Voice: the call's voice could not speak, Groq speaks this line: %s", exc)
-    return await run_in_threadpool(voice.speak, text)
-
-
-async def _hear(audio: bytes, name: str, task: dict | None) -> str:
-    """What the person said: with the live call's speech-to-text when it runs (Groq Whisper, or ElevenLabs), else Groq."""
-    if _voice_started and name.endswith(".wav"):
-        try:
-            words, confidence = await voice_call.transcribe(audio)
-            heard = voice.Heard(words)
-            heard.confidence = confidence
-            return heard
-        except Exception as exc:
-            log.warning("Voice: the call's speech-to-text failed, Groq Whisper hears this turn: %s", exc)
-    return await run_in_threadpool(voice.transcribe, audio, name, voice.whisper_prompt(task))
 
 
 @app.post("/api/tasks", status_code=201)
@@ -495,319 +470,91 @@ def retry_task(task_id: str) -> dict:
     return create_task(NewTask(request=t["request"], conversation_id=t["conversation_id"]))
 
 
-# ---------------------------------------------------------------- voice (Groq: Whisper, a fast talk model, Orpheus)
-
-MAX_AUDIO = 8 * 1024 * 1024
-
-
-class SpeakIn(BaseModel):
-    text: str = Field(min_length=1, max_length=1500)
-
-
-@app.get("/api/voice")
-def voice_info() -> dict:
-    """What the voice uses. The dashboard calls this when Voice is turned on, which also opens the connections to
-    Groq ahead of the first spoken turn."""
-    import threading
-    threading.Thread(target=voice.warm_up, daemon=True).start()
-    return {"enabled": bool(settings.groq_api_key), "hear": settings.stt_model, "talk": settings.talk_model,
-            "speak": {"ar": f"{settings.tts_model_ar} ({settings.tts_voice_ar})",
-                      "en": f"{settings.tts_model_en} ({settings.tts_voice_en})"}}
-
+# ---------------------------------------------------------------- the live voice call (webagent/talker)
+# The page starts a call with a token, says which chat it began in, hands it the words typed meanwhile, and asks which
+# job it is about. The job's own buttons are the task routes above: the talker sees what they did by looking.
 
 class CallTokenIn(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=36)
     language: Literal["en", "ar"] | None = None
 
 
+class CallBeginIn(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=36)
+
+
+class CallTypedIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)   # the library's own limit for typed words
+    question_id: int | None = None                     # the open question on the page when the person began to type
+
+    @field_validator("text")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Write some words.")
+        return v.strip()
+
+
+def _calls() -> calls.Calls:
+    if CALLS is None or not _voice_started:
+        raise HTTPException(503, "The live voice call is not running on this server.")
+    return CALLS
+
+
+def _call_place(call_id: str) -> Place:
+    """The chat and desk of a call: its own person's only."""
+    place = _calls().desks.place(call_id, calls.caller_now())
+    if place is None:
+        raise HTTPException(404, "No such call.")
+    return place
+
+
 @app.post("/api/voice/call/token")
 def voice_call_token(body: CallTokenIn) -> dict:
-    """Voice v2: a one-use join token (60 s) for a live call, as the signed-in person, in this chat."""
-    if not _voice_started:
-        raise HTTPException(503, "The live voice call is not running on this server.")
+    """A one-use join token (60 s) for a live call, as the signed-in person, in this chat; with none yet, in a new one,
+    which the page takes as its own."""
+    running = _calls()
     _own_chat(body.conversation_id)
-    return {"token": voice_call.mint_token(body.conversation_id, body.language)}
+    chat = body.conversation_id or uuid.uuid4().hex[:12]   # as db.create_task makes one
+    return {"token": running.mint_token(chat, body.language), "conversation_id": chat}
+
+
+# These run on the event loop, where the desks live.
+
+@app.post("/api/voice/call/{call_id}/begin")
+async def voice_call_begin(call_id: str, body: CallBeginIn) -> dict:
+    """The call has connected: it belongs to this chat from now on, whatever chat the page shows later."""
+    running = _calls()
+    await run_in_threadpool(_own_chat, body.conversation_id)
+    if not running.desks.begin(call_id[:64], calls.caller_now(), body.conversation_id):
+        raise HTTPException(404, "No such call.")
+    return {"ok": True}
 
 
 @app.get("/api/voice/call/{call_id}")
-def voice_call_state(call_id: str) -> dict:
-    """Voice v2: the chat and job a live call works with, so the dashboard can show the job the voice started."""
-    state = voice_call.call_state(call_id[:80])
-    me_ = auth.current()
-    if not state or state["owner"] != (me_["id"] if me_ else voice_call.LOCAL_SUBJECT):
-        return {"conversation_id": None, "task_id": None}
-    # The value heard and waiting for the caller's yes: the screen shows it with Yes / No (research: show the value
-    # on screen at once, so a mishearing is caught before it is typed)
-    return {"conversation_id": state["conv"], "task_id": state["task"],
-            "heard": voice_call.draft_state(call_id[:80])}
+async def voice_call_state(call_id: str) -> dict:
+    """The chat a call is in, the job it is about now, and the job that waits for that one to end."""
+    place = _call_place(call_id)
+    return {"conversation_id": place.conv, "task_id": place.worker.task_id, "next_up": place.next_up}
 
 
-class DraftIn(BaseModel):
-    ok: bool
-    id: str = Field(default="", max_length=16)
+@app.post("/api/voice/call/{call_id}/typed")
+async def voice_call_typed(call_id: str, body: CallTypedIn) -> dict:
+    """Words typed in the chat box during the call: a turn of the same conversation, answered aloud."""
+    desk = _call_place(call_id).desk
+    if desk.bell.call_id != call_id or not desk.typed(body.text, body.question_id):   # over, or a newer call has it
+        raise HTTPException(409, "The call has ended.")
+    return {"ok": True}
 
 
-@app.post("/api/voice/call/{call_id}/heard")
-def voice_call_heard(call_id: str, body: DraftIn) -> dict:
-    """The caller's Yes (it goes to the agent) or No (ask again) on the screen for the value the call heard."""
-    me_ = auth.current()
-    now_ = voice_call.draft_state(call_id[:80])
-    if not now_ or (body.id and body.id != now_["id"]):
-        return {"status": "gone"}
-    out = voice_call.draft_answer(call_id[:80], me_["id"] if me_ else voice_call.LOCAL_SUBJECT, body.ok)
-    return out or {"status": "gone"}
-
-
-class CallFollowIn(BaseModel):
-    conversation_id: str | None = Field(default=None, max_length=64)
-    task_id: str | None = Field(default=None, max_length=64)
-
-
-@app.post("/api/voice/call/{call_id}/follow")
-def voice_call_follow(call_id: str, body: CallFollowIn) -> dict:
-    """Voice v2: the chat the person works in on the screen becomes the call's chat (8 Dec: the call started before
-    the chat existed, so it never saw the form link pasted in the chat and kept asking for it)."""
-    _own_chat(body.conversation_id)
-    if body.task_id:
-        _task_or_404(body.task_id)
-    me_ = auth.current()
-    ok = voice_call.follow(call_id[:80], me_["id"] if me_ else voice_call.LOCAL_SUBJECT,
-                           body.conversation_id, body.task_id)
-    return {"followed": ok}
-
-
-@app.post("/api/voice/speak")
-async def voice_speak(body: SpeakIn) -> Response:
-    """Read a line aloud (the dashboard narrates the agent's steps with this)."""
+@app.post("/api/voice/call/{call_id}/drop_next")
+async def voice_call_drop_next(call_id: str) -> dict:
+    """The job that waits for this one is not wanted any more."""
     try:
-        audio = await _speak(body.text)
-    except Exception as exc:
-        log.warning("Voice speak failed: %s", exc)
-        raise HTTPException(502, "The voice could not speak right now.") from exc
-    if not audio:
-        return Response(status_code=204)
-    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
-
-
-def _voice_act(turn: voice.Turn, task: dict | None, conversation_id: str | None) -> dict:
-    """Do what the person asked by voice, through the same functions the dashboard buttons use."""
-    out = {"task_id": task["id"] if task else None, "conversation_id": conversation_id or (task or {}).get("conversation_id")}
-    active = bool(task) and task["status"] not in db.FINAL
-    action, args = turn.action, turn.args
-    if action == "wait":
-        return {**out, "done": "wait"}   # half a sentence: the dashboard joins it to what comes next
-    text = str(args.get("text") or args.get("request") or turn.heard).strip()
-    pending = (task or {}).get("pending")
-    if active and pending and pending.get("kind") == "approval" and action in ("say", "start_task", "none"):
-        # Words while it waits for a yes/no are never taken as a silent "no": a clear yes or no counts,
-        # anything else gets the question again.
-        if voice.voice_approval_problem(turn.heard, pending) in ("", "money"):
-            action = "approve"
-        elif voice.NO.search(turn.heard):
-            action = "reject"
-        else:
-            turn.reply = voice.unclear_yes_reply(turn.arabic)
-            return {**out, "done": "none", "refused": "not a clear yes"}
-    if action == "start_task" and active:
-        action = "say"   # one job at a time: new words go to the running task
-    if action in ("say", "later_task") and not active:
-        action = "start_task"   # nothing running: a follow-up starts a new task in the same chat
-    try:
-        if action == "later_task":   # a separate job while one runs: queued, it starts after the current one
-            request = str(args.get("request") or turn.heard).strip()
-            if len(request) < 3:
-                return {**out, "done": "none"}
-            t = create_task(NewTask(request=request, conversation_id=out["conversation_id"]))
-            return {**out, "queued_task_id": t["id"], "done": "later_task"}
-        if action == "start_task":
-            request = str(args.get("request") or turn.heard).strip()
-            if len(request) < 3:
-                return {**out, "done": "none"}
-            t = create_task(NewTask(request=request, conversation_id=out["conversation_id"]))
-            return {**out, "task_id": t["id"], "conversation_id": t["conversation_id"], "done": "start_task"}
-        if not active:
-            return {**out, "done": "none"}
-        tid = task["id"]
-        if action == "say":
-            # The person's own words come first: the talk model's short version can drop details ("the
-            # where-to-buy page" -> "that page") or even flip them, and the agent's model is the stronger one.
-            words = turn.heard.strip()
-            if words and voice._norm(text) and voice._norm(text) != voice._norm(words):
-                text = f"{words[:600]}\n(The voice assistant understood: {text[:300]})"
-            else:
-                text = words or text
-            r = say(tid, SayIn(text=text[:1000]))
-            return {**out, "done": "say", "as": r.get("as")}
-        if action in ("pause", "resume", "cancel"):
-            {"pause": pause, "resume": resume, "cancel": cancel}[action](tid)
-            return {**out, "done": action}
-        if action == "approve":
-            problem = voice.voice_approval_problem(turn.heard, pending)
-            if problem == "money":
-                turn.reply = voice.money_reply(turn.arabic)
-                return {**out, "done": "none", "refused": problem}
-            if problem:
-                turn.reply = voice.unclear_yes_reply(turn.arabic)
-                return {**out, "done": "none", "refused": problem}
-            approve(tid, Approval(approved=True, note="Approved by voice: " + turn.heard[:200]))
-            return {**out, "done": "approve"}
-        if action == "reject" and pending and pending.get("kind") == "approval":
-            approve(tid, Approval(approved=False, note=turn.heard[:500]))
-            return {**out, "done": "reject"}
-    except HTTPException as exc:
-        log.info("Voice action %s not done: %s", action, exc.detail)
-        return {**out, "done": "none", "error": exc.detail}
-    return {**out, "done": "none"}
-
-
-def _header_text(request: Request, name: str) -> str:
-    """A header the dashboard sends URL-encoded (headers cannot carry Arabic as it is)."""
-    raw = request.headers.get(name) or ""
-    if not raw or len(raw) > 20000:
-        return ""
-    from urllib.parse import unquote
-    return unquote(raw).strip()
-
-
-def _agent_said(request: Request) -> list[str]:
-    """What the dashboard just played aloud (header X-Agent-Said: URL-encoded JSON list), to catch echoes."""
-    try:
-        data = json.loads(_header_text(request, "x-agent-said") or "[]")
-        return [str(x)[:600] for x in data[:10]] if isinstance(data, list) else []
-    except (ValueError, TypeError):
-        return []
-
-
-class NarrateIn(BaseModel):
-    task_id: str = Field(min_length=1, max_length=64)
-    after_step: int = Field(default=0, ge=0)
-    event: str = Field(default="", max_length=32)
-    told: list[str] = Field(default_factory=list, max_length=10)
-    language: str = Field(default="", max_length=8)   # the call's language now ("ar"/"en"): the story speaks it
-
-
-@app.post("/api/voice/narrate")
-async def voice_narrate(body: NarrateIn) -> dict:
-    """The agent's work since `after_step`, told as a short spoken story (not the raw steps, not a list)."""
-    t = _task_or_404(body.task_id)
-    task = {**t, "steps": db.get_steps(body.task_id), "pending": db.pending_interaction(body.task_id)}
-    # With the live call running, its own chat model tells the story (voice_call.StoryChat), as its voice says it.
-    kw = {"llm": voice_call.StoryChat(asyncio.get_running_loop())} if _voice_started else {}
-    text, last = await run_in_threadpool(voice.narrate, task, body.after_step, body.event,
-                                         [x[:400] for x in body.told], language=body.language, **kw)
-    spoken = ""
-    if text:
-        try:
-            wav = await _speak(text)
-            spoken = base64.b64encode(wav).decode() if wav else ""
-        except Exception as exc:
-            log.warning("Voice speak failed: %s", exc)
-    p = task.get("pending")
-    out = {"text": text, "last_step": last, "audio": spoken}
-    if text and p and p.get("kind") == "question":
-        out["question_id"] = p["id"]   # the page says when this line has played (/api/voice/said)
-    return out
-
-
-class SaidIn(BaseModel):
-    task_id: str = Field(min_length=1, max_length=64)
-    question_id: int = Field(ge=1)
-
-
-@app.post("/api/voice/said")
-def voice_said(body: SaidIn) -> dict:
-    """The screen's voice has said the agent's question aloud on the call: the call's talker does not ask it again."""
-    _task_or_404(body.task_id)
-    p = db.pending_interaction(body.task_id)
-    if p and p["id"] == body.question_id:
-        task_view.mark_said_aloud(body.task_id, body.question_id)
-        return {"ok": True}
-    return {"ok": False}
-
-
-@app.post("/api/voice/turn")
-async def voice_turn(request: Request, task_id: str | None = None, conversation_id: str | None = None) -> dict:
-    """One spoken turn: the audio of what the person said (WAV/WebM) -> words -> action -> spoken reply."""
-    audio = await request.body()
-    if not audio:
-        raise HTTPException(400, "No audio.")
-    if len(audio) > MAX_AUDIO:
-        raise HTTPException(413, "That recording is too long.")
-    name = "speech.webm" if "webm" in (request.headers.get("content-type") or "") else "speech.wav"
-    task = None
-    if task_id:
-        t = db.get_task(task_id)
-        if t and not auth.can_see(t.get("user_id")):
-            raise HTTPException(404, "No such task.")
-        if t:
-            task = {**t, "steps": db.get_steps(task_id), "pending": db.pending_interaction(task_id)}
-    _own_chat(conversation_id)
-    t_start = time.time()
-    try:
-        heard = await _hear(audio, name, task)
-    except Exception as exc:
-        log.warning("Voice transcribe failed: %s", exc)
-        raise HTTPException(502, "Could not hear that (speech-to-text failed).") from exc
-    if voice.is_noise(heard):
-        return {"heard": heard, "ignored": True}
-    if voice.is_echo(heard, _agent_said(request)):
-        return {"heard": heard, "ignored": True, "echo": True}   # the mic heard the agent's own voice
-    t0 = time.time()
-    timing = {"hear": int((t0 - t_start) * 1000)}
-    confidence = float(getattr(heard, "confidence", 0.0) or 0.0)
-    before = _header_text(request, "x-said-before")[:400]   # the start of the sentence, said before a pause
-    heard = f"{before} {heard}" if before else str(heard)
-    confirming = _header_text(request, "x-confirming")[:600]   # a job the voice asked "do you mean...?" about
-    conv = conversation_id or (task or {}).get("conversation_id")
-    chat = [c for c in db.list_tasks(conversation_id=conv, limit=4, user_id=auth.owner_filter())
-            if c["id"] != task_id][:3] if conv else []
-    if confirming and voice.YES.search(heard) and not voice.NO.search(heard) and len(heard.split()) <= 5:
-        # "yes" to "do you mean...?": start exactly that job, no guessing
-        ar = voice.is_arabic(heard) or voice.is_arabic(confirming)
-        turn = voice.Turn(heard=heard, action="start_task", args={"request": confirming}, arabic=ar,
-                          reply="تمام، أبشر." if ar else "Okay, on it.")
-    else:
-        turn = await run_in_threadpool(lambda: voice.think(heard, task, chat=chat, confidence=confidence,
-                                                           confirming=confirming))
-    timing["think"] = int((time.time() - t0) * 1000)
-    if turn.action == "wait" and len(heard) > 300:
-        turn.action, turn.reply = "none", voice.unclear_reply(turn.arabic)   # never hold on forever
-    if turn.action == "wait":
-        _voice_log(task_id, turn, confidence, {"done": "wait"}, t_start, timing)
-        return {**voice.describe(turn), "done": "wait", "hold": heard, "audio": "",
-                "task_id": task_id, "conversation_id": conversation_id}
-    if turn.action == "confirm":
-        guess = str(turn.args.get("request") or heard).strip()
-        result = {"done": "confirm", "confirm": guess, "task_id": task_id, "conversation_id": conv}
-    else:
-        result = await run_in_threadpool(_voice_act, turn, task, conversation_id)
-    spoken = ""
-    t_speak = time.time()
-    try:
-        wav = await _speak(turn.reply)
-        spoken = base64.b64encode(wav).decode() if wav else ""
-    except Exception as exc:
-        log.warning("Voice speak failed: %s", exc)
-    timing["speak"] = int((time.time() - t_speak) * 1000)
-    _voice_log(task_id, turn, confidence, result, t_start, timing)
-    return {**voice.describe(turn), **result, "confidence": round(confidence, 2), "ms": timing, "audio": spoken}
-
-
-def _voice_log(task_id: str | None, turn: voice.Turn, confidence: float, result: dict, t0: float,
-               timing: dict | None = None) -> None:
-    """One line per spoken turn in data/voice.jsonl (local only): what was heard, how sure, what was done."""
-    if not settings.voice_log:
-        return
-    try:
-        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "task": task_id, "heard": turn.heard,
-               "confidence": round(confidence, 2), "action": turn.action, "args": turn.args, "reply": turn.reply,
-               "done": result.get("done"), "ms": int((time.time() - t0) * 1000), "stages": timing or {}}
-        path = Path(settings.voice_log)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        log.debug("Voice log not written: %s", exc)
+        await _call_place(call_id).desk.jobs.drop_next()
+    except RefusedError as exc:
+        raise HTTPException(409, exc.reason) from exc
+    return {"ok": True}
 
 
 @app.get("/api/tasks/{task_id}/screen")

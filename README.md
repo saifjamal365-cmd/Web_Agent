@@ -316,10 +316,6 @@ The desktop tests open Notepad and Calculator for real, so they only run when as
 | POST | `/api/logins` | `{url}`: open a login window on this computer; you log in, close it |
 | GET / DELETE | `/api/logins`, `/api/logins/{site}` | Saved logins (site names only, never cookies) |
 | GET | `/api/health` | Database, queue, model key |
-| GET | `/api/voice` | The voice models in use |
-| POST | `/api/voice/turn?task_id=&conversation_id=` | One spoken turn: raw WAV/WebM body → `{heard, action, reply, task_id, conversation_id, done, audio (base64 WAV)}` |
-| POST | `/api/voice/narrate` | `{task_id, after_step, event?, told?}` → `{text, last_step, audio}`: what the agent did since `after_step`, told as a short story |
-| POST | `/api/voice/speak` | `{text}` → WAV |
 
 ## Accounts and take over
 
@@ -344,71 +340,51 @@ tries to get around that.
 
 ## Voice (talk to the agent)
 
-Press **Voice** in the dashboard and talk; Arabic and English both work. The mic stays on and each thing you say is cut out
-automatically (a pause mid-sentence is joined to the rest). While a task runs, the agent tells what it is doing and
-what it found as a short story in your language, never reading out lists. Speak and it stops talking at once; "stop", "go
-back to the previous tab", "only Lenovo" or "كمل" reach the running task before its next step. Everything is Groq:
-Whisper (`whisper-large-v3-turbo`) hears (pieces it is unsure of are dropped), `openai/gpt-oss-120b` picks the
-action, the reply and the story, and Orpheus speaks (Saudi Arabic voice `fahad`, English `troy`). One turn takes about 2–3 s.
-Checked in code: the story never says a number the agent did not see on a page, the mic does not take the agent's own
-voice for yours, a spoken "yes" approves only when your words clearly say yes, and buying or paying is never
-approved by voice; you tap Approve on the screen. The microphone needs `https` (or `localhost`).
+Press **Voice** and talk, in Saudi Arabic or English. It is a live call: one assistant (the talker,
+`webagent/talker/`) hears you, answers, and passes the work to the web agent, which never speaks to you itself.
 
-How it avoids confusion: the agent's voice is played through a local WebRTC loopback, so the browser's echo
-cancellation removes it from the mic; when Whisper is unsure, or a word makes no sense, it asks "do you mean...?"
-before starting a job (a yes starts exactly that job); follow-ups use the earlier jobs of the chat ("open the
-messages" after Instagram stays in Instagram); words said while it waits for a yes/no are never taken as a no.
-Each spoken turn is written to `data/voice.jsonl` (heard, confidence, action, reply, time) to see what went wrong;
-`WA_VOICE_LOG=` (empty) turns that off.
+- **Ask for a job, change it, answer it.** "Find me a lamp under 200", "only black ones", "Jeddah". Your words go to
+  the agent as they were heard, with the talker's reading of them beside. While a job works, the talker tells you its
+  questions, its steps that need your yes, and its result, and says so when it takes long.
+- **Words typed in the chat box during a call** go to the same talker, which answers aloud. With no call open the
+  chat box works as always. Pause, Stop, Approve and the rest still go straight to the job; the talker sees them.
+- **"Stop"** pauses the job, and the talker asks: cancel it, or carry on? A new job while one runs: it asks whether you
+  want it instead, or after it.
+- **A yes by voice** approves only the step that waits, after it was read back to you. A step that spends money always
+  needs the **Approve** button. So does a step whose words could not be checked.
+- **A call belongs to the chat it began in**, also while you look at another one. What was said is kept in the chat.
+  Each chat has its own job, so many people can call at once.
+- You can talk over the voice, press **Stop** or Esc to silence it, and **عربي / English** calls again in the other
+  language. The call follows the language you speak.
 
-### Voice v2: a live call (T2 Agentic Voice)
+**It needs** the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) package and `GROQ_API_KEY`. If
+either is missing, the app runs without calls and the page says so. Groq does everything: Whisper hears,
+`openai/gpt-oss-120b` (`WA_MODEL`) thinks, Orpheus speaks (`fahad` and `troy`). The voice makes the sound of its fixed
+lines once, as the app starts; if Groq refuses that, calls stay off until the next start (the log says why). The
+microphone needs `https` or `localhost`. The package's `nearfield` extra turns down other voices in the room;
+without it calls run all the same.
 
-With the [`t2-agentic-voice`](https://github.com/malsaif-T2/t2-agentic-voice) package installed (in
-`requirements.txt`, pinned to a tested commit), **Voice** opens a live call instead of the v1 turns above:
+| Setting | What it does |
+| --- | --- |
+| `WA_VOICE_CALL` | `0` turns calls off (default on) |
+| `WA_VOICE_HEAR` | `elevenlabs`: Scribe hears instead of Groq (needs `T2V_ELEVENLABS__API_KEY`) |
+| `T2V_SERVER__ICE_SERVERS`, `T2V_SERVER__TURN_SECRET` | The TURN relay. The call is WebRTC (UDP), so people on other networks need one |
+| `T2V_*` | Every other setting of the package; what is set here wins over `webagent/talker/settings.py` |
 
-- **The call** is WebRTC between the browser and the API (`/voice/*`, the package's routes). The package hears
-  when you have finished a turn (Silero VAD + Smart Turn v3, on the CPU), so a pause mid-sentence is not cut;
-  you can talk over the voice (it lowers, then stops) or press **Stop** / Esc. The first words come back about
-  1 s after you finish. **عربي / English** calls again in the other language; Saudi Arabic and English voices.
-- **The brain** is the package's talker (Groq `openai/gpt-oss-120b`) with our agent as its tools
-  (`webagent/voice_call.py`): `task_status`, `start_task`, `tell_agent` (an answer to the agent's question, or a
-  change), `pause_task` / `resume_task` / `stop_task`, `decline_step`, and the action `approve_step`. Approving
-  reads back the step that really waits (from our database, not the model's words) and needs your clear yes;
-  payments are never approved by voice. The tools run as the caller of the call (a signed, one-use join token
-  from `/api/voice/call/token`), with the same owner checks as the dashboard. A job the voice starts opens on
-  the screen. A new job starts only when the caller's words of that turn ask for it (one of its main words);
-  else the voice asks, and "continue" with nothing running offers to start the chat's last job again.
-  **Moving on:** a new, different job while one runs stops the old one and starts the new one (the voice says
-  both); a job that already has its answer is left to finish, and one waiting for your answer or approval is not
-  replaced. A short follow-up like "طيب، وجدة؟" ("and Jeddah?") while a job runs is added to that job; after it
-  ended, it starts the same kind of job for the new name. "Wait" / "استنى" pauses (never cancels), "continue" /
-  "كمل" carries on. Every call tool writes one log line (`Voice tool ...`: what was heard, what came of it).
-- **The story** of the agent's steps plays between turns. The call's mic stays open, so the call always hears your
-  whole sentence; a small talk detector in the page stops a story line the moment you start talking (about 0.2 s)
-  and holds the next one while you talk, and the story also stops when the call starts to think or speak: one voice
-  at a time. A story line you cut is told again with the next news; a line that waited is dropped when it is
-  more than 15 s old or belongs to a job you moved away from. The wait is never dead air: the agent tells its plan in one sentence as soon as it is made, a soft
-  two-note sound plays after 3 s of quiet, and a short "still on it" line after 12 s. It uses the call's own parts, built by the package from the same settings: the call's
-  chat model tells it, the call's voice says it (in Saudi Arabic or English), and the package's clause cache keeps
-  each line, so one said before plays again with no request. The v1 voice (when a call cannot connect) hears and
-  speaks with the call's parts too. So you hear one voice, not two. If one of them fails, Groq takes that line.
-- **Providers**: think with Groq **`openai/gpt-oss-120b`** (up to 2048 tokens an answer, thinking included, so a
-  longer answer is not cut: `T2V_LLM__MAX_OUTPUT_TOKENS`) and speak with Groq **Orpheus** (Saudi Arabic `fahad`,
-  English `troy`). Hear with ElevenLabs **Scribe v3** when `T2V_ELEVENLABS__API_KEY` is set (it hears Saudi Arabic
-  best), else Groq **Whisper**. `/api/health` shows which (`voice`). The package's other
-  providers (Speechmatics, Cohere, Telnyx, HUMAIN, Nabrah, OpenAI) are used only when chosen with
-  `T2V_STT__PROVIDER`, `T2V_TTS__PROVIDER` or `T2V_LLM__PROVIDER`; their keys are not needed otherwise.
-- **Windows**: the API must run on a selector event loop (`--loop asyncio:SelectorEventLoop`, which
-  `scripts\start.ps1` adds). On a server, browsers on other networks need a TURN relay (`T2V_SERVER__ICE_SERVERS`,
-  `T2V_SERVER__TURN_SECRET`): WebRTC needs UDP. If the call cannot connect in 20 s, the page falls back to the v1
-  voice. `WA_VOICE_CALL=0` turns v2 off. The call's runtime keeps its files in `data/voice/` (its join key, an
-  outbox of approvals, caches of spoken phrases and of the story's lines).
+On Windows the API must run with `--loop asyncio:SelectorEventLoop` (`scripts\start.ps1` adds it). The call's own
+files (its join key, the sound of its lines, its records) are in `data/voice/`.
 
-| Method | Path | What it does |
-|---|---|---|
-| POST | `/api/voice/call/token` | `{conversation_id?, language?}` → `{token}`: a join token (60 s, one use) for the signed-in person |
-| GET | `/api/voice/call/{call_id}` | `{conversation_id, task_id}`: the chat and job a call works with (its owner only) |
-| * | `/voice/join`, `/voice/offer`, `/voice/client/1/t2v-client.js`, `/voice/health` | The package's call routes |
+| Method | Path | Does |
+| --- | --- | --- |
+| POST | `/api/voice/call/token` | `{conversation_id?, language?}` → `{token, conversation_id}`: one use, 60 s. With no chat yet it makes one |
+| POST | `/api/voice/call/{call_id}/begin` | `{conversation_id}`: the call has connected, and belongs to this chat |
+| GET | `/api/voice/call/{call_id}` | `{conversation_id, task_id, next_up}`: its chat, its job, and the job that waits |
+| POST | `/api/voice/call/{call_id}/typed` | `{text, question_id?}`: words typed during the call (409 when it has ended) |
+| POST | `/api/voice/call/{call_id}/drop_next` | The job that waits is not wanted |
+| * | `/voice/...` | The package's own routes and its browser client (`/voice/client/1/t2v-client.js`) |
+
+A call answers only to the person who made it (404 for anyone else). `/api/health` says whether calls run
+(`voice_call`) and what hears, thinks and speaks (`voice`).
 
 ## Configuration
 
@@ -417,7 +393,7 @@ See `.env.example`. Main settings: `GROQ_API_KEY`, `WA_MODEL`, `WA_VISION_MODEL`
 `WA_ALLOWED_DOMAINS`, `WA_BLOCKED_DOMAINS`, `WA_TRACING`, `MLFLOW_TRACKING_URI`,
 `WA_DESKTOP`, `WA_DESKTOP_APPS`, `WA_MAX_HELPERS`, `WA_HELPER_STEPS`, `WA_FILES_DIR`, `WA_SESSIONS_DIR`, `WA_BRAVE_SEARCH_KEY`, `WA_PARK_AFTER` (seconds a task waits for you before it gives its browser back; default 30), `WA_LIVE_SCALE` (how much sharper the live picture is drawn than the page, 1 to 2; default 1.5),
 accounts: `WA_ACCOUNTS`, `WA_SESSION_DAYS`,
-voice: `WA_STT_MODEL`, `WA_TALK_MODEL`, `WA_VOICE_LOG`, `WA_TTS_MODEL_AR`, `WA_TTS_VOICE_AR`, `WA_TTS_MODEL_EN`, `WA_TTS_VOICE_EN`.
+voice: see [Voice](#voice-talk-to-the-agent).
 
 Save a login from the command line: `.venv\Scripts\python scripts\login.py https://example.com/login`.
 
@@ -438,6 +414,7 @@ webagent/
   agent/memory.py      learned skills per website (vector search)
   agent/vision.py      screenshot question to the vision model
   agent/prompts.py     prompts (no website-specific rules)
+  talker/              the live voice call: the talker, each chat's desk, the worker over the web agent
   store/db.py          SQLAlchemy models and queries
   api/main.py          FastAPI app
   worker/              Celery app (+ Beat schedule) and dispatch (Celery or inline thread)

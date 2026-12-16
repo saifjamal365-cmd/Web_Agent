@@ -93,7 +93,7 @@ class ReplyIn(BaseModel):
 
 
 class SayIn(BaseModel):
-    text: str = Field(min_length=1, max_length=1000)
+    text: str = Field(min_length=1, max_length=2400)   # a chat message (2000) and the mark or hint it may get
 
 
 @asynccontextmanager
@@ -220,7 +220,7 @@ def chat_send(body: ChatSend) -> dict:
         kind = "change" if body.choice == "add" else followup.classify(text_, running["request"])
         if kind == "change":
             words = followup.as_addition(text_) if body.choice == "add" else text_ + followup.and_hint(text_)
-            r = say(running["id"], SayIn(text=words[:1000]))
+            r = say(running["id"], SayIn(text=words))
             return {"as": r.get("as", "instruction"), "task": db.get_task(running["id"])}
         if kind == "unclear":
             return {"as": "ask", "task": running,

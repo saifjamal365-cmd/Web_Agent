@@ -187,3 +187,12 @@ def test_stop_it_and_search_for_something_else_is_a_new_job(text):
 @pytest.mark.parametrize("text", ["stop", "وقف", "وقف وكمل بعدين", "and also its area"])
 def test_a_plain_stop_or_pause_is_not_a_new_job(text):
     assert followup.classify(text, "population of Riyadh") != "new"
+
+
+def test_a_long_message_reaches_the_running_job_whole(client):
+    """Words for a running job were cut at 1,000 characters, so a link at the end was lost with nobody told."""
+    t = _running(client, SHOP)
+    text = "also compare " + "this laptop and " * 90 + "https://example.com/the-last-link"
+    r = client.post("/api/chat/send", json={"text": text, "conversation_id": t["conversation_id"], "choice": "add"})
+    assert r.status_code == 200 and r.json()["as"] == "instruction"
+    assert "https://example.com/the-last-link" in db.take_instructions(t["id"])[0]

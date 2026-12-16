@@ -515,6 +515,7 @@ const DOING = {web_search: "Searching the web", go_to: "Opening a page", click: 
   note: "Noting what it found", hover: "Pointing at a menu", plan: "Making a plan", split: "Splitting the task"};
 // The agent's questions and your answers, as chat messages (kept per task once its details were loaded).
 const QA = {};
+const SENT = {};   // task id -> what you wrote to it while it worked and it has not read yet
 function talkOf(t) {
   const d = detail && detail.id === t.id ? detail : null;
   if (d) QA[t.id] = (d.steps || []).filter(s => (s.tool === "ask_user" && /^The person answered: /.test(s.result || "")) || s.tool === "person")
@@ -523,10 +524,15 @@ function talkOf(t) {
     // The chat and the call are one conversation: what was said on the call shows here too, in time order.
     .concat((d.call_lines || []).map(l => ({call: l.who, text: l.text, at: l.at})))
     .sort((x, y) => String(x.at || "").localeCompare(String(y.at || "")));
+  // What you wrote to a working job shows at once; it becomes a normal message when the agent has read it.
+  const read = (QA[t.id] || []).map(x => x.a);
+  const sent = (SENT[t.id] = (SENT[t.id] || []).filter(x => { const i = read.indexOf(x); if (i >= 0) read.splice(i, 1); return i < 0; }));
+  const unread = sent.map(x => `<div class="msg user" dir="auto">${esc(x)}</div><div class="chatnote">${["done", "partial", "failed", "cancelled"].includes(t.status)
+    ? "The agent finished before it read this." : "Sent. The agent reads it before its next step."}</div>`).join("");
   // A take-over is a small note, not something you wrote (user 7 Dec: it showed as a big black message from you).
   return (QA[t.id] || []).map(x => x.call ? `<div class="callline ${x.call === "caller" ? "you" : ""}" dir="auto"><b>${x.call === "caller" ? "You (call)" : "Voice"}</b> ${esc(x.text)}</div>`
     : x.note ? `<div class="chatnote">${esc(x.note)}</div>`
-    : (x.q ? `<div class="msg agent qa" dir="auto">${linkify(x.q)}</div>` : "") + `<div class="msg user" dir="auto">${esc(x.a)}</div>`).join("");
+    : (x.q ? `<div class="msg agent qa" dir="auto">${linkify(x.q)}</div>` : "") + `<div class="msg user" dir="auto">${esc(x.a)}</div>`).join("") + unread;
 }
 function nowLine(t) {
   const d = detail && detail.id === t.id ? detail : null;
@@ -939,6 +945,7 @@ async function sendChat(request, choice) {
   }
   box.hidden = true;
   conv = r.task.conversation_id; selected = r.task.id;
+  if (r.as === "instruction") { (SENT[r.task.id] = SENT[r.task.id] || []).push(request); chatSig = ""; }
   return r;
 }
 

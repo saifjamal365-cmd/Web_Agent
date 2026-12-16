@@ -45,7 +45,7 @@ def fake_api(route):
     path = url.split("dash.test/", 1)[1]
     if path.startswith("api/tasks?conversation_id="):
         time.sleep(0.8)   # a slow server: "New chat" is pressed while this answer is on its way
-        body = [TASK] if CHAT in path else [TASK_B] if CHAT_B in path else []
+        body = [TASK] if CHAT in path else [TASK_B] if CHAT_B in path else [TASK_W] if CHAT_W in path else []
     elif path.startswith("api/tasks/"):
         if path.startswith("api/tasks/task-live/screen"):
             tag = route.request.headers.get("if-none-match")
@@ -56,9 +56,11 @@ def fake_api(route):
             return route.fulfill(status=200, headers=headers, body=LIVE_JPEG, content_type="image/jpeg")
         if path.endswith("/screen") or "/screen?" in path:
             return route.fulfill(status=404, body="")
-        body = TASK_B if path.startswith("api/tasks/task-b") else TASK
+        body = TASK_B if path.startswith("api/tasks/task-b") else TASK_W if path.startswith("api/tasks/task-w") else TASK
     elif path.startswith("api/tasks") or path.startswith("api/watches") or path.startswith("api/files"):
         body = []
+    elif path == "api/chat/send":
+        body = {"as": "instruction", "task": TASK_W}
     elif path.startswith("api/chats"):
         body = [{"id": CHAT, "name": "open amazon", "title": "", "auto_title": "open amazon", "pinned": False,
                  "messages": 1, "status": "done", "created_at": TASK["created_at"], "updated_at": TASK["updated_at"]}]
@@ -149,3 +151,25 @@ def test_an_answer_with_a_table_is_drawn_as_a_table(page):
     assert "<b>إيران</b>" in html and "<script>" not in html and "&lt;script&gt;" in html
     assert "• first point" in html and 'href="https://www.aljazeera.net/"' in html
     assert "| 1 |" not in html
+
+
+CHAT_W = "chat-working"
+TASK_W = {**TASK, "id": "task-w", "conversation_id": CHAT_W, "request": "find a laptop", "status": "running",
+          "answer": None, "current_url": ""}
+
+
+def test_words_sent_to_a_working_job_show_at_once_and_only_once(page):
+    """They were nowhere on the page until the agent had read them, which can take a minute."""
+    TASK_W.update(status="running", steps=[])
+    page.evaluate(f"openChat('{CHAT_W}')")
+    page.wait_for_timeout(2500)
+    page.fill("#q", "only Lenovo")
+    page.click("#send")
+    page.wait_for_timeout(1500)
+    assert ("api/chat/send", {"text": "only Lenovo", "conversation_id": CHAT_W, "choice": "auto"}) in POSTS
+    chat = page.inner_text("#chat")
+    assert "only Lenovo" in chat and "before its next step" in chat
+    TASK_W["steps"] = [{"n": 1, "tool": "person", "why": "", "args": {}, "result": "only Lenovo", "ok": True, "url": ""}]
+    page.wait_for_timeout(2500)
+    assert page.locator("#chat .msg.user", has_text="only Lenovo").count() == 1
+    assert "before its next step" not in page.inner_text("#chat")

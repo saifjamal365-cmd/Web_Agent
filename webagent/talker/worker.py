@@ -32,6 +32,9 @@ MOST_RESULT: Final = 3000
 ENDED: Final = "no job is under way: it has ended"
 _CRASHED = "The task stopped because of an internal error."   # runner.run_task: its `error` is a Python one
 _STOPPED = "Cancelled by the person."
+_BY_HAND = "The model wrote its final answer as text"   # the graph's own note on a step, nothing to say aloud
+_CHECKED = re.compile(r"\s*\(Note: (?:the automatic check was not|this answer could not be checked).*\Z", re.S)   # graph.check's
+_PART, _NOT_DONE = "(It may not be all they asked for.)", "(It was not done.)"
 
 
 @dataclass(frozen=True)
@@ -221,8 +224,8 @@ class WebAgentWorker:
     def _look_at(self, task: dict) -> _Job:
         state, over = _state(task), task["status"] in db.FINAL or task["cancel_requested"]
         steps = self._steps_of(task)
-        told = [(s["n"], s["ok"], _line(s["why"])) for s in steps
-                if s["node"] == "act" and s["tool"] != "model" and _line(s["why"])]
+        told = [(s["n"], s["ok"], _line(s["why"])) for s in steps if s["node"] == "act" and s["tool"] != "model"
+                and _line(s["why"]) and not s["why"].startswith(_BY_HAND)]
         said = tuple((i["id"], _own_words(i["text"])) for i in db.instructions(task["id"]) if not _ours(i["text"]))
         pending = None if over else db.pending_interaction(task["id"])
         asked = self._open(pending) if pending else None
@@ -231,7 +234,8 @@ class WebAgentWorker:
         done = told if over else told[:-1]
         now = Snapshot(state=state, goal=_goal(task, [words for _, words in said]),
                        steps=tuple(why for _, ok, why in done if ok), current="" if over or not told else told[-1][2],
-                       open=asked, result=_result(task) if over else "", seconds=_seconds(task, over))
+                       open=asked, result=_result(task) if over else "", notes=_notes(task) if over else (),
+                       seconds=_seconds(task, over))
         return _Job(id=task["id"], now=now, steps=tuple((n, why) for n, _, why in told), said=said,
                     paused=state == "paused", unworded=pending if pending and asked is None else None)
 
@@ -355,16 +359,22 @@ def _line(text: str | None) -> str:
     return " ".join(voice.speakable(text or "").split())[:200]
 
 
+def _notes(task: dict) -> tuple[str, ...]:
+    """The facts the agent noted on its way, which its answer may leave out ("what was its rating?")."""
+    noted = (task.get("handover") or {}).get("notes") or []
+    return tuple(line for line in (re.sub(r"[\s()]+$", "", _line(note)) for note in noted) if line)
+
+
 def _result(task: dict) -> str:
-    """The answer as it can be said, whole up to `MOST_RESULT` characters. What is missing comes first: the news of an
-    end is cut short, and must not leave that out."""
-    answer, error = _said(task["answer"]), _said(task["error"])
+    """The answer as it can be said, whole up to `MOST_RESULT` characters, after a word that it may not be all. What its
+    checker found wrong is for the page alone: told that the answer "lacks details", the talker made them up (live 17
+    Dec, a price trend). Only a job with no answer says why."""
+    answer, error = _said(_CHECKED.sub("", task["answer"] or "")), _said(task["error"])
     if answer == _STOPPED:
         return ""
     missing = error if task["status"] in ("partial", "failed") and error != answer and answer != _CRASHED else ""
     if missing and answer:
-        found = "Only a part was done" if task["status"] == "partial" else "It was not done"
-        answer = f"{found}: {missing}\nWhat it found: {answer}"
+        answer = f"{_PART if task['status'] == 'partial' else _NOT_DONE} {answer}"
     text = answer or missing
     return text if len(text) <= MOST_RESULT else text[: MOST_RESULT - 1].rstrip() + "…"
 

@@ -38,7 +38,7 @@ from t2_agentic_voice.events import (
 )
 
 from webagent.talker.bell import Bell
-from webagent.talker.board import TOLD_NOW, cut, question_line, render, state_line, step_line
+from webagent.talker.board import FAILED, FOUND, NEXT, TOLD_NOW, cut, question_line, render, state_line, status, step_line
 from webagent.talker.chat import HEARD, Chat, links_in
 from webagent.talker.jobs import Beside, Jobs, Which
 from webagent.talker.news import MOST_TRIES
@@ -57,6 +57,8 @@ OBSERVED: Final[tuple[type[Event], ...]] = (
 )
 type Control = Literal["pause", "resume"]
 
+NO_JOB: Final = "No job is under way. Tell them so in plain words, with no other tool."
+
 
 class Desk:
     """One chat's desk (the module's docstring), on `worker`; `notices`, the lines the
@@ -70,6 +72,7 @@ class Desk:
         self.chat, self.turns = Chat(), Turns(self._clock)
         self.jobs, self.orders = Jobs(worker), Orders(self._order_refused)
         self._typed: set[int] = set()  # the call's turns that were typed
+        self._begun_offer = ""  # the job they were asked about that began by itself, as the other one ended
         self._settling: int | None = None  # the step a spoken yes is approving now
         self._reading: int | None = None  # the step the talker's reply under way reads out
         worker.listen(self._happened)
@@ -95,6 +98,7 @@ class Desk:
             progress=progress,
             unheard=unheard,
             offered=offered,
+            begun=bool(offered) and offered == self._begun_offer,
         )
 
     # From the call
@@ -188,8 +192,15 @@ class Desk:
         elif event.kind in ("done", "failed"):
             job = self.worker.snapshot()
             goal = "" if job is None else cut(as_said(job.goal), 100)
-            ended = "is done" if event.kind == "done" else "failed"
-            self.bell.tell("end", f'The job "{goal}" {ended}. {cut(event.text, TOLD_NOW)}')
+            told = (FOUND if event.kind == "done" else FAILED).format(goal, cut(event.text, TOLD_NOW))
+            offered = self.turns.offer_open()
+            if self.jobs.next_up is None and offered not in ("", self._begun_offer):
+                # Nothing to choose between any more. Live 17 Dec: "after it", said as the first one ended, lost the second
+                self._begun_offer = offered
+                self.jobs.next_up = self._with_links("", offered)
+            if self.jobs.next_up is not None:
+                told += NEXT.format(cut(as_said(self.jobs.next_up), 80))
+            self.bell.tell("end", told)
         if event.kind in ("done", "failed", "stopped") and self.jobs.next_up is not None:
             self.bell.spawn(self._begin_next(self.jobs.next_up))
 
@@ -220,28 +231,32 @@ class Desk:
 
     async def start(
         self, ctx: CallContext, words: Words, message: str, beside: Beside
-    ) -> dict[str, JsonValue]:
-        """A new job; beside one under way it is refused, and cancels nothing, unless the person
-        chose to have it instead of that one, or after it."""
+    ) -> dict[str, JsonValue] | None:
+        """A new job; beside one under way it does not begin, and cancels nothing, unless the person
+        chose to have it instead of that one, or after it: None, and the reply asks them which."""
         job = self.jobs.under_way
         heard, offered = self.turns.whole(ctx.heard), self.turns.of(ctx.heard).offered
         if job is not None and beside == "ask":
             self.turns.offer(ctx.heard, carried(words, heard, message))
+            self._begun_offer = ""
             self.only_said(ctx)  # the reply asks which, and tells no news
-            raise ToolError(
-                f"A job is under way, {state_line(job)} Nothing was changed. Ask them once: "
-                "instead of it, or after it? In plain words, with no other tool."
-            )
+            return None
         if words == "caller" and offered not in heard:
             heard = f"{offered}. {heard}"  # "after it" alone does not say what
         return await self._begin(ctx, message, carried(words, heard, message), beside)
 
     async def choose(self, ctx: CallContext, beside: Beside) -> dict[str, JsonValue]:
         """The new job they were asked about, begun as they chose, in the words it was asked in."""
+        if self.offer_begun(ctx):
+            return {"status": "it has begun already: the other job had ended"}
         answer = await self._begin(ctx, "", self.turns.of(ctx.heard).offered, beside)
         if beside == "after":
             self.ask_again()
         return answer
+
+    def offer_begun(self, ctx: CallContext) -> bool:
+        """Whether the new job this turn may choose about began by itself meanwhile."""
+        return bool(self._begun_offer) and self.turns.of(ctx.heard).offered == self._begun_offer
 
     async def _begin(
         self, ctx: CallContext, message: str, request: str, beside: Beside
@@ -249,29 +264,33 @@ class Desk:
         waits = self.jobs.next_up
         if self.jobs.under_way is not None and beside == "after" and waits is not None:
             raise ToolError(f'One job already waits: "{cut(waits, 100)}". Tell them.')
-        request = self._with_links(ctx, request)
-        return await self._order(
-            ctx, "start_task", message, request, lambda: self.jobs.begin(request, beside)
-        )
+        offered, request = request, self._with_links(ctx.heard, request)
+
+        async def begin() -> None:
+            if offered != self._begun_offer:   # else the other job ended before this turn did
+                await self.jobs.begin(request, beside)
+
+        return await self._order(ctx, "start_task", message, request, begin)
 
     async def change(self, ctx: CallContext, words: Words, message: str) -> dict[str, JsonValue]:
         """A change to the job under way."""
         self._under_way("No job is under way. For something new, call start_task.")
         job = self.jobs.under_way
         has = "" if job is None else f"{job.goal}\n{self.jobs.sent}"
-        text = self._with_links(ctx, carried(words, self.turns.whole(ctx.heard), message), has)
+        text = self._with_links(ctx.heard, carried(words, self.turns.whole(ctx.heard), message), has)
         return await self._order(ctx, "change_task", message, text, lambda: self.jobs.change(text))
 
-    def _with_links(self, ctx: CallContext, text: str, has: str = "") -> str:
+    def _with_links(self, heard: str, text: str, has: str = "") -> str:
         """`text` with every link the person gave that neither it nor the job (`has`) holds."""
-        given = dict.fromkeys([*self.chat.links(), *links_in(ctx.heard)])
+        given = dict.fromkeys([*self.chat.links(), *links_in(heard)])
         return with_links(text, (link for link in given if link not in text and link not in has))
 
     async def answer(self, ctx: CallContext, words: Words, message: str) -> dict[str, JsonValue]:
         """The answer to the open question, when it was open as the person began to speak."""
         asked = self._open(
-            "question",
-            "No question is open. A question about the job is task_status; a wish is change_task.",
+            "question",  # with the facts beside it: sent on to task_status, the talker went round until it had no turn left
+            "No question is open, so nothing was passed on. A wish is change_task. For a question of theirs, this is all "
+            f"that is known:\n{status(self.worker.snapshot())}",
         )
         turn = self.turns.of(ctx.heard)
         if turn.question != asked.number:  # the reply asks it, so no turn of ours does
@@ -283,7 +302,7 @@ class Desk:
             )
         text = carried(words, self.turns.whole(ctx.heard), message)
         return await self._order(
-            ctx, "answer_question", message, text, lambda: self.worker.answer(asked.number, text)
+            ctx, "pass_on_answer", message, text, lambda: self.worker.answer(asked.number, text)
         )
 
     async def decline(self, ctx: CallContext) -> dict[str, JsonValue]:
@@ -295,7 +314,7 @@ class Desk:
 
     async def control(self, ctx: CallContext, what: Control) -> dict[str, JsonValue]:
         """Pause the job, or go on with it."""
-        self._under_way("No job is under way.")
+        self._under_way(NO_JOB)
         self.bell.news.over("paused")  # the talker has their stop, or their answer to it
         return await self._order(ctx, f"{what}_task", "", "", getattr(self.worker, what))
 
@@ -315,7 +334,7 @@ class Desk:
             if waits is None:
                 raise ToolError("No job waits after this one. Nothing was cancelled.")
             return await self._order(ctx, "drop_next", "", "", lambda: self.jobs.drop_next(waits))
-        self._under_way("No job is under way.")
+        self._under_way(NO_JOB)
         stop = self.worker.stop if which == "current" else self.jobs.stop_both
         return await self._order(ctx, "stop_task", "", "", stop)
 

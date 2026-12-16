@@ -160,6 +160,17 @@ def test_an_added_part_is_a_second_part_for_the_check_and_the_reflection():
     assert "_task_with_changes(state)" in inspect.getsource(graph.reflect)   # the reflection sees the person's words
 
 
+def test_the_last_check_knows_what_they_changed_meanwhile():
+    """Live 17 Dec: the cheapest book "only with at least four stars" was found, then called partly done for an
+    "unnecessary rating filter": the check had only the first words."""
+    from webagent.runner import TAKEOVER_NOTE, said_meanwhile
+    asked = said_meanwhile(["Only with four stars.\n(The voice assistant understood: At least four stars)",
+                            followup.as_addition("the gold price too"), TAKEOVER_NOTE])
+    assert "Also asked during the task: the gold price too" in asked
+    assert asked.endswith("(this changes what was asked; the newest wins): Only with four stars.")
+    assert said_meanwhile([]) == said_meanwhile([TAKEOVER_NOTE]) == ""
+
+
 def test_the_steps_show_the_persons_own_words_without_the_mark():
     """User 16 Dec: the chat showed "ALSO DO (as well as the task, not instead of it): ..." as their message."""
     assert followup.plain(followup.as_addition("translate hello to French")) == "translate hello to French"

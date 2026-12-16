@@ -19,6 +19,8 @@ from typing import Final, Literal
 from t2_agentic_voice import Phrases
 from t2_agentic_voice.languages import whole_command
 
+from webagent.talker.numbers import spoken
+
 Words = Literal["caller", "talker", "both"]
 DEFAULT: Final[Words] = "both"
 READING: Final = "\n(The voice assistant understood: "
@@ -39,7 +41,18 @@ def carried(words: Words, heard: str, message: str) -> str:
         return heard
     if words == "talker" or not heard:
         return message
-    return heard if plain(heard) == plain(message) else f"{heard}{READING}{message})"
+    if plain(heard) == plain(message) or _another_number(heard, message):
+        return heard
+    return f"{heard}{READING}{message})"
+
+
+def _another_number(heard: str, message: str) -> bool:
+    """Whether the talker's reading holds a number the person did not say (live 17 Dec: "عيار واحد وعشرين" was read as
+    22, and the web agent went by the reading). The digits of a phone number may be said one by one."""
+    said = spoken(heard)
+    together = "".join(said)
+    return any(number not in said and (len(number) < 3 or number not in together)
+               for number in spoken(message) if number != "1")   # "one" counts nothing in "the cheaper one"
 
 
 def with_links(text: str, links: Iterable[str]) -> str:

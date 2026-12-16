@@ -74,10 +74,8 @@ def _ours() -> dict[str, dict[str, Any]]:
         "llm": {"max_requests_per_turn": 4, "retry_rejected": True, "reply_line_always": True, "switch_note": True,
                 "max_output_tokens": 2048},
         "interruptions": {"answer_yes_over_question": True, "yes_over_read_back": True},
-        # The call moves to the language it hears. Scribe says how sure it is of it in one request; Whisper does not,
-        # so a long turn is sent a second time, unnamed.
-        "stt": {"provider": hearing_provider(),
-                "live_language": "hinted" if hearing_provider() == "elevenlabs" else "detected"},
+        # The call moves to the language it hears ("detected" is what the talker was measured on, with Scribe).
+        "stt": {"provider": hearing_provider(), "live_language": "detected"},
         "tts": {"provider": "groq", "spoken_numbers": "by_register", "voice_by_script": True},
         "words": {"vocabulary": list(VOCABULARY), "dialect": list(DIALECT), "saudi_first": True,
                   "hold_reply_language": True},

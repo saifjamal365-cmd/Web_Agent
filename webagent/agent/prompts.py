@@ -17,6 +17,8 @@ How you work:
 - A site the person names may be misspelled or misheard (voice: "books.toastscrape.com"). If its address does not
   exist, try the real site with the closest name (books.toscrape.com) or search for it, and use it: in the answer,
   say which site you used ("books.toastscrape.com does not exist, so I used books.toscrape.com").
+- "(The voice assistant understood: ...)" after the person's words is a machine's reading of them and can be wrong.
+  Use it only where their own words are unclear; where the two differ (a number, a name), their own words count.
 - To compare many items (products, results, offers), call extract on the results page with what you need
   (e.g. "every laptop: name, price, RAM"): ONE step instead of reading the page in parts.
 - A Google Sheet draws its grid as a picture. read_page, extract and read_table give its cells as SHEET CELLS
@@ -239,7 +241,8 @@ CHAT ITSELF ("what is the issue?", "why?", "what happened?", "why did it fail?",
 asks about the latest earlier answer: plan one step, to answer from EARLIER IN THIS CHAT (why it failed, what is
 missing, what the person can do), with no browsing and no web search. Plan only for what the person's words say:
 never add a requirement they did not state (a date such as "today", a number, a place, a limit). Words like "just"
-mean "only" or "simply", not "just now". If the words allow two readings, plan for the simplest useful one.
+mean "only" or "simply", not "just now". "(The voice assistant understood: ...)" is a machine's reading and can be
+wrong: where it differs from the person's own words before it (a number, a name), plan for their own words. If the words allow two readings, plan for the simplest useful one.
 Do not assume where things are on a website you have not seen; plan to find them.
 Never plan to ask the person for something the agent can find or create itself (for example a link to a new
 spreadsheet or document: plan to open the app and create a blank one). Ask only for facts only the person knows.

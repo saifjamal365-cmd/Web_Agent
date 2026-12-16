@@ -72,7 +72,7 @@ async def test_a_whole_job_by_voice(site_url, monkeypatch):
 
     monkeypatch.setattr(main.dispatch, "submit", submit)
     chat = uuid.uuid4().hex[:12]
-    orders = {REQUEST: ("start_task", {"message": READ_AS}), EMAIL: ("answer_question", {"message": EMAIL}),
+    orders = {REQUEST: ("start_task", {"message": READ_AS}), EMAIL: ("pass_on_answer", {"message": EMAIL}),
               CHANGE: ("change_task", {"message": CHANGE})}
     async with WholeCall(chat=chat, worker=WebAgentWorker(chat, None, model=Words(STEP)), orders=orders) as call:
         monkeypatch.setattr(call.desks, "keep_line", call.keep)

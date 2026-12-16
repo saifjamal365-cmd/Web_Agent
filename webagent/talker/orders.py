@@ -32,7 +32,7 @@ log = get_logger(__name__)
 PASSED_ON: Final = {
     "start_task": "Passed on. The job has just begun.",
     "change_task": "Passed on. The job goes on with it; what it had asked before is dropped.",
-    "answer_question": "Passed on. That question is closed, and the job goes on.",
+    "pass_on_answer": "Passed on. That question is closed, and the job goes on.",
     "decline_step": "Passed on. The step will not be done.",
 }
 STOPPED: Final = "They said stop, so the job is paused. Ask them now: cancel it, or carry on?"

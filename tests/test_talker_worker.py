@@ -176,7 +176,8 @@ def test_a_question_that_opens_as_a_pause_ends_is_told_once(chat):
     asyncio.run(go())
 
 
-def test_the_result_is_words_and_says_what_is_missing(chat):
+def test_the_result_is_words_and_the_checkers_reason_stays_on_the_page(chat):
+    """Live 17 Dec: told that its answer "lacks details", the talker made them up: a price trend nobody had found."""
     async def go():
         tid = job(chat)
         w = WebAgentWorker(chat, None)
@@ -184,11 +185,15 @@ def test_the_result_is_words_and_says_what_is_missing(chat):
         answer = ("## Laptops\n\n| Name | Price |\n|---|---|\n| **Aero** | 999 |\n\n"
                   "- See [the shop](https://shop.example/a)\n"
                   "```chart\n{\"type\": \"bar\"}\n```\nSource: https://shop.example/a")
-        db.update_task(tid, status="partial", answer=answer, error="The second price was not found.")
+        answer += "\n\n(Note: the automatic check was not fully satisfied: the trend (a week) is missing)"
+        db.update_task(tid, status="partial", answer=answer, error="The second price was not found.",
+                       handover={"notes": ["The Aero is rated 4.5 (shop.example)", ""]})
         await w.look()
         result = w.snapshot().result
         assert w.snapshot().state == "done" and w.events[-1].kind == "done" and w.events[-1].text == result
-        assert result.startswith("Only a part was done: The second price was not found.")
+        assert result.startswith("(It may not be all they asked for.) Laptops")
+        assert not any(x in result for x in ("second price", "automatic check", "trend"))
+        assert len(w.snapshot().notes) == 1 and w.snapshot().notes[0].startswith("The Aero is rated 4.5")
         assert "Aero, 999" in result and "See the shop" in result
         assert not any(x in result for x in ("http", "chart", "|", "*", "#", "---"))
     asyncio.run(go())
@@ -380,6 +385,16 @@ def test_a_step_is_worded_from_what_it_is_without_its_address():
 def test_words_that_cannot_be_had_or_trusted_leave_the_raw_line_to_the_button(reply):
     said = step_words.word(_pending('Click button "Send" on https://shop.example/contact'), Words(reply))
     assert said == ('click button "Send"', 'click button "Send"', True)
+
+
+@pytest.mark.parametrize(("en", "ar"), [
+    ("The job is ready to submit the form", "الخطوة الجاية: إرسال النموذج"), ("I'm ready to submit the form", "إرسال النموذج"),
+    ("submit the form", "الخطوة التالية إرسال النموذج")])
+def test_the_words_before_a_step_are_not_said_twice(en, ar):
+    """Live 17 Dec: "The job is ready to The job is ready to submit the form."."""
+    pending = {"id": 1, "message": "This may send something.", "action": {"tool": "click", "what": "Submit the form"}}
+    words = step_words.word(pending, Words({"en": en, "ar": ar, "pays": False}))
+    assert words == ("submit the form", "إرسال النموذج", False)
 
 
 def test_either_the_model_or_the_money_words_make_a_step_pay():

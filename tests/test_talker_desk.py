@@ -14,12 +14,13 @@ from talker_support import (CHOICE, DONE, PROGRESS, Ask, DeskCall, Finish, Needs
 from webagent.runner import HEARD  # noqa: E402
 from webagent.store.db import _chat_title  # noqa: E402
 from webagent.talker.agent import PROMPT, notices, talker  # noqa: E402
-from webagent.talker.board import MOST, NEWS, status  # noqa: E402
+from webagent.talker.board import MOST, NEWS, UNKNOWN, status  # noqa: E402
 from webagent.talker.desks import Desks  # noqa: E402
+from webagent.talker.numbers import spoken  # noqa: E402
 from webagent.talker.orders import STOPPED  # noqa: E402
 from webagent.talker.shapes import RefusedError, Snapshot  # noqa: E402
-from webagent.talker.tools import statements  # noqa: E402
-from webagent.talker.words import as_said, carried, with_links  # noqa: E402
+from webagent.talker.tools import STOP, THANKS, WELCOME, WHEN, statements  # noqa: E402
+from webagent.talker.words import READING, as_said, carried, with_links  # noqa: E402
 
 LONG = [Step(f"Reading page {n}", 30) for n in range(1, 8)]
 FORM = "https://forms.example/abc"
@@ -119,6 +120,36 @@ async def test_a_call_that_begins_later_is_told_what_it_missed_and_the_next_one_
 
 
 # ---------------------------------------------------------------- orders, and the words they carry
+
+@pytest.mark.parametrize(("heard", "reading", "goes"), [
+    ("كم سعر الذهب عيار واحد وعشرين", "سعر الذهب عيار 22", False),   # live 17 Dec: the agent looked up 22
+    ("كم سعر الذهب عيار واحد وعشرين", "سعر الذهب عيار 21", True),
+    ("تحت ثلاثة آلاف وخمسمية", "أقل من 3500 ريال", True),
+    ("under four thousand riyals", "Under 4,000 SAR", True),
+    ("under four thousand riyals", "Under 40,000 SAR", False),
+    ("zero five five one two three", "055123", True),
+    ("the cheaper", "The cheaper one", True),
+])
+def test_a_reading_with_a_number_they_never_said_stays_behind(heard, reading, goes):
+    assert (READING in carried("both", heard, reading)) is goes
+
+
+@pytest.mark.parametrize(("said", "numbers"), [
+    ("ألفين وثمانمية وتسعة وتسعين", ["2899"]), ("two thousand eight hundred and ninety nine", ["2899"]),
+    ("صفر خمسة خمسة واحد", ["0", "5", "5", "1"]), ("ثلاث عشر", ["13"]), ("ستمية", ["600"]), ("at 9:30", ["9", "30"]),
+    ("thirty five thousand", ["35000"]), ("الكمية وسط المدينة", []), ("وضح لي", []), ("٢١ قيراط", ["21"]),
+])
+def test_numbers_are_read_in_digits_or_words(said, numbers):
+    assert spoken(said) == numbers
+
+
+def test_what_a_finished_job_does_not_hold_is_said_to_be_unknown():
+    """Live 17 Dec: "what was its rating?" was answered "four stars" of a book noted as five."""
+    over = Snapshot(state="done", goal="Find a book", result="The cheapest is 26 pounds.", notes=("Rated 5 stars",))
+    told = status(over)
+    assert "The cheapest is 26 pounds." in told and "Noted on the way: Rated 5 stars" in told
+    assert told.endswith(UNKNOWN) and "start_task" in UNKNOWN
+
 
 def test_the_talkers_reading_is_marked_as_the_web_agent_and_the_chat_list_know_it():
     sent = carried("both", "find a lamb", "Find a lamp")
@@ -274,8 +305,7 @@ async def test_a_job_beside_one_changes_nothing_until_they_chose_and_then_begins
     scene = Scene(LONG, [Finish("It is 3.75.")])
     await scene.connect()
     await scene.worker.start("compare laptops")
-    with pytest.raises(ToolError, match="Nothing was changed"):
-        await scene.desk.start(scene.ctx("what is the dollar rate"), "both", "The dollar rate", "ask")
+    assert await scene.desk.start(scene.ctx("what is the dollar rate"), "both", "The dollar rate", "ask") is None
     await scene.answered(await scene.ended("what is the dollar rate"), "Instead of it, or after it?")
     assert scene.worker.snapshot().state == "working" and scene.desk.jobs.next_up is None
     assert "choose_job" in scene.board("After it.")
@@ -288,6 +318,42 @@ async def test_a_job_beside_one_changes_nothing_until_they_chose_and_then_begins
     await scene.worker.stop()
     await settle()
     assert scene.worker.snapshot().goal == waits and scene.desk.jobs.next_up is None
+
+
+@pytest.mark.parametrize(("which", "ends"), [("after it", "working"), ("instead of it", "working"),
+                                              ("neither", "stopped")])
+def test_a_job_they_were_asked_about_begins_by_itself_when_the_other_ends(which, ends):
+    """Live 17 Dec: the first job ended as they said "after it", and the weather was never looked up."""
+    async def go():
+        orders = {**START, "the weather": ("start_task", {"message": "the weather"}),
+                  "that one": ("choose_job", {"which": which})}
+        async with DeskCall([Step("Opening the shop", 20), Finish(RESULT)], LONG, orders=orders) as call:
+            await call.user(FIND)
+            await call.user("the weather")
+            await call.advance(7)
+            assert call.told(WHEN[1].split("?")[0]) == 1 and FIND in call.job.goal
+            await call.advance(30)
+            assert call.told(RESULT) == 1 and call.told("Then say you now go on with") == 1
+            assert "the weather" in call.job.goal and call.state == "working"
+            begun = call.worker.task_id
+            await call.user("that one")
+            await call.advance(5)
+            assert call.state == ends and call.worker.task_id == begun   # never begun twice
+            assert call.desk.jobs.next_up is None
+    asyncio.run(go())
+
+
+def test_the_choice_about_a_second_job_is_asked_in_one_request():
+    """Live 17 Dec: left to the model, it took three requests, and 6 seconds."""
+    async def go():
+        for language, line in (("en", WHEN[1]), ("ar-SA", WHEN[0])):
+            orders = {**START, "the weather": ("start_task", {"message": "the weather"})}
+            async with DeskCall(LONG, orders=orders, language=language) as call:
+                await call.user(FIND)
+                turn = await call.user("the weather")
+                await call.advance(7)
+                assert len(turn.tool_calls) == 1 and line.rstrip("?؟") in call.said
+    asyncio.run(go())
 
 
 @in_a_loop
@@ -333,7 +399,7 @@ SEND = NeedsYes("send the form to the clinic", text_ar="إرسال النموذ�
 @in_a_loop
 async def test_a_job_is_started_its_question_told_once_and_answered_and_its_result_told_once():
     ask = Ask("Which city are you in?")
-    orders = {**START, "Jeddah": ("answer_question", {"message": "Jeddah"})}
+    orders = {**START, "Jeddah": ("pass_on_answer", {"message": "Jeddah"})}
     async with DeskCall([OPENING, ask, Step("Looking", 2), Finish(RESULT)], orders=orders) as call:
         await call.user(FIND)
         await call.advance(12)
@@ -363,8 +429,8 @@ async def test_a_change_goes_in_the_middle_of_a_long_job():
 async def test_an_answer_begun_before_the_question_opened_has_the_question_asked():
     city, name = Ask("Which city are you in?"), Ask("Which name shall I give?")
     late = "well I am in the city of Jeddah"
-    orders = {**START, late: ("answer_question", {"message": "Jeddah"}),
-              "Sara": ("answer_question", {"message": "Sara"})}
+    orders = {**START, late: ("pass_on_answer", {"message": "Jeddah"}),
+              "Sara": ("pass_on_answer", {"message": "Sara"})}
     async with DeskCall([OPENING, city, name, Finish(RESULT)], orders=orders) as call:
         await call.user(FIND)
         await call.advance(12)
@@ -394,9 +460,51 @@ async def test_the_choice_about_a_new_job_carries_what_was_asked(which, goal, wa
         assert (call.job.goal, call.desk.jobs.next_up) == (goal, waits)
 
 
+@pytest.mark.parametrize("tool", ["stop_task", "pause_task"])
+@pytest.mark.parametrize(("language", "thanks"), [("en", "thanks, that's all"), ("ar-SA", "خلاص مشكور، هذا كل شي")])
+def test_a_thanks_or_a_goodbye_ends_nothing(tool, language, thanks):
+    """Live 17 Dec: "Thanks, that's all" cancelled the job, every time."""
+    async def go():
+        orders = {**START, thanks: (tool, {"they_said": THANKS, "say": "Sure, stopping it."})}
+        async with DeskCall([Step("Opening the shops", 30), Finish(RESULT)], orders=orders, language=language) as call:
+            await call.user(FIND)
+            await call.user(thanks)
+            await call.advance(8)
+            assert call.state == "working" and call.told("stopping") == 0
+            assert WELCOME[language == "en"].split("،")[0].split("!")[0] in call.said
+            await call.advance(40)
+            assert call.told(RESULT) == 1
+    asyncio.run(go())
+
+
+def test_stop_given_as_a_cancel_pauses_in_one_request():
+    async def go():
+        orders = {**START, "stop": ("stop_task", {"they_said": STOP})}
+        async with DeskCall(LONG, orders=orders) as call:
+            await call.user(FIND)
+            turn = await call.user("stop")
+            await call.advance(6)
+            assert call.state == "paused" and len(turn.tool_calls) == 1 and "Should I cancel it" in call.said
+    asyncio.run(go())
+
+
+def test_an_answer_to_no_question_is_sent_back_once_then_said():
+    """Refused again and again, the talker had no turn left, and the person heard "Something went wrong"."""
+    async def go():
+        orders = {**START, "what was its rating": ("pass_on_answer", {"message": "rating", "say": "It is rated five."})}
+        async with DeskCall([Finish(RESULT)], orders=orders) as call:
+            call.model._after = lambda tool, result: "It is rated five."
+            await call.user(FIND)
+            await call.advance(15)
+            await call.user("what was its rating")
+            await call.advance(5)
+            assert call.told("It is rated five.") == 1 and call.state == "done"
+    asyncio.run(go())
+
+
 @in_a_loop
 async def test_stop_pauses_and_carry_on_goes_on():
-    orders = {**START, "stop": ("pause_task", {}), "carry on": ("resume_task", {})}
+    orders = {**START, "stop": ("pause_task", {"they_said": STOP}), "carry on": ("resume_task", {})}
     async with DeskCall([Step("Opening the shops", 9), Finish(RESULT)], orders=orders) as call:
         await call.user(FIND)
         await call.advance(6)
@@ -457,7 +565,7 @@ async def test_a_result_cut_at_its_start_is_told_again_and_then_never():
         await call.advance(1)
         await call.stop()   # the page's Stop, before the lamp was named
         await call.advance(30)
-        assert call.told("is done.") == 2 and call.told(RESULT) == 1
+        assert call.told("What you found for") == 2 and call.told(RESULT) == 1
         await call.advance(90)
         assert call.told(RESULT) == 1
 

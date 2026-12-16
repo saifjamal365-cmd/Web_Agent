@@ -148,6 +148,10 @@ class Turns:
         """They are asked in the turn `heard` when to do the new `job`: kept for their answer."""
         self._offered = (self.of(heard), job)
 
+    def offer_open(self) -> str:
+        """The new job they were asked about and did not choose for yet, "" for none."""
+        return "" if self._offered is None else self._offered[1]
+
     def send_back(self, heard: str) -> bool:
         """Whether to send the talker's answer to the turn `heard` back to be thought over: once a
         turn, since a second time would leave the person with no answer at all."""

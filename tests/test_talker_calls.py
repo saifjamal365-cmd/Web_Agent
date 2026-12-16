@@ -193,7 +193,7 @@ async def test_the_newest_call_of_a_chat_has_its_desk():
     assert '"find a lamp"' in await line.board("new", "how is it going")
     assert await line.board("old", "hello") == ELSEWHERE
     with pytest.raises(ToolError, match="newer call"):
-        await line.tool("old", "stop_task", "cancel it", say="Okay.")
+        await line.tool("old", "stop_task", "cancel it", they_said="cancel or drop the job", say="Okay.")
     await line.hang_up("old")
     assert line.desks.place("new", LOCAL).desk.bell.call_id == "new"
 
@@ -330,7 +330,7 @@ def test_elevenlabs_hears_only_when_it_is_chosen_by_name(clean, name):
     assert voice_settings.load().stt.provider == "groq"
     clean.setenv(name, "elevenlabs")
     chosen = voice_settings.load()
-    assert (chosen.stt.provider, chosen.stt.live_language, chosen.tts.provider) == ("elevenlabs", "hinted", "groq")
+    assert (chosen.stt.provider, chosen.stt.live_language, chosen.tts.provider) == ("elevenlabs", "detected", "groq")
     assert voice_settings.describe(chosen)["hear"] == "elevenlabs:scribe_v3"
 
 

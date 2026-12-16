@@ -67,6 +67,19 @@ ANSWERED = re.compile(r"^The person answered:\s*", re.I)
 HEARD = re.compile(r"\s*\(The voice assistant understood:.*?\)\s*$", re.S)
 
 
+def said_meanwhile(told: list[str]) -> str:
+    """What the person said while the job ran, for the last check of it: the parts they added, and what they changed.
+    Live 17 Dec: "only with at least four stars" was done as they said, then judged "an unnecessary filter"."""
+    from webagent.followup import ADD_PREFIX, plain
+    added = [HEARD.sub("", t[len(ADD_PREFIX):]) for t in told if t.startswith(ADD_PREFIX)]
+    changed = [HEARD.sub("", plain(t)) for t in told if t and not t.startswith(ADD_PREFIX) and t != TAKEOVER_NOTE]
+    lines = ["\nAlso asked during the task: " + "; ".join(a[:300] for a in added)] if added else []
+    if changed:
+        lines.append("\nSaid during the task (this changes what was asked; the newest wins): "
+                     + "; ".join(c[:300] for c in changed))
+    return "".join(lines)
+
+
 def make_handover(task_id: str, state: dict | None) -> dict:
     """What the task had done when it ended or stopped: its plan, the facts it noted, the person's answers and
     words, and its last page (user 16 Dec: a new message dropped the whole plan and started from nothing)."""
@@ -561,10 +574,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
             # kept, with a short reason (user 9 Dec). Watches keep their own "changed / no change" result.
             asked = guard.retried_task(task.get("request") or "", earlier_turns(task["conversation_id"], task_id)
                                        if guard.is_retry(task.get("request") or "") else [])
-            from webagent.followup import ADD_PREFIX
-            added = [t["text"][len(ADD_PREFIX):] for t in result.get("told") or [] if t.get("text", "").startswith(ADD_PREFIX)]
-            if added:   # "Add to it": the job was asked for these parts too
-                asked += "\nAlso asked during the task: " + "; ".join(a[:300] for a in added)
+            asked += said_meanwhile([t.get("text", "") for t in result.get("told") or []])
             judged = outcome.classify(asked, answer, llm if isinstance(llm, GroqLLM) else None)
             if judged["outcome"] in ("partial", "failed"):
                 status = judged["outcome"]

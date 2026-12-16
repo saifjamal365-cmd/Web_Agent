@@ -23,8 +23,9 @@ MOST: Final = 220   # characters of the words in one language: one sentence
 PROMPT: Final = """A web agent stopped before a step that needs the person's yes. Word the step so it can be read to \
 them aloud, in English and in Saudi Arabic. Reply in JSON: {"en": "...", "ar": "...", "pays": true or false}
 
-- "en" completes "The job is ready to ...": it begins with a verb, for example: send the contact form to the clinic.
-- "ar" completes «الخطوة الجاية: ...», for example: إرسال نموذج التواصل للعيادة.
+- "en" is what comes after "I'm ready to", without those words: it begins with a verb, for example: send the contact \
+form to the clinic.
+- "ar" is what comes after «الخطوة الجاية:», without those words, for example: إرسال نموذج التواصل للعيادة.
 - Say what the step does for the person, not the click or the button. One short sentence, no full stop.
 - Say only what the step below shows. Keep names, numbers, emails and quoted values exactly as they are there, in both \
 languages. No web address, no code name, no guess.
@@ -37,6 +38,10 @@ _REF = re.compile(r"\b[ed]\d+\b")   # the page list's own name for an element: n
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _NUMBER = re.compile(r"\d[\d,٬]*(?:[.٫]\d+)?")
 _QUOTED = re.compile(r"\"([^\"]+)\"|“([^”]+)”|«([^»]+)»|(?<!\w)'([^']+)'(?!\w)")
+
+
+# The words before the step, which the model sometimes writes too (live 17 Dec: "The job is ready to The job is ready to")
+_BEFORE = re.compile(r"^(?:(?:the job is|i'm|i’m|i am|we are|it is)\s+)?ready\s+to\s+|^الخطوة\s+(?:الجاية|التالية|القادمة)\s*[:،]?\s*", re.I)
 
 
 class StepWords(NamedTuple):
@@ -75,7 +80,7 @@ def word(pending: dict, model: Model | None = None) -> StepWords:
         log.warning("The words for step %s could not be had: %s", pending["id"], type(exc).__name__)
         return raw(pending)
     en, ar, pays = (said.get(key) for key in ("en", "ar", "pays"))
-    en, ar = (" ".join(x.split()).rstrip(" .") if isinstance(x, str) else "" for x in (en, ar))
+    en, ar = (_BEFORE.sub("", " ".join(x.split())).rstrip(" .") if isinstance(x, str) else "" for x in (en, ar))
     source = " ".join(str(x) for x in step.values())
     wrong = "not in the form asked for" if not (en and ar and isinstance(pays, bool)) else _wrong(f"{en}\n{ar}", source)
     if wrong or max(len(en), len(ar)) > MOST:

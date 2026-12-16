@@ -88,7 +88,7 @@ class WorkerEvent(_Frozen):
 
 class Snapshot(_Frozen):
     """The job as it stands: its state and goal, the steps done and the one under way, what it
-    waits for, its result once done, and the seconds since it began (to its end, once over)."""
+    waits for, its result once done, what it noted on the way to it (`notes`), and the seconds since it began (to its end, once over)."""
 
     state: JobState
     goal: str
@@ -96,6 +96,7 @@ class Snapshot(_Frozen):
     current: str = ""
     open: Open | None = None
     result: str = ""
+    notes: tuple[str, ...] = ()
     seconds: float = Field(default=0.0, ge=0)
 
     @property

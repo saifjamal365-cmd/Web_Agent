@@ -45,7 +45,7 @@ you're done"), give beside. Weather, prices, times, places and news are looked u
 told from memory.
 - More, less or different, or in doubt: change_task, even while the job waits for an answer or a \
 yes. "No, three people" is a change, not a no.
-- answer_question only when their words answer the open question. If they hesitate, or ask what it \
+- pass_on_answer only when their words answer the open question. If they hesitate, or ask what it \
 was, pass nothing on and ask it again, simpler.
 - A step waits for their yes: approve_step, at once; it asks them itself. After a plain no: \
 decline_step. After a change: change_task.

@@ -27,7 +27,7 @@ _STATES: Final = {
     "failed": "failed",
 }
 PROGRESS: Final = (
-    "QUIET FOR A WHILE: say in under ten words what the job is doing now, nothing else."
+    "QUIET FOR A WHILE: say in under ten words what you are doing now, nothing else."
 )
 # Else a model may say "I'm on it" and pass nothing on.
 UNSENT: Final = (
@@ -36,7 +36,7 @@ UNSENT: Final = (
 )
 # And asked the question again over the very answer to it.
 ANSWER: Final = (
-    "If their words may answer the open question, even in a word: answer_question with them now, "
+    "If their words may answer the open question, even in a word: pass_on_answer with them now, "
     "and do not ask it again."
 )
 # And took "after it" for no answer to the job's question, so the new job was never queued.
@@ -45,9 +45,24 @@ CHOICE: Final = (
     "is enough of an answer (later, now, never mind, «بعده», «بداله», «لا خلاص»): choose_job. "
     "Anything else they say is answered as ever, and chooses nothing."
 )
+BEGUN: Final = (
+    'You had asked them, of "{}": after the other job, or instead of it? The other one ended, so it has begun by '
+    "itself. If they answer that now: choose_job."
+)
+NEXT: Final = ' Then say you now go on with "{}".'
 # News on the note of the person's own turn: a turn of ours tells it after their answer, so told
 # in both it would be heard twice.
 NEWS: Final = "NEW, and told by itself after your answer, so only say it if they ask about it"
+# The end of a job, as it is told. "The job is done" was said as it stands, stiffly in Arabic; and in a list where one
+# thing had no closing time, the talker made one up.
+FOUND: Final = (
+    'What you found for "{}". What it does not say is not known, so leave it out: {}'
+)
+FAILED: Final = 'You could not do "{}". What is known of it: {}'
+UNKNOWN: Final = (  # live 17 Dec: asked for a closing time the result does not give, it made one up
+    "Is what they ask written here? Then say it, with no other tool. If not, nobody knows it yet: call start_task to "
+    "look it up, and never answer it yourself."
+)
 NOTHING: Final = "Nothing to tell: say nothing."
 
 
@@ -76,7 +91,9 @@ def status(job: Snapshot | None) -> str:
         return state_line(job)
     if job.over:  # its lines kept: "the second one" is found by them
         result = job.result.strip()[:WHOLE]
-        return f"{state_line(job)}\nIts whole result:\n{result}" if result else state_line(job)
+        told = [state_line(job)] + ([f"Its whole result:\n{result}"] if result else [])
+        told += [f"Noted on the way: {cut('; '.join(job.notes), 1000)}"] if job.notes else []
+        return "\n".join([*told, UNKNOWN] if len(told) > 1 else told)
     done = "; ".join(cut(step, 70) for step in job.steps[-2:])
     parts = [f"Last done: {done}"] if done else []
     parts += [f"Now: {cut(job.current, 90)}"] if job.current else []
@@ -103,12 +120,14 @@ def render(
     progress: bool,
     unheard: bool = False,
     offered: str = "",
+    begun: bool = False,
 ) -> str:
     """The note for one turn: `news`, not told yet; `given`, what the person already gave;
     `next_up`, the job that waits for this one; `progress`, whether a short line is due;
     `unheard`, whether the open question was not asked yet: the note leaves it out, since a model
     that reads it asks it over whatever the person just said; `offered`,
-    the new job they were just asked about: instead of the one under way, or after it."""
+    the new job they were just asked about: instead of the one under way, or after it;
+    `begun`, whether it began by itself since, as the other one ended."""
     untold = {item.ref for item in news if item.ref is not None}
     lines = ["The web job as it stands now. Facts, not the person's words."]
     if job is None:
@@ -124,7 +143,7 @@ def render(
     if not app_turn:
         asked = None if job is None or job.over or unheard else job.open
         if offered and job is not None and not job.over:
-            lines.append(CHOICE.format(cut(offered, 160)))
+            lines.append((BEGUN if begun else CHOICE).format(cut(as_said(offered), 160)))
         elif asked is not None and asked.kind == "question":
             lines.append(ANSWER)
         lines.append(UNSENT)
@@ -151,6 +170,8 @@ def _job(job: Snapshot, *, untold: set[int], ends: bool) -> list[str]:
             result = f" {cut(job.result, TOLD)}" if job.result else ""
             more = " The rest of it: task_status." if len(" ".join(job.result.split())) > TOLD else ""
             lines.append(f"Its end was told.{result}{more}")
+            if job.notes:
+                lines.append(f"Also found: {cut('; '.join(job.notes), 300)}")
         return lines
     if job.open is not None and job.open.number not in untold:
         line = question_line(job.open) if job.open.kind == "question" else step_line(job.open)

@@ -46,7 +46,7 @@ from webagent.talker.desk import Desk
 from webagent.talker.desks import Desks
 from webagent.talker.jobs import Beside, Which
 from webagent.talker.shapes import RefusedError
-from webagent.talker.words import Words
+from webagent.talker.words import Words, only_stop
 
 type Answer = dict[str, JsonValue]
 Message = Annotated[
@@ -80,6 +80,13 @@ SpokenChoice = Annotated[
         description="What you say to them: that it is paused, then ask: cancel it, or carry on?",
     ),
 ]
+# In Arabic, then in English: 'indi shughla mashya al-hin. tabi hadhi ba'daha, walla badalha?
+WHEN: Final = ("عندي شغلة ماشية الحين. تبي هذي بعدها، ولا بدالها؟",
+               "I'm still on the other one. Do you want this after it, or instead of it?")
+# al-'afw! bakammil, wa agullak awwal ma yikhlas: you're welcome! I'll go on, and tell you as soon as it's done.
+WELCOME: Final = ("العفو! بكمّل الشغل، وأقولك أول ما يخلص.", "You're welcome! I'll carry on, and tell you when it's done.")
+# tamam, waggaft. alghih, walla akammil?: okay, I stopped. Do I cancel it, or go on?
+PAUSED: Final = ("تمام، وقفت. ألغيه، ولا أكمل؟", "Okay, it's paused. Should I cancel it, or carry on?")
 # Else the model may go on calling tools until its requests run out, and say nothing.
 SPEAK: Final = "Tell them in a sentence, in plain words. No other tool."
 # And of a job that is over, its whole result: they asked for a part of it, or for all.
@@ -113,6 +120,17 @@ Talk = Annotated[
         min_length=1,
         max_length=600,
         description="What you say to them, in the language you answer in: a sentence or two.",
+    ),
+]
+THANKS: Final = "thanks, that's all, or goodbye"
+STOP: Final = "only stop or wait"
+Meant = Annotated[
+    Literal["cancel or drop the job", "only stop or wait", "thanks, that's all, or goodbye", "something else"],
+    Field(
+        description=(
+            'What their words say, taken as they stand. "That\'s all, thank you" and «خلاص مشكور» are thanks: they '
+            "want nothing more now, and still want the job's result."
+        )
     ),
 ]
 BesideField = Annotated[
@@ -158,6 +176,34 @@ def _order(name: str, description: str, function: Callable[..., Awaitable[ToolRe
     )
 
 
+def _pass_on(desks: Desks, words: Words) -> Tool:
+    async def passed(ctx: CallContext, message: str, say: str) -> ToolResult:
+        desk = desks.of(ctx)
+        job = desk.worker.snapshot()
+        none_open = job is None or job.open is None or job.open.kind != "question"
+        if none_open and not desk.turns.send_back(ctx.heard):
+            # Sent back once, with the facts: what it says now is its answer. Refused again and again, it had no turn left
+            desk.only_said(ctx)
+            return ToolResult(data={"status": "said"}, say=say.strip() or None)
+        return _said(desk, ctx, await desk.answer(ctx, words, message), say)
+
+    description = (
+        "Pass on their answer to the question the job has open. Not for a question of theirs: that is "
+        "task_status or start_task. Never an answer of your own or a guess."
+    )
+    if words == "caller":
+
+        async def as_heard(ctx: CallContext, say: Spoken) -> ToolResult:
+            return await passed(ctx, "", say)
+
+        return _order("pass_on_answer", f"{description} Their words are sent as heard.", as_heard)
+
+    async def worded(ctx: CallContext, message: Message, say: Spoken) -> ToolResult:
+        return await passed(ctx, message, say)
+
+    return _order("pass_on_answer", description, worded)
+
+
 def _carrying(
     desks: Desks,
     words: Words,
@@ -187,21 +233,27 @@ def _start(desks: Desks, words: Words) -> Tool:
         "Start a new web job from what they asked for. Any request to find, compare, fill in, "
         "book or order something on the web is one."
     )
+
+    async def begun(ctx: CallContext, message: str, beside: Beside, say: str) -> ToolResult:
+        desk = desks.of(ctx)
+        answer = await desk.start(ctx, words, message, beside)
+        if answer is None:   # asked by code: left to the model, it took two more requests and 6 seconds (live 17 Dec)
+            return ToolResult(data={"status": "Not begun: they are asked when."}, say=WHEN[ctx.language == "en"])
+        return _said(desk, ctx, answer, say)
+
     if words == "caller":
 
         async def as_heard(
             ctx: CallContext, say: Spoken, beside: BesideField = "ask"
         ) -> ToolResult:
-            desk = desks.of(ctx)
-            return _said(desk, ctx, await desk.start(ctx, words, "", beside), say)
+            return await begun(ctx, "", beside, say)
 
         return _order("start_task", f"{description} Their words are sent as heard.", as_heard)
 
     async def worded(
         ctx: CallContext, message: Message, say: Spoken, beside: BesideField = "ask"
     ) -> ToolResult:
-        desk = desks.of(ctx)
-        return _said(desk, ctx, await desk.start(ctx, words, message, beside), say)
+        return await begun(ctx, message, beside, say)
 
     return _order("start_task", description, worded)
 
@@ -214,8 +266,10 @@ def _choose(desks: Desks) -> Tool:
         if which == "they said something else":
             raise ToolError(
                 "Nothing was chosen. Answer what they said: task_status for how it goes, "
-                "change_task for a wish, answer_question for the job's question."
+                "change_task for a wish, pass_on_answer for the job's question."
             )
+        if which == "neither" and desk.offer_begun(ctx):  # the other had ended, so it began meanwhile
+            return _said(desk, ctx, await desk.cancel(ctx, "current"), say)
         if which == "neither":  # the job under way goes on, untouched
             desk.ask_again()
             return _said(desk, ctx, {"status": "the new job is dropped"}, say)
@@ -265,7 +319,7 @@ def approve_step(desks: Desks) -> Action:
         ),
         read_back=ReadBack(
             {
-                "en": ("The job is ready to {what}.", "Shall I go ahead?"),
+                "en": ("I'm ready to {what}.", "Shall I go ahead?"),
                 # "al-khatwa al-jaya: ... akammil?": the next step: ... Shall I go on?
                 "ar": ("الخطوة الجاية: {what_ar}.", "أكمل؟"),
             },
@@ -275,7 +329,7 @@ def approve_step(desks: Desks) -> Action:
         # "tamam": okay.
         sending=Say(en="Okay.", ar="تمام."),
         # "wasalat muwafagtak, wash-shughl mustamirr": your yes arrived, and the work goes on.
-        done=Say(en="It has your yes, and the job goes on.", ar="وصلت موافقتك، والشغل مستمر."),
+        done=Say(en="Got your yes. Going on with it.", ar="وصلت موافقتك، والشغل مستمر."),
         # "hal-khatwa ma 'ad tintidhir, fa ma sar shay": it no longer waits; nothing was done.
         failed=Say(
             en="That step was no longer waiting, so nothing was sent.",
@@ -309,8 +363,21 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
         desk = desks.of(ctx)
         return _said(desk, ctx, await desk.decline(ctx), say)
 
-    async def cancelled(ctx: CallContext, say: Spoken, which: WhichField = "current") -> ToolResult:
+    def goes_on(ctx: CallContext) -> ToolResult:
+        """A thanks or a goodbye ends nothing. Live 17 Dec: "Thanks, that's all" cancelled the job, every time."""
+        desks.of(ctx).only_said(ctx)
+        return ToolResult(data={"status": "Nothing was stopped: the job goes on."}, say=WELCOME[ctx.language == "en"])
+
+    async def cancelled(ctx: CallContext, they_said: Meant, say: Spoken, which: WhichField = "current") -> ToolResult:
         desk = desks.of(ctx)
+        if they_said == THANKS and desk.jobs.under_way is not None:
+            return goes_on(ctx)
+        job = desk.jobs.under_way
+        if job is not None and job.state != "paused" and (they_said == STOP or only_stop(ctx.heard)):
+            answer = await desk.control(ctx, "pause")
+            return _said(desk, ctx, answer, PAUSED[ctx.language == "en"], asks=True)
+        if they_said == "something else" and desk.turns.send_back(ctx.heard):
+            raise ToolError("Nothing was cancelled: only words that drop the job do that. Answer what they said.")
         if desk.turns.of(ctx.heard).offered and desk.turns.send_back(ctx.heard):
             raise ToolError(
                 "Nothing was cancelled. You had asked them about a new job: to drop that one, call "
@@ -319,8 +386,10 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
             )
         return _said(desk, ctx, await desk.cancel(ctx, which), say)
 
-    async def paused(ctx: CallContext, say: SpokenChoice) -> ToolResult:
+    async def paused(ctx: CallContext, they_said: Meant, say: SpokenChoice) -> ToolResult:
         desk = desks.of(ctx)
+        if they_said == THANKS and desk.jobs.under_way is not None:
+            return goes_on(ctx)
         return _said(desk, ctx, await desk.control(ctx, "pause"), say, asks=True)
 
     async def resumed(ctx: CallContext, say: Spoken) -> ToolResult:
@@ -332,9 +401,9 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
         if why == "anything else" and desk.turns.send_back(ctx.heard):
             raise ToolError(
                 "Not said. Something new to find or look up is start_task; a change or an answer "
-                "goes to change_task or answer_question."
+                "goes to change_task or pass_on_answer."
             )
-        if why == "they choose between jobs" and desk.jobs.under_way is not None:
+        if why == "they choose between jobs" and desk.jobs.under_way is not None and not desk.offer_begun(ctx):
             asked = desk.turns.of(ctx.heard).offered or desk.turns.whole(ctx.heard)
             desk.turns.offer(ctx.heard, asked)  # asked again, it is still that job
         if why != "the note has what they ask":
@@ -366,14 +435,7 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
             "yes: what they now want of it.",
             lambda desk, ctx, message: desk.change(ctx, words, message),
         ),
-        _carrying(
-            desks,
-            words,
-            "answer_question",
-            "Pass on their answer to the job's open question. Never an answer of your own, a "
-            "guess, or a question they asked back.",
-            lambda desk, ctx, message: desk.answer(ctx, words, message),
-        ),
+        _pass_on(desks, words),
         approve_step(desks),
         Tool.from_function(
             talked,

@@ -93,6 +93,14 @@ _SKIP = re.compile(r"^\W*(skip|none|no|n/?a|prefer not|later|cancel|stop|تخط�
                    r"الغ|ألغ)\b", re.I)
 
 
+# A yes/no question, and a yes/no answer (user 16 Dec: "تحتاج أوقف البحث ... عن عدد سكان جدة؟" counted as a number
+# question because of "عدد", so "نعم، صحيح" was refused).
+_YESNO_Q = re.compile(r"^\W*(هل|تبي|تبغى|تبغا|تريد|تحتاج|تحب|ودك|تقصد|أوقف|اوقف|نوقف|أكمل|اكمل|نكمل|أضيف|اضيف|نضيف|"
+                      r"(do|does|did|should|shall|would|will|can|could|is|are|may|want)\b)", re.I)
+_YESNO_A = re.compile(r"^\W*(yes|yeah|yep|no|nope|sure|ok(ay)?|correct|right|نعم|ايه|إيه|ايوه|أيوه|اي|أكيد|اكيد|"
+                      r"صح|صحيح|تمام|لا|لأ|طيب)\b", re.I)
+
+
 def check_answer(question: dict | None, text: str) -> str:
     """"" when `text` can answer `question`, else a short reason in plain words. Only clear mistakes are caught (an
     email with no "@" or "at", a date or phone number with no number in it); the agent checks the rest itself, so a
@@ -101,6 +109,8 @@ def check_answer(question: dict | None, text: str) -> str:
         return ""
     t = (text or "").strip()
     if not t or _SKIP.match(t):
+        return ""
+    if _YESNO_A.match(t) and not question.get("field") and _YESNO_Q.match(question.get("say") or ""):
         return ""
     kind = question.get("type")
     if kind == "email" and not (re.search(r"@|\bat\b|آت|ات |أت ", t, re.I) or re.search(r"\S+\.\S+", t)):
@@ -308,7 +318,7 @@ def form_of(pending: dict | None) -> list[dict] | None:
 
 def version(task: dict, n_steps: int, pending: dict | None) -> str:
     """Changes whenever the job does: a new step, a new status, a new or answered question, a pause."""
-    return f"{n_steps}.{task.get('status')}.{pending['id'] if pending else 0}.{int(bool(task.get('pause_requested')))}"
+    return f"{n_steps}.{task.get('status')}.{pending['id'] if pending else 0}.{int(bool(task.get('paused') or task.get('pause_requested')))}"
 
 
 def view(task: dict, spoken: set[str] | None = None) -> dict:
@@ -318,7 +328,7 @@ def view(task: dict, spoken: set[str] | None = None) -> dict:
     final = task["status"] in db.FINAL
     pending = None if final else db.pending_interaction(task["id"])
     state = STATES.get(task["status"], task["status"])
-    if task.get("pause_requested") and not final:
+    if (task.get("paused") or task.get("pause_requested")) and not final:
         state = "paused"
     out: dict = {
         "id": task["id"],

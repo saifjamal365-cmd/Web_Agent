@@ -1159,6 +1159,30 @@ class BrowserSession:
             self._on_page(page)
         return self
 
+    def alive(self) -> bool:
+        """The browser is still connected and has a tab open."""
+        try:
+            if self._browser is None or not self._browser.is_connected():
+                return False
+            self.pages = [p for p in self.pages if not p.is_closed()]
+            self.active = min(self.active, len(self.pages) - 1) if self.pages else 0
+            return bool(self.pages)
+        except Exception:
+            return False
+
+    def adopt(self, task_id: str, *, live_dir: Path | None = None, downloads_dir: Path | None = None) -> None:
+        """Hand this open browser (its tabs, its page, the fields already filled in) to the next task of the same
+        chat (browser.pool): the live picture and the downloads now belong to that task."""
+        self._stop_cast()
+        self.task_id = task_id
+        self.live_dir = Path(live_dir) / task_id if live_dir else None
+        if downloads_dir:
+            self.downloads_dir = Path(downloads_dir)
+        self.downloaded, self._pending_downloads, self.dialogs = [], [], []
+        self.live_source = None
+        self.last = None
+        self._live_size = None
+
     def _new_context(self) -> None:
         state = load_sessions(self.sessions_dir) if self.sessions_dir else None
         self._context = self._browser.new_context(

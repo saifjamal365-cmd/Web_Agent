@@ -45,8 +45,77 @@ def earlier_turns(conversation_id: str, task_id: str) -> list[dict]:
         if used:
             answer += f"\n  (files used: {', '.join(used[:5])})"
         pages = [s.get("url") for s in steps if str(s.get("url") or "").startswith("http")]
-        out.append({"request": h["request"], "answer": answer, "url": pages[-1] if pages else ""})
+        turn = {"request": h["request"], "answer": answer, "url": pages[-1] if pages else ""}
+        work = handover_text(h.get("handover"), status)
+        if work:
+            turn["work"] = work
+        out.append(turn)
+    older = db.older_requests(conversation_id, task_id) if out else []
+    if older:
+        # A long chat: the part before the last messages is kept as one short line each, not dropped
+        out.insert(0, {"request": "(older messages in this chat, oldest first)", "url": "",
+                       "answer": "; ".join(_clip(o["request"], 90) + f" [{o['status']}]" for o in older)})
     return out
+
+
+def _clip(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+ANSWERED = re.compile(r"^The person answered:\s*", re.I)
+HEARD = re.compile(r"\s*\(The voice assistant understood:.*?\)\s*$", re.S)
+
+
+def make_handover(task_id: str, state: dict | None) -> dict:
+    """What the task had done when it ended or stopped: its plan, the facts it noted, the person's answers and
+    words, and its last page (user 16 Dec: a new message dropped the whole plan and started from nothing)."""
+    from webagent.agent.graph import distinct_notes
+    state = state or {}
+    steps = db.get_steps(task_id)
+    answers = []
+    for s in steps:
+        res = str(s.get("result") or "")
+        if s.get("tool") == "ask_user" and ANSWERED.match(res):
+            q = _clip((s.get("args") or {}).get("question") or "", 90)
+            answers.append(f"{q} -> {_clip(HEARD.sub('', ANSWERED.sub('', res)), 90)}")
+    said = [_clip(HEARD.sub("", str(s.get("result") or "")), 120) for s in steps if s.get("tool") == "person"]
+    pages = [s.get("url") for s in steps if str(s.get("url") or "").startswith("http")]
+    notes = [f"{_clip(n.get('fact'), 160)} ({_clip(n.get('source'), 80)})"
+             for n in distinct_notes(state.get("notes") or []) if n.get("fact")]
+    return {"plan": [_clip(p, 120) for p in (state.get("plan") or [])][:8], "notes": notes[-8:],
+            "answers": answers[-10:], "said": said[-5:], "page": state.get("current_url") or (pages[-1] if pages else ""),
+            "steps": len([s for s in steps if s.get("node") == "act"])}
+
+
+def handover_text(h: dict | None, status: str) -> str:
+    """The handover in a few lines for the next message's prompt. A finished task's answer already holds its facts,
+    so only the person's answers are added; a task that stopped early also gives its plan, notes and last page."""
+    if not h:
+        return ""
+    parts = []
+    if h.get("answers"):
+        # Live 16 Dec: the form opened again in a new browser with Full Name and Email empty, and the agent went on
+        # to the next field as if they were filled. An answer given is typed again, never asked again.
+        parts.append("the person's answers (a field that is empty on the page now gets this answer typed again; "
+                     "never ask for it again): " + "; ".join(h["answers"]))
+    if status != "done":
+        if h.get("said"):
+            parts.append("the person said: " + "; ".join(h["said"]))
+        if h.get("plan"):
+            parts.append("its plan was: " + " / ".join(h["plan"]))
+        if h.get("notes"):
+            parts.append("found so far: " + "; ".join(h["notes"]))
+        if h.get("page"):
+            parts.append(f"it was on {h['page']} after {h.get('steps', 0)} steps")
+    return _clip("(work so far: " + " | ".join(parts) + ")", 1200) if parts else ""
+
+
+def save_handover(task_id: str, state: dict | None) -> None:
+    try:
+        db.update_task(task_id, handover=make_handover(task_id, state))
+    except Exception as exc:   # the handover helps the next message; the task itself never fails because of it
+        log.warning("Task %s: no handover saved: %s", task_id, exc)
 
 
 # A request that names its own site or address does not start on the chat's last page.
@@ -75,6 +144,15 @@ def default_browser(task_id: str) -> BrowserSession:
         if not agent_edge.start():
             raise RuntimeError("Could not open the agent's Edge window (is Microsoft Edge installed?).")
         cdp = agent_edge.endpoint()
+    elif settings.inline and not task.get("watch_id"):
+        # The chat's browser from its last task, still open: same tabs, same page, same filled-in fields
+        from webagent.browser import pool
+        kept = pool.take(task.get("conversation_id"), task_id, live_dir=settings.live_dir,
+                         downloads_dir=files.downloads_dir(task_id))
+        if kept is not None:
+            if task.get("display"):
+                kept.set_viewport(display_viewport(task.get("display")))
+            return kept
     return BrowserSession(task_id, headless=settings.headless, channel=settings.browser_channel,
                           live_dir=settings.live_dir, downloads_dir=files.downloads_dir(task_id),
                           sessions_dir=files.sessions_dir(owner), cdp=cdp,
@@ -309,15 +387,43 @@ def _wait_while_paused(task_id: str, browser: BrowserSession, poll: float) -> fl
 
 
 def _restore_page(ctx: Ctx, values: dict) -> None:
-    """A task that continues in a new browser goes back to its page first (and reads it, for the refs)."""
+    """A task that continues in a new browser goes back to its page first (and reads it, for the refs). A browser
+    still on that page (kept for the chat) is not reloaded: that would clear the fields already filled in."""
     url = values.get("current_url") or ""
     if not url.startswith(("http://", "https://")):
+        return
+    if ctx.browser.url == url:
+        try:
+            ctx.snap = ctx.browser.snapshot()
+        except Exception as exc:
+            log.warning("Could not read %s: %s", url, exc)
         return
     try:
         ctx.browser.goto(url)
         ctx.snap = ctx.browser.snapshot()
     except Exception as exc:  # the agent sees the page again at its next step anyway
         log.warning("Could not reopen %s: %s", url, exc)
+
+
+def _keep_for_chat(task_id: str, task: dict, browser: BrowserSession) -> bool:
+    """Keep the browser open for the chat's next task (browser.pool): only in the API's own worker threads, not for a
+    scheduled run, not in the agent's shared Edge, not after a crash or while the person controls the browser."""
+    if not settings.inline or settings.agent_edge or task.get("watch_id") or not task.get("conversation_id"):
+        return False
+    now = db.get_task(task_id) or {}
+    if now.get("takeover") or str(now.get("error") or "").startswith(("RuntimeError", "BrowserError")) or (
+            now.get("answer") == "The task stopped because of an internal error."):
+        return False
+    ctx = CONTEXTS.get(task_id)
+    desk = getattr(getattr(ctx, "env", None), "desktop", None) if ctx else None
+    if desk is not None and getattr(desk, "windows", None):
+        return False   # a desktop app is open: nothing to keep in the browser
+    from webagent.browser import pool
+    try:
+        return pool.keep(task["conversation_id"], browser)
+    except Exception as exc:
+        log.info("Task %s: the browser was not kept for its chat: %s", task_id, exc)
+        return False
 
 
 def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
@@ -353,7 +459,8 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
         files.use_inbox(task_id, files.inbox(task["user_id"]))
     try:
         start = None if resume else start_command(task, task_id)
-        early = start_plan_early(llm, start) if start else None   # the plan is made while the browser opens
+        # the plan is made while the browser opens; not when words already wait (the plan node reads them first)
+        early = start_plan_early(llm, start) if start and not db.has_instructions(task_id) else None
         browser = (browser_factory or default_browser)(task_id)
 
         def on_step(step: dict) -> None:
@@ -369,6 +476,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                   is_cancelled=lambda: db.cancel_requested(task_id),
                   take_instructions=lambda: db.take_instructions(task_id),
                   has_news=lambda: db.pause_requested(task_id) or db.has_instructions(task_id),
+                  has_words=lambda: db.has_instructions(task_id),
                   wait_if_paused=lambda: _wait_while_paused(task_id, browser, poll), early_plan=early)
         if search_url:
             ctx.search_url = search_url
@@ -391,6 +499,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 # The person answered while no worker held the task: continue with that answer.
                 waited = max(0.0, _epoch(last["decided_at"]) - _epoch(last["created_at"]))
                 cmd = Command(resume={**last["answer"], "waited": waited})
+                ctx.resuming = True
                 resumed_with = last
                 if last["kind"] == "approval":
                     ctx.resume_key = (last["action"] or {}).get("key", "")
@@ -416,6 +525,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                     answer = _wait_for_person(task_id, intr[0].value, browser, poll,
                                               can_park=not (desk is not None and desk.windows) and not _filling(ctx, task.get("request") or ""))
                 if answer is PARKED:
+                    save_handover(task_id, (graph.get_state(config).values or {}))
                     return db.get_task(task_id)  # the browser closes below; the answer starts the task again
                 if answer is None:
                     cancelled = db.cancel_requested(task_id)
@@ -424,7 +534,13 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                     break
                 tracing.person(intr[0].value, answer)
                 cmd = Command(resume=answer)
+                ctx.resuming = True
             tracing.task_done(trace, result)
+        try:
+            final_state = graph.get_state(config).values or {}
+        except Exception:
+            final_state = {}
+        save_handover(task_id, {**final_state, **{k: v for k, v in result.items() if k in ("notes", "plan")}})
 
         status = result.get("status") or "failed"
         if status == "running":
@@ -445,6 +561,10 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
             # kept, with a short reason (user 9 Dec). Watches keep their own "changed / no change" result.
             asked = guard.retried_task(task.get("request") or "", earlier_turns(task["conversation_id"], task_id)
                                        if guard.is_retry(task.get("request") or "") else [])
+            from webagent.followup import ADD_PREFIX
+            added = [t["text"][len(ADD_PREFIX):] for t in result.get("told") or [] if t.get("text", "").startswith(ADD_PREFIX)]
+            if added:   # "Add to it": the job was asked for these parts too
+                asked += "\nAlso asked during the task: " + "; ".join(a[:300] for a in added)
             judged = outcome.classify(asked, answer, llm if isinstance(llm, GroqLLM) else None)
             if judged["outcome"] in ("partial", "failed"):
                 status = judged["outcome"]
@@ -473,7 +593,8 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 browser.save_live()
             except Exception:
                 pass
-            browser.close()
+            if browser_factory is not None or not _keep_for_chat(task_id, task, browser):
+                browser.close()   # a browser given from outside (tests, helpers) is never kept
         CONTEXTS.pop(task_id, None)
         files.use_inbox(task_id, None)
         if db.takeover_state(task_id):

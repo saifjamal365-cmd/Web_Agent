@@ -616,3 +616,34 @@ def test_a_no_that_asks_for_a_change_is_followed_not_a_stop(site_url):
     clicks = [s for s in db.get_steps(t["id"]) if s["tool"] == "click"]
     assert "asked for a change" in clicks[0]["result"] and "REJECTED" not in clicks[0]["result"]
     assert clicks[1]["ok"] and out["status"] == "done"
+
+
+def test_a_stopped_task_hands_its_work_to_the_next_message(site_url):
+    """User 16 Dec: a new message dropped the whole plan. The stopped task's plan, notes and last page go to the next
+    message in the chat, and the agent sees them in its prompt."""
+    conv = "handover-" + str(time.time_ns())[-8:]
+    t = db.create_task("Compare the laptop prices on the test shop", conv, None)
+
+    def stop_now(page):
+        db.update_task(t["id"], cancel_requested=True)
+        return {"direction": "down"}
+
+    llm = FakeLLM([
+        ("go_to", {"url": site_url + "/product-laptop.html"}),
+        ("note", {"fact": "Aero Laptop 14 costs 999.00 JOD", "source": site_url + "/product-laptop.html"}),
+        ("scroll", stop_now),
+        ("scroll", {"direction": "down"}),
+    ])
+    out = run_task(t["id"], llm=llm, poll=0.1)
+    assert out["status"] == "cancelled"
+    h = db.get_task(t["id"])["handover"]
+    assert h["plan"] == ["Open the shop", "Find the item", "Answer"]
+    assert any("999.00 JOD" in n for n in h["notes"]) and h["page"].endswith("/product-laptop.html")
+
+    nxt = db.create_task("continue", conv, None)
+    llm2 = FakeLLM([("finish", {"answer": "The Aero Laptop 14 costs 999.00 JOD.",
+                                "sources": [site_url + "/product-laptop.html"]})])
+    run_task(nxt["id"], llm=llm2, poll=0.1)
+    step_prompts = [c["user"] for c in llm2.calls if not c["json"]]
+    assert step_prompts and "work so far" in step_prompts[0] and "999.00 JOD" in step_prompts[0]
+    assert "its plan was: Open the shop / Find the item / Answer" in step_prompts[0]

@@ -311,7 +311,8 @@ The answer is OK when it really answers the TASK and every concrete fact in it (
 is supported by the NOTES, DONE IN THIS TASK, the STEP RESULTS or the CURRENT PAGE (all real evidence the agent saw).
 Only the TASK says what has to be done, read as the person meant it (a follow-up builds on EARLIER IN THIS CHAT;
 what THE PERSON SAID DURING THE TASK changes it, and the newest words win: "instead of Petra, search Wadi Rum"
-means an answer about Wadi Rum is right).
+means an answer about Wadi Rum is right). Words that start with "ALSO DO" add a part: the answer must cover the TASK
+and that part; when it covers only one of them, the problem names the part that is missing, never "instead of").
 A site name in the TASK can be misspelled or misheard (a voice task: "books.toastscrape.com"). When that name could
 not be opened (the address does not exist) and the agent used a real site with a very close name (books.toscrape.com),
 that is the site the person meant: an answer from it is OK when it says which site it used (else fix "answer").

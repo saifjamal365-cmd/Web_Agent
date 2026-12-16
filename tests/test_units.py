@@ -2823,16 +2823,17 @@ def test_the_voice_never_reads_links_aloud():
     assert "http" not in view and "53.9 EGP" in view and "links are on the screen" in view
 
 
-def test_the_voice_call_speaks_with_groq_and_hears_as_before(monkeypatch):
-    """User 8 Dec: the voice (talking, speaking) on Groq; the hearing as it was (ElevenLabs Scribe with its key)."""
+def test_the_voice_call_speaks_with_groq_and_hears_with_groq(monkeypatch):
+    """User 8 Dec: the voice (talking, speaking) on Groq. User 16 Dec: hearing on Groq too, even with an ElevenLabs
+    key; ElevenLabs only when chosen by name."""
     from webagent import voice_call
-    monkeypatch.delenv("T2V_STT__PROVIDER", raising=False)
-    monkeypatch.delenv("T2V_TTS__PROVIDER", raising=False)
+    for k in ("T2V_STT__PROVIDER", "T2V_TTS__PROVIDER", "WA_VOICE_HEAR"):
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("T2V_ELEVENLABS__API_KEY", "not-a-real-key")
     s = voice_call.make_settings()
-    assert s.tts.provider == "groq" and s.llm.provider == "groq" and s.stt.provider == "elevenlabs"
-    monkeypatch.delenv("T2V_ELEVENLABS__API_KEY")
-    assert voice_call.hearing_provider() == "groq"
+    assert s.tts.provider == "groq" and s.llm.provider == "groq" and s.stt.provider == "groq"
+    monkeypatch.setenv("WA_VOICE_HEAR", "elevenlabs")
+    assert voice_call.hearing_provider() == "elevenlabs"
     assert "always answer in the language the caller just spoke" in voice_call.INSTRUCTIONS
     assert "never read a link" in voice_call.INSTRUCTIONS.lower() or "Never read a link" in voice_call.INSTRUCTIONS
     assert "how many questions are left (form_left)" in voice_call.INSTRUCTIONS
@@ -3379,3 +3380,39 @@ def test_a_task_stopped_by_the_step_limit_with_real_findings_is_partly_done():
             return type("R", (), {"text": '{"outcome": "partial", "reason": "The diagram is not shown."}'})()
     got = stopped_with_findings("Find a paper with an RPA diagram and show it", gave_up, [], Judge())
     assert got and got["reason"] == "The diagram is not shown."
+
+
+def test_the_handover_keeps_the_persons_answers_and_a_long_chat_keeps_its_older_part():
+    """User 16 Dec: no context management. A finished form keeps the answers given; a stopped task also its plan,
+    notes and page; the older part of a long chat is kept as one short line each, not dropped."""
+    from webagent import runner
+    conv = uuid.uuid4().hex[:12]
+    olds = []
+    for i in range(7):
+        o = db.create_task(f"old question number {i}", conv, None)
+        db.update_task(o["id"], status="done", answer=f"answer {i}")
+        olds.append(o)
+    form = db.create_task("Fill the form https://forms.gle/x", conv, None)
+    db.add_step(form["id"], "act", "ask_user", {"question": "What is your full name?"},
+                result="The person answered: Saif Jamal (The voice assistant understood: saif jamal)", url=None)
+    db.add_step(form["id"], "person", "person", {}, result="write Amman in English", url=None)
+    db.add_step(form["id"], "act", "type", {"text": "Saif"}, result="Typed", url="https://docs.google.com/forms/x")
+    db.update_task(form["id"], status="cancelled", answer="Cancelled by the person.")
+    runner.save_handover(form["id"], {"plan": ["Open the form", "Fill it", "Send it"],
+                                      "notes": [{"fact": "The form has 6 questions", "source": "the form"}]})
+    h = db.get_task(form["id"])["handover"]
+    assert h["answers"] == ["What is your full name? -> Saif Jamal"] and h["said"] == ["write Amman in English"]
+    assert h["page"] == "https://docs.google.com/forms/x" and h["steps"] == 2   # the question and the typing
+
+    nxt = db.create_task("continue", conv, None)
+    turns = runner.earlier_turns(conv, nxt["id"])
+    assert turns[0]["request"].startswith("(older messages") and "old question number 0" in turns[0]["answer"]
+    assert len(turns) == 6 and turns[-1]["request"].startswith("Fill the form")
+    work = turns[-1]["work"]
+    assert "Saif Jamal" in work and "write Amman in English" in work and "Open the form / Fill it" in work
+    assert "empty on the page now gets this answer typed again" in work   # a new browser: fill it again, never ask
+    assert "The form has 6 questions" in work and "docs.google.com/forms/x" in work
+    # a finished task's answer already holds its facts: only the person's answers are added
+    db.update_task(form["id"], status="done", answer="Sent.")
+    work = runner.earlier_turns(conv, nxt["id"])[-1]["work"]
+    assert "Saif Jamal" in work and "its plan was" not in work

@@ -16,6 +16,7 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///
 os.environ["WA_TRACING"] = "0"
 os.environ["WA_LIVE_DIR"] = str(_TMP / "live")
 os.environ["WA_INLINE"] = "1"
+os.environ["WA_KEEP_BROWSER_S"] = "0"   # tests open a fresh browser per task unless a test keeps it (browser.pool)
 os.environ["WA_APPROVAL_TIMEOUT"] = "20"
 os.environ.setdefault("GROQ_API_KEY", "test-key-not-real")
 os.environ["WA_HEADLESS"] = "1"

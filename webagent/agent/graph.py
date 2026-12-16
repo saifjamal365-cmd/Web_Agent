@@ -624,6 +624,7 @@ class Ctx:
     # The person talking during the task: new instructions, and "stop" (pause) until they resume or say more.
     take_instructions: Callable[[], list[str]] = lambda: []
     has_news: Callable[[], bool] = lambda: False            # an instruction or a pause is waiting
+    has_words: Callable[[], bool] = lambda: False           # an instruction is waiting (not a pause)
     wait_if_paused: Callable[[], float] = lambda: 0.0       # blocks while paused; returns the seconds paused
     snap: Snapshot | None = None
     max_steps: int = field(default_factory=lambda: settings.max_steps)
@@ -632,6 +633,7 @@ class Ctx:
     env: T.Env = field(default_factory=T.Env)
     helper: bool = False                       # a helper agent started by delegate
     resume_key: str = ""                       # the action the person decided on while the task was parked
+    resuming: bool = False                     # the graph goes on with the person's answer (gate uses it first)
     early_plan: Future | None = None           # the plan, made while the browser opened (start_plan_early)
     seen: dict = field(default_factory=dict)   # url -> the page text the model was shown (for a last answer)
     links: set = field(default_factory=set)    # every link address on the pages the agent saw (finish checks them)
@@ -742,7 +744,8 @@ def recall(state: AgentState, config) -> dict:
         r = safety.domain_reason(state["start_url"])
         if not r:
             try:
-                ctx.browser.goto(state["start_url"])
+                if ctx.browser.url != state["start_url"]:   # the chat's kept browser may already be there: no reload
+                    ctx.browser.goto(state["start_url"])
                 out["current_url"] = ctx.browser.url
             except BrowserError as exc:
                 out["feedback"] = str(exc)
@@ -758,9 +761,10 @@ CHAT_PAGE = ("That is where the last message in this chat ended. Words like sear
 
 
 def _plan_prompt(state: dict) -> str:
-    user = f"TASK: {state['task']}\n{_language_line(state)}\n{_today_line()}\n"
+    user = f"TASK: {_task_with_changes(state)}\n{_language_line(state)}\n{_today_line()}\n"
     if state.get("history"):
-        user += "EARLIER IN THIS CHAT:\n" + "\n".join(f"- Q: {h['request']}\n  A: {h['answer']}" for h in state["history"]) + "\n"
+        user += "EARLIER IN THIS CHAT:\n" + "\n".join(f"- Q: {h['request']}\n  A: {h['answer']}" + (
+            f"\n  {h['work']}" if h.get("work") else "") for h in state["history"]) + "\n"
     if state.get("lessons"):
         user += "LESSONS:\n" + "\n".join(f"- {l}" for l in state["lessons"]) + "\n"
     if state.get("start_url"):
@@ -868,6 +872,9 @@ def _plain_steps(steps: list[str]) -> list[str]:
 
 def plan(state: AgentState, config) -> dict:
     ctx = _ctx(config)
+    # Words sent while the task waited in the queue are part of its plan (teammate's notes 16 Dec)
+    words = _take_words(state, ctx)
+    state = {**state, **words}
     user = _plan_prompt(state)
     data = _early_plan(ctx, user)
     if data is None:
@@ -877,7 +884,7 @@ def plan(state: AgentState, config) -> dict:
     steps = _plan_without_sheet_edits(state, _plain_steps(steps) or steps)
     ctx.on_plan(steps)
     picked = {str(g).strip().lower() for g in (data.get("tools") or []) if isinstance(g, str)} & set(T.GROUPS)
-    return {"plan": steps, "tool_groups": sorted(set(state.get("tool_groups") or []) | picked)}
+    return {**words, "plan": steps, "tool_groups": sorted(set(state.get("tool_groups") or []) | picked)}
 
 
 def split(state: AgentState, config) -> dict:
@@ -1166,8 +1173,11 @@ def _reloaded(state: AgentState, i: int, url: str) -> bool:
 def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> str:
     parts = [f"TASK: {state['task']}", _language_line(state), _today_line()]
     if state.get("history"):
-        parts.append("EARLIER IN THIS CHAT (for follow-up questions):\n" + "\n".join(
-            f"- Q: {h['request']}\n  A: {(h.get('answer') or '')[:600]}" for h in state["history"]))
+        parts.append("EARLIER IN THIS CHAT (for follow-up questions; \"work so far\" is what an earlier message already "
+                     "did: when this message goes on with it, start from there and never ask again for an answer "
+                     "listed there):\n" + "\n".join(
+            f"- Q: {h['request']}\n  A: {(h.get('answer') or '')[:600]}" + (f"\n  {h['work'][:900]}" if h.get("work") else "")
+            for h in state["history"]))
     if state.get("chat_page"):
         parts.append(f"This task started at {state['chat_page']}. " + CHAT_PAGE)
     if state.get("lessons"):
@@ -1220,9 +1230,9 @@ def _render(state: AgentState, snap_text: str, max_steps: int | None = None) -> 
     if told:
         now_n = state.get("step_count", 0)
         lines = []
-        for t in told[-8:]:
+        for t in told[-12:]:
             when = "NOW" if t["n"] == now_n else f"after step {t['n']}"
-            lines.append(f"- {when}: \"{t['text'][:500]}\"")
+            lines.append(f"- {when}: \"{_said_text(t['text'], 1200)}\"")
         parts.append("THE PERSON SAID DURING THE TASK (oldest first). Lines marked NOW were just said: do what they "
                      "say with your next step, before the plan; then continue the task with it in mind:\n" +
                      "\n".join(lines))
@@ -1244,15 +1254,34 @@ def decide(state: AgentState, config) -> dict:
     paused = ctx.wait_if_paused()
     if paused > 0:   # paused time does not use up the time limit
         extra["started"] = state.get("started", time.time()) + paused
-    said = [t.strip() for t in ctx.take_instructions() if t and t.strip()]
-    if said:
-        n = state.get("step_count", 0)
-        for t in said:
-            ctx.on_step({"n": n, "tool": "person", "args": {}, "why": "", "result": t, "ok": True,
-                         "url": ctx.browser.url})
-        extra["told"] = ((state.get("told") or []) + [{"n": n, "text": t} for t in said])[-20:]
+    extra.update(_take_words(state, ctx))
     out = _decide({**state, **extra}, config)
     return {**extra, **out}
+
+
+# "Go ahead" after a "no" (teammate's notes 16 Dec: after a decline, a later go-ahead was refused and the job ended)
+GO_AHEAD = re.compile(r"\b(go ahead|do it|ok do it|yes do it|you can|approve[ds]?|i approve|it'?s fine|that'?s fine|"
+                      r"proceed|continue)\b|(كمل|كمّل|سوها|سوّها|اعتمد|موافق|أوافق|اوافق|نفذ|نفّذ|عادي سوه|خلاص سو)",
+                      re.I)
+NO_AFTER = re.compile(r"\b(don'?t|do not|never|not)\b|لا ت|ما أبي|ما ابي|مابي", re.I)
+
+
+def _take_words(state: AgentState, ctx: Ctx) -> dict:
+    """What the person said since the last look: shown as steps, kept in `told`. A clear later "go ahead" lifts the
+    steps they declined before."""
+    said = [t.strip() for t in ctx.take_instructions() if t and t.strip()]
+    if not said:
+        return {}
+    n = state.get("step_count", 0)
+    from webagent.followup import plain
+    for t in said:   # the step shows the person's own words; the agent keeps the "ALSO DO" mark in `told`
+        ctx.on_step({"n": n, "tool": "person", "args": {}, "why": "", "result": plain(t), "ok": True,
+                     "url": ctx.browser.url})
+    extra: dict = {"told": ((state.get("told") or []) + [{"n": n, "text": t} for t in said])[-20:]}
+    if state.get("rejected") and any(GO_AHEAD.search(t) and not NO_AFTER.search(t) for t in said):
+        log.info("The person said to go ahead after a no: the declined steps may be tried again.")
+        extra.update(rejected=[], repeat_rejects=0)
+    return extra
 
 
 def _decide(state: AgentState, config) -> dict:
@@ -1840,13 +1869,29 @@ def _approved_in_chat(state: AgentState, name: str, args, snap: Snapshot | None 
     return None
 
 
+_LINK = re.compile(r"https?://\S+|www\.\S+")
+
+
+def _said_text(text: str, limit: int) -> str:
+    """The person's words, cut to `limit`, with every link kept (teammate's notes 16 Dec: each instruction was cut at
+    500 characters and only the last 8 shown, so a link after a long text vanished)."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    lost = [u for u in _LINK.findall(text[limit:]) if u not in cut]
+    return cut + " …" + ("" if not lost else " (links: " + " ".join(lost[:5]) + ")")
+
+
 def _task_with_changes(state: AgentState) -> str:
     """The task as the person wants it now: the request plus what they said while it ran (that can change it)."""
     told = state.get("told") or []
     if not told:
         return state.get("task") or ""
-    said = " | ".join('"' + t["text"][:300] + '"' for t in told[-6:])
-    return (state.get("task") or "") + "\nTHE PERSON SAID DURING THE TASK (this changes the task; the newest wins): " + said
+    said = " | ".join('"' + _said_text(t["text"], 600) + '"' for t in told[-12:])
+    return ((state.get("task") or "") + "\nTHE PERSON SAID DURING THE TASK (words that start with \"ALSO DO\" add a "
+            "part to the task: the answer must cover the task AND that part; other words change the task, and the "
+            "newest wins): " + said)
 
 
 def _asked_words(state: AgentState) -> str:
@@ -2001,8 +2046,15 @@ def gate(state: AgentState, config) -> dict:
     p = state.get("pending")
     if not p:
         return {}
-    if ctx.has_news():
-        # The person spoke (or said stop) while this step was being chosen: it was chosen without their words.
+    resuming, ctx.resuming = ctx.resuming, False
+    if ctx.is_cancelled():
+        # Stop wins over a chosen step, also one the person approved (teammate's notes 16 Dec: stop still let the
+        # chosen click happen, pause did not). The next decide ends the task.
+        return {"decision": {"skipped": True}}
+    if ctx.has_news() and not resuming:
+        # The person spoke (or said pause) while this step was being chosen: it was chosen without their words.
+        # Not when the graph goes on with their answer: the answer is used first, and the words are read at the
+        # next decide (teammate's notes 16 Dec: an answer was dropped and the question asked again).
         return {"decision": {"skipped": True}}
     try:
         args = T.validate(p["name"], p["args"])
@@ -2586,7 +2638,7 @@ def execute(state: AgentState, config) -> dict:
 def reflect(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     recent = (state.get("steps") or [])[-10:]
-    user = (f"TASK: {state['task']}\n{_language_line(state)}\n{_today_line()}\nPLAN: {state.get('plan')}\nNOTES: {state.get('notes')}\nRECENT STEPS:\n" +
+    user = (f"TASK: {_task_with_changes(state)}\n{_language_line(state)}\n{_today_line()}\nPLAN: {state.get('plan')}\nNOTES: {state.get('notes')}\nRECENT STEPS:\n" +
             "\n".join(f"{s['n']}. {s.get('tool')} {s.get('args')} -> {(s.get('result') or '')[:200]}" for s in recent) +
             f"\nCURRENT PAGE: {ctx.browser.url}")
     if state.get("rejected"):
@@ -2922,6 +2974,18 @@ def _reload_for_second_look(ctx: Ctx, state: AgentState) -> str:
 
 
 def check(state: AgentState, config) -> dict:
+    """The final check; words the person sent while it ran are read before the task ends (teammate's notes 16 Dec:
+    words sent during the final check were accepted but never read)."""
+    ctx = _ctx(config)
+    out = _final_check(state, config)
+    words = getattr(ctx, "has_words", None)
+    if out.get("status") in ("done", "failed") and words and words() and not ctx.is_cancelled():
+        log.info("The person spoke during the final check: the task goes on with their words.")
+        return {**out, "status": "running"}
+    return out
+
+
+def _final_check(state: AgentState, config) -> dict:
     ctx = _ctx(config)
     code_problem, extra = _code_check(state)
     if not code_problem:
@@ -3338,7 +3402,10 @@ def run_helpers(ctx: Ctx, state: AgentState, tasks: list[str]) -> tuple[str, lis
             ctx.browser.live_source = child.screenshot  # the live view follows the helper
             hctx = Ctx(task_id=hid, browser=child, llm=ctx.llm, helper=True,
                        on_step=lambda st, i=i: ctx.on_step({**st, "tool": f"helper {i}: {st.get('tool')}"}),
-                       on_tokens=ctx.on_tokens, is_cancelled=ctx.is_cancelled, search_url=ctx.search_url,
+                       # The person's stop and new words end the helper (the main agent then reads the words), and
+                       # their pause pauses it (teammate's notes 16 Dec: helpers ignored words and pause)
+                       on_tokens=ctx.on_tokens, is_cancelled=lambda: ctx.is_cancelled() or ctx.has_words(),
+                       wait_if_paused=ctx.wait_if_paused, search_url=ctx.search_url,
                        max_steps=settings.helper_steps, max_seconds=seconds,
                        env=T.Env(task_id=ctx.task_id))
             CONTEXTS[hid] = hctx
@@ -3363,6 +3430,10 @@ def run_helpers(ctx: Ctx, state: AgentState, tasks: list[str]) -> tuple[str, lis
         if status == "done" and answer:
             notes.append({"fact": f"{sub_task} -> {answer[:600]}", "source": (sources or ["helper agent"])[0]})
         if ctx.is_cancelled():
+            break
+        if ctx.has_words():
+            lines.append("The person spoke while the helpers worked: the other helpers did not start. Read the "
+                         "person's words and go on from them.")
             break
     return "\n".join(lines), notes
 

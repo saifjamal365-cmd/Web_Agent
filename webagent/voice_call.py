@@ -327,6 +327,40 @@ CANCEL_WORDS = re.compile(r"(ألغ|الغ|إلغاء|الغاء|خلاص|ما �
 YES_WORDS = re.compile(r"\b(yes|yeah|yep|sure|ok(ay)?|go ahead|do it|start it)\b|(نعم|ايه|إيه|ايوه|أيوه|اكيد|أكيد|تمام|يلا|"
                        r"ابشر|أبشر|اوكي|ابدا|ابدأ|كمل)", re.I)
 
+# The caller's choice "a new one" after "add it to the running job, or start a new one?"
+NEW_CHOICE = re.compile(r"\b(new|start|replace|stop (it|that|the old))\b|جديد|جديدة|جديده|ابدأ|ابدا|وقفها|أوقفها|اوقفها|"
+                        r"بدلها|غيرها", re.I)
+
+# ... and "add it to the running job"
+ADD_CHOICE = re.compile(r"\b(add|both|same (job|one)|to it|as well)\b|أضف|اضف|ضيف|ضيفها|أضفها|اضفها|زيد|زيدها|معها|معاها|"
+                        r"نفس المهمة|نفس المهمه|الاثنين|الثنين", re.I)
+
+
+def _sent_this_turn(c: dict, task_id: str, heard: str | None) -> bool:
+    """These words of the caller's turn already went to this job (user 16 Dec: "وأبي أعرف كم عدد سكان جدة" went
+    once with tell_agent and again with start_task, so the agent read it twice)."""
+    s = c.get("sent_turn")
+    return bool(heard and heard.strip()) and bool(s) and s[0] == task_id and s[1] == heard.strip() and _clock() - s[2] < 90
+
+
+def _mark_sent(c: dict, task_id: str, heard: str | None) -> None:
+    if heard and heard.strip():
+        with _calls_lock:
+            c["sent_turn"] = (task_id, heard.strip(), _clock())
+
+
+def _only_a_choice(heard: str | None) -> bool:
+    """Only "add it", "a new one" or "yes" (one or two words): a reply to a question, never words for the agent
+    (user 16 Dec: "ضيفه" went to the agent as an instruction and it stopped to ask what it meant)."""
+    heard = (heard or "").strip()
+    return 0 < len(_words(heard)) <= 2 and len(heard) <= 25 and bool(
+        ADD_CHOICE.search(heard) or NEW_CHOICE.search(heard) or YES_WORDS.search(heard))
+
+
+ALREADY_ADDED = ("These words already went to the running job on this turn: never send them again, and never ask "
+                 "the caller whether to add them or start a new job. Say in a few words that it is added and the "
+                 "agent is on it.")
+
 
 def _words(text: str) -> list[str]:
     """The main words of a text: lower case, Arabic letters made plain, "ال" taken off, small words left out."""
@@ -391,9 +425,10 @@ def _grounded_request(ctx, c: dict, request: str) -> str:
     offer = c.get("offer")
     if not heard:
         return request   # no words to check against (a typed test turn)
-    if offer and YES_WORDS.search(heard) and len(_words(heard)) <= 4 and (
+    if offer and (YES_WORDS.search(heard) or NEW_CHOICE.search(heard)) and len(_words(heard)) <= 4 and (
             _shared(request, offer) or _shared(offer, request)):
         c["offer"] = None
+        c["from_offer"] = True   # a yes (or "a new one") to the job offered before: that job's own words are used
         return offer
     if CONTINUE.match(heard):
         last = None
@@ -473,7 +508,7 @@ def _tools():
             pending = db.pending_interaction(t["id"]) if _active(t) else None
             out: dict[str, Any] = {
                 "job": _one_line(t["request"], 300),
-                "status": t["status"] + (" (paused)" if t.get("pause_requested") else ""),
+                "status": t["status"] + (" (paused)" if (t.get("paused") or t.get("pause_requested")) else ""),
                 # One truth from the task store: "finished" (it ended) is not "succeeded" (it worked).
                 "state": v["state"], "finished": v["finished"], "succeeded": v["succeeded"],
                 "partly_done": v["partly_done"],
@@ -528,19 +563,25 @@ def _tools():
 
     @tool(description="Start a new job for the web agent, which works in a real browser (search, open a site, "
                       "compare, read, fill a form). Give the caller's whole request, in their words and language. "
-                      "Call it for every new job, even when you think a job is running: if one still runs, it is "
-                      "stopped and the new one starts. Words that change or add to the running job go with "
-                      "tell_agent instead. Never call it for the caller's answer to the agent's question (a name, "
+                      "Call it for every new job, even when you think a job is running: our server decides. Words "
+                      "for the running job go to it (it keeps its plan); a clearly new job stops the old one; when "
+                      "it is not clear, you are told to ask the caller first. Words that change or add to the "
+                      "running job go with tell_agent. Never call it for the caller's answer to the agent's question (a name, "
                       "an email, a date, a choice): that goes with tell_agent, or our server already passed it.",
           progress="starting", timeout_s=10, on_interrupt="finish")
     def start_task(ctx: CallContext,
                    request: Annotated[str, Field(min_length=3, max_length=1500,
-                                                 description="The caller's request, complete, as they said it.")]) -> dict:
+                                                 description="The caller's request, complete, as they said it.")],
+                   replace: Annotated[bool, Field(description="True only after you asked the caller and they chose to "
+                                                              "stop the running job and start this new one.")] = False
+                   ) -> dict:
         api = _api()
         with _as_caller(ctx.caller.subject):
             c = _call(ctx)
             running = _current_task(ctx)
-            if not _active(running):
+            if not _active(running) or db.cancel_requested(running["id"]):
+                # A job asked to stop (stop_task just now) is not "the running job" any more (user 16 Dec call: stop,
+                # then "search Lenovo laptops on Amazon" was asked "add or new?" again and again)
                 running = None
             elif (pending := db.pending_interaction(running["id"])) is not None:
                 _note("start_task", ctx, f"refused, the running job waits for {pending['kind']}")
@@ -562,36 +603,51 @@ def _tools():
                                         "note": "The caller's words already went to the running job as the answer to "
                                                 "its question. Never ask for its link: the job runs from the chat. "
                                                 "Confirm in a few words, or call task_status for its next question."})
-            elif (re.search(r"https?://", _first_request(running)) and not re.search(r"https?://|www\.", request)
-                  and len(_words(request)) <= 8):
-                # A short line while a job runs is about that job, not a new one (never ask for a link it already has)
-                _note("start_task", ctx, "refused, a job runs and this is no new job: " + _one_line(request, 120))
-                raise ToolError("A job is running from the chat: " + _one_line(_first_request(running), 160) + ". The "
-                                "agent already has its link. If these words answer or change it, use tell_agent; call "
-                                "task_status to see its question. Never ask the caller for the link. Only if they "
-                                "clearly want a different job, stop this one with stop_task first.")
             try:
+                c["from_offer"] = False
                 job = _grounded_request(ctx, c, request)
             except ToolError as exc:
                 _note("start_task", ctx, f"refused: {_one_line(request, 120)} -> {_one_line(str(exc), 160)}")
                 raise
             hint = _and_hint(ctx.heard, c)
-            text = job if job is not request else _with_heard(request, ctx.heard) + hint
-            if running and hint and not _has_answer(running["id"]):
-                # "طيب، وجدة؟" while the Riyadh weather still runs: Jeddah too, in the same job (scenario 1 Dec: it
-                # replaced a job that had worked 70 s)
-                try:
-                    api.say(running["id"], api.SayIn(text=(_with_heard(request, ctx.heard) + hint)[:1000]))
-                except HTTPException as exc:
-                    raise ToolError(_http_detail(exc)) from exc
-                _note("start_task", ctx, f"added to the running job {running['id']}: {_one_line(request, 120)}")
-                return {"started": False, "added_to_running_job": _one_line(_first_request(running), 160),
-                        "note": "A short follow-up: it was added to the running job, which now does both. Say so in "
-                                "one short sentence."}
-            # The caller moved on: their newest job wins, the old one stops at its next step. A job that has
-            # already written its answer (it only checks it now) ends by itself (scenario 1 Dec: the Riyadh
-            # weather, told a moment before, was cancelled in its last check).
+            text = job if c.get("from_offer") else _with_heard(request, ctx.heard) + hint
+            # A job that has already written its answer (it only checks it now) ends by itself (scenario 1 Dec: the
+            # Riyadh weather, told a moment before, was cancelled in its last check).
             finishing = bool(running) and _has_answer(running["id"])
+            confirmed = bool(running) and replace and c.get("asked_replace") == running["id"]
+            if running and not finishing and not confirmed and _sent_this_turn(c, running["id"], ctx.heard):
+                _note("start_task", ctx, f"already sent to {running['id']} on this turn")
+                return _with_news(ctx, {"started": False, "added_to_running_job": _one_line(_first_request(running), 160),
+                                        "note": ALREADY_ADDED})
+            if running and not finishing and not confirmed:
+                # Code decides, not the talker (user 16 Dec: a change started a new job, so the plan was dropped and
+                # Edge restarted): words for the running job go to it, and it keeps its plan and its browser.
+                from webagent import followup
+                kind = followup.classify(ctx.heard or request, _first_request(running))
+                if kind == "change":
+                    try:
+                        api.say(running["id"], api.SayIn(text=text[:1000]))
+                    except HTTPException as exc:
+                        raise ToolError(_http_detail(exc)) from exc
+                    _mark_sent(c, running["id"], ctx.heard)
+                    _note("start_task", ctx, f"added to the running job {running['id']}: {_one_line(request, 120)}")
+                    return _with_news(ctx, {"started": False,
+                                            "added_to_running_job": _one_line(_first_request(running), 160),
+                                            "note": "Done: these words belong to the running job, so they went to it "
+                                                    "(it keeps its plan and its browser). Do not ask the caller "
+                                                    "whether to add them or start a new job: it is decided. Say in "
+                                                    "one short sentence that it is added."})
+                if kind == "unclear":
+                    with _calls_lock:
+                        c["offer"], c["asked_replace"] = request, running["id"]
+                    _note("start_task", ctx, f"asked first, a job runs: {_one_line(request, 120)}")
+                    raise ToolError("A job is running: " + _one_line(_first_request(running), 160) + ". It is not "
+                                    "clear whether these words are for it or for a new job. Ask the caller in one "
+                                    "short question: add this to the running job, or stop it and start a new one? "
+                                    "If they say add, pass their words with tell_agent. If they say new, call "
+                                    "start_task again with the same request and replace=true. Never stop the job "
+                                    "yourself.")
+            # The caller moved on to a clearly new job: their newest job wins, the old one stops at its next step.
             if running and not finishing:
                 try:
                     api.cancel(running["id"])
@@ -638,6 +694,17 @@ def _tools():
             pending = db.pending_interaction(t["id"])
             if pending and pending["kind"] == "approval":
                 raise ToolError("The agent waits for an approval: use approve_step or decline_step.")
+            offered = bool(c.get("offer")) and c.get("asked_replace") == t["id"]
+            if not pending and _sent_this_turn(c, t["id"], ctx.heard):
+                _note("tell_agent", ctx, f"already sent to {t['id']} on this turn")
+                return _with_news(ctx, {"told": True, "note": ALREADY_ADDED})
+            if not pending and not offered and _only_a_choice(ctx.heard or message):
+                _note("tell_agent", ctx, "not passed, only a choice word with nothing to choose: "
+                      + _one_line(message, 60))
+                return _with_news(ctx, {"told": False, "note": "Nothing waits for this choice: the caller's words "
+                                                               "before are already with the running job. Say in a few "
+                                                               "words that the agent is on it. Never pass \"add\", "
+                                                               "\"yes\" or \"new\" to the agent."})
             if _given_before(t, message, ctx.heard):
                 # Local 9 Dec: the caller said "صحيح" to the email read-back; the talker passed the NAME again
                 # ("سيف جمال"), the agent took it as new words and clicked "Sign in" instead of filling the form.
@@ -688,6 +755,13 @@ def _tools():
                     _note("tell_agent", ctx, f"{out['status']}: " + _one_line(message, 120))
                     return _with_news(ctx, _talker_result(out, _call(ctx)))
             text = _with_heard(message, ctx.heard)[:1000]
+            if (not pending and c.get("offer") and c.get("asked_replace") == t["id"]
+                    and ADD_CHOICE.search(ctx.heard or message)):
+                # The caller chose "add it to the running job": the offered request is a second part of this job
+                from webagent.followup import as_addition
+                text = as_addition(c["offer"])[:1000]
+                with _calls_lock:
+                    c["offer"] = c["asked_replace"] = None
             try:
                 r = api.say(t["id"], api.SayIn(text=text))
             except HTTPException as exc:
@@ -699,6 +773,8 @@ def _tools():
                 relayed.add(text.strip())
                 if len(relayed) > 200:
                     relayed.pop()
+            if not pending:
+                _mark_sent(c, t["id"], ctx.heard)
             _note("tell_agent", ctx, f"told {t['id']}: {_one_line(message, 120)}")
             return _with_news(ctx, {"told": True, "as": r.get("as")})
 
@@ -841,15 +917,19 @@ one short sentence that the agent has started. Do not ask for details the agent 
 request in the caller's own words and language. Start only what the caller asks for now: never start a job from \
 earlier in the call by yourself. If their words hold no clear job ("continue", "ok", words for someone else in the \
 room), ask what they want.
-- A new, different job while one runs: the caller has moved on. Call start_task at once (it stops the old job and \
-starts the new one), then say both in one short sentence. Do not ask first, and never decide from memory that a \
-job is still running: jobs end while you talk, and only the tools know. Words that change or add to the running \
-job ("and Jeddah too", "the cheaper one") go with tell_agent.
+- A request while a job runs: call start_task and let our server decide (never decide from memory that a job is \
+still running: jobs end while you talk, and only the tools know). Words for the running job go to it and it keeps \
+its plan and its browser (added_to_running_job: say so in one short sentence). A clearly new job stops the old one \
+(say both in one short sentence). When it is not clear, the tool tells you to ask "add it to the running job, or \
+start a new one?": ask exactly that, then pass their words with tell_agent (add) or call start_task again with \
+replace=true (new). Never ask that question unless a tool told you to just now. Never use replace=true unless the \
+caller chose a new job just now. Words that change or add to the running job ("and Jeddah too", "the cheaper \
+one") also go with start_task: call ONE tool per caller turn, never start_task and tell_agent for the same words.
 - Keep the caller's key words: what they ask about (weather stays weather, "النشرة الجوية" and "الطقس" are the \
 weather, never prices) and every place name, exactly as heard. If a word looks misheard or does not fit what they \
 asked before, do not guess a different job: ask in one short question ("تقصد الطقس في الرياض؟").
-- "No, I mean ..." or the same request said again in other words while a job runs means the running job is wrong: \
-call start_task with the corrected job at once (it stops the wrong one).
+- "No, I mean ..." while a job runs is a correction for the running job: pass it with tell_agent (the agent \
+changes course and keeps what it already did).
 - A short follow-up ("and Jeddah?", "طيب وجدة؟") asks the same thing as the last job for the new name: write the \
 whole job ("the weather in Jeddah now"). In Arabic a "و" joined to the start of a name usually means "and": after a \
 question about Riyadh, "وجدة" is "and Jeddah", not the city Oujda.
@@ -950,10 +1030,11 @@ def _join_keys() -> None:
 
 
 def hearing_provider() -> str:
-    """Who hears the caller: ElevenLabs Scribe v3 when its key is set (as before: it hears Saudi Arabic best), else
-    Groq Whisper."""
-    eleven = bool(os.environ.get("T2V_ELEVENLABS__API_KEY") or os.environ.get("T2V_ELEVENLABS__API_KEY_FILE"))
-    return "elevenlabs" if eleven else "groq"
+    """Who hears the caller: Groq Whisper (user 16 Dec: "use just Groq for speech to text and text to speech").
+    ElevenLabs Scribe only when chosen by name (WA_VOICE_HEAR=elevenlabs or T2V_STT__PROVIDER), even if its key is
+    set."""
+    chosen = (os.environ.get("T2V_STT__PROVIDER") or os.environ.get("WA_VOICE_HEAR") or "groq").strip().lower()
+    return "elevenlabs" if chosen == "elevenlabs" else "groq"
 
 
 VOCABULARY = ("Google Form", "Gmail", "Hotmail", "Outlook", "Yahoo", "at", "dot com", "Single", "Married", "Divorced",
@@ -979,8 +1060,8 @@ def make_settings():
     # ElevenLabs key (8 Dec: "the voice meant to be with Groq"). Hearing stays as it was (8 Dec: "keep transcription
     # as it is"): ElevenLabs Scribe v3 with its key, Groq Whisper without. T2V_STT__PROVIDER / T2V_TTS__PROVIDER
     # still choose another provider.
-    if hearing_provider() == "groq" and not os.environ.get("T2V_STT__PROVIDER"):
-        values["stt"] = {"provider": "groq"}
+    if not os.environ.get("T2V_STT__PROVIDER"):
+        values["stt"] = {"provider": hearing_provider()}
     if not os.environ.get("T2V_STT__LIVE_LANGUAGE"):
         # Hosted 8 Dec: the call started in English (the chat's last line was English) while the caller spoke Arabic,
         # so it heard Arabic as English and answered in both. Scribe v3 reports the language it heard: "hinted" hears
@@ -998,6 +1079,9 @@ def make_settings():
         # answer ("what can you do?") ran out in the middle and the voice said "sorry, the answer was cut". 2048
         # gives it room; a short answer is as fast as before (it stops when it is done, not at the limit).
         values["llm"] = {"max_output_tokens": 2048}
+    if not os.environ.get("T2V_LLM__MODEL") and not os.environ.get("T2V_LLM__PROVIDER"):
+        # The talker thinks with the agent's own Groq model (user 16 Dec: "Groq provider and same LLM").
+        values.setdefault("llm", {}).update(provider="groq", model=settings.model)
     if not any(k.startswith("T2V_GUARD__") for k in os.environ):
         # Local 8 Dec: the talker wrote its tool call as text ("<action tool=\"tell_agent\">{...}") instead of calling
         # the tool. It was spoken, shown in the chat, and the caller's correction (4 years, not 40) never reached the

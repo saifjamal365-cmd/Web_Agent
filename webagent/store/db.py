@@ -70,6 +70,9 @@ class Task(Base):
     takeover: Mapped[str | None] = mapped_column(String(12), nullable=True)
     # The live browser's size the person picked ("900p", see browser.session.DISPLAY_SIZES). None: the default.
     display: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    # What the task had done when it ended or stopped (its plan, notes, the person's answers and words, its last
+    # page), so the next message in the chat goes on from there (user 16 Dec: a new message dropped the whole plan).
+    handover: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -262,7 +265,7 @@ def task_dict(t: Task) -> dict:
         "status": t.status, "answer": t.answer, "sources": t.sources or [], "plan": t.plan or [],
         "error": t.error, "paused": bool(t.pause_requested), "steps_count": t.steps_count, "tokens": t.tokens, "current_url": t.current_url,
         "watch_id": t.watch_id, "source": t.source or ("watch" if t.watch_id else "user"),
-        "user_id": t.user_id, "takeover": t.takeover, "display": t.display,
+        "user_id": t.user_id, "takeover": t.takeover, "display": t.display, "handover": t.handover or None,
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "updated_at": t.updated_at.isoformat() if t.updated_at else None,
         "finished_at": t.finished_at.isoformat() if t.finished_at else None,
@@ -425,6 +428,17 @@ def conversation_history(conversation_id: str, before_task: str, limit: int = 5)
                                 Task.status.in_(FINAL + WAITING))
              .order_by(Task.created_at.desc()).limit(limit))
         rows = [task_dict(t) for t in s.scalars(q)]
+    return list(reversed(rows))
+
+
+def older_requests(conversation_id: str, before_task: str, skip: int = 5, limit: int = 10) -> list[dict]:
+    """The chat's messages before the last `skip` ones (newest first in the database), oldest first: what was asked
+    and how it ended, for a short summary of the older part of a long chat."""
+    with session() as s:
+        q = (select(Task.request, Task.status).where(Task.conversation_id == conversation_id, Task.id != before_task,
+                                                     Task.status.in_(FINAL + WAITING))
+             .order_by(Task.created_at.desc()).offset(skip).limit(limit))
+        rows = [{"request": r, "status": st} for r, st in s.execute(q)]
     return list(reversed(rows))
 
 

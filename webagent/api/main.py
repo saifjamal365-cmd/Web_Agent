@@ -281,7 +281,9 @@ def reply(task_id: str, body: ReplyIn) -> dict:
 
 
 def _continue_if_parked(task_id: str) -> None:
-    """The task gave its browser back while it waited: queue it again to continue from its checkpoint."""
+    """An answer ends a pause (17 Dec: approved on the page after "wait", the job did the step and then stood still).
+    A task that gave its browser back while it waited is queued again, to go on from its checkpoint."""
+    db.update_task(task_id, pause_requested=False)
     last = db.last_interaction(task_id)
     if last and last["parked"]:
         db.update_task(task_id, status="queued")
@@ -467,7 +469,7 @@ def retry_task(task_id: str) -> dict:
     t = _task_or_404(task_id)
     if t["status"] in db.ACTIVE:
         raise HTTPException(409, STILL_RUNNING)
-    return create_task(NewTask(request=t["request"], conversation_id=t["conversation_id"]))
+    return _start_task(t["request"], t["conversation_id"], None)   # begun on a call, it may be longer than the form takes
 
 
 # ---------------------------------------------------------------- the live voice call (webagent/talker)

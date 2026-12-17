@@ -406,10 +406,11 @@ def has_instructions(task_id: str) -> bool:
 
 
 def instructions(task_id: str) -> list[dict]:
-    """Everything the person said while the task ran, oldest first, read by the agent or not."""
+    """Everything the person said while the task ran, oldest first, read by the agent (`taken`) or not."""
     with session() as s:
-        q = select(Instruction.id, Instruction.text).where(Instruction.task_id == task_id).order_by(Instruction.id)
-        return [{"id": i, "text": text_} for i, text_ in s.execute(q)]
+        q = (select(Instruction.id, Instruction.text, Instruction.taken_at).where(Instruction.task_id == task_id)
+             .order_by(Instruction.id))
+        return [{"id": i, "text": text_, "taken": at is not None} for i, text_, at in s.execute(q)]
 
 
 def take_instructions(task_id: str) -> list[str]:

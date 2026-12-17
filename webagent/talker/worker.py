@@ -33,7 +33,8 @@ ENDED: Final = "no job is under way: it has ended"
 _CRASHED = "The task stopped because of an internal error."   # runner.run_task: its `error` is a Python one
 _STOPPED = "Cancelled by the person."
 _BY_HAND = "The model wrote its final answer as text"   # the graph's own note on a step, nothing to say aloud
-_CHECKED = re.compile(r"\s*\(Note: (?:the automatic check was not|this answer could not be checked).*\Z", re.S)   # graph.check's
+_CHECKED = re.compile(r"\s*\(Note: (?:not checked fully|the automatic check was not|this answer could not be checked).*\Z", re.S)   # graph.check's
+_LATE = '(NOT done, since they said it just as the work ended: "{}". Say so, and that you can do it now.)'
 _PART, _NOT_DONE = "(It may not be all they asked for.)", "(It was not done.)"
 
 
@@ -60,8 +61,8 @@ class WebAgentWorker:
         self._listeners: list[Listener] = []
         self._begun: set[str] = set()     # jobs begun here
         self._seen: set[str] = set()      # jobs whose "started" was told, or that were over when first seen
-        self._words: dict[int, StepWords] = {}              # by the interaction's id
-        self._wording: dict[int, asyncio.Task[None]] = {}
+        self._words: dict[tuple[int, str], StepWords] = {}              # by the interaction's id
+        self._wording: dict[tuple[int, str], asyncio.Task[None]] = {}
         self._steps: tuple[str, int, list[dict]] = ("", -1, [])   # the last steps read: (job, how many, they)
         self._looking = asyncio.Lock()    # an older look must not be applied after a newer one
 
@@ -226,15 +227,18 @@ class WebAgentWorker:
         steps = self._steps_of(task)
         told = [(s["n"], s["ok"], _line(s["why"])) for s in steps if s["node"] == "act" and s["tool"] != "model"
                 and _line(s["why"]) and not s["why"].startswith(_BY_HAND)]
-        said = tuple((i["id"], _own_words(i["text"])) for i in db.instructions(task["id"]) if not _ours(i["text"]))
+        told_it = [i for i in db.instructions(task["id"]) if not _ours(i["text"])]
+        said = tuple((i["id"], _own_words(i["text"])) for i in told_it)
+        # Passed on as the job was finishing, so the agent never read them: no one may take its result for their answer
+        late = [_own_words(i["text"]) for i in told_it if not i["taken"]] if state in ("done", "failed") else []
         pending = None if over else db.pending_interaction(task["id"])
         asked = self._open(pending) if pending else None
         if asked is not None and state == "working":
             state = "waiting"
         done = told if over else told[:-1]
-        now = Snapshot(state=state, goal=_goal(task, [words for _, words in said]),
+        now = Snapshot(state=state, goal=_goal(task, [words for _, words in said if words not in late]),
                        steps=tuple(why for _, ok, why in done if ok), current="" if over or not told else told[-1][2],
-                       open=asked, result=_result(task) if over else "", notes=_notes(task) if over else (),
+                       open=asked, result=_result(task, late) if over else "", notes=_notes(task) if over else (),
                        seconds=_seconds(task, over))
         return _Job(id=task["id"], now=now, steps=tuple((n, why) for n, _, why in told), said=said,
                     paused=state == "paused", unworded=pending if pending and asked is None else None)
@@ -251,7 +255,7 @@ class WebAgentWorker:
             asked = question_of(pending)
             return Open(number=pending["id"], kind="question", text=asked["say"] or pending["message"],
                         options=tuple(asked["choices"]))
-        words = self._words.get(pending["id"])
+        words = self._words.get(_key(pending))
         if words is None:
             return None
         return Open(number=pending["id"], kind="step", text=words.en, text_ar=words.ar, pays=words.pays)
@@ -309,21 +313,26 @@ class WebAgentWorker:
     def _word(self, job: _Job) -> None:
         """Have the open approval worded, once; the look after that opens it."""
         pending = job.unworded
-        if pending is not None and pending["id"] not in self._wording:
-            self._wording[pending["id"]] = asyncio.create_task(self._put_in_words(pending))
+        if pending is not None and _key(pending) not in self._wording:
+            self._wording[_key(pending)] = asyncio.create_task(self._put_in_words(pending))
 
     async def _put_in_words(self, pending: dict) -> None:
         try:
             words = await asyncio.wait_for(asyncio.to_thread(word, pending, self._model), LIMIT_S)
         except TimeoutError:
             words = raw(pending)
-        self._words[pending["id"]] = words
+        self._words[_key(pending)] = words
 
     def _emit(self, kind: EventKind, text: str = "", *, ref: int | None = None) -> None:
         event = WorkerEvent(number=len(self._events) + 1, kind=kind, text=text, ref=ref)
         self._events.append(event)
         for listener in self._listeners:
             listener(event)
+
+
+def _key(pending: dict) -> tuple[int, str]:
+    """An approval's own name: SQLite gives a deleted one's number again, and its words are not this one's."""
+    return pending["id"], str(pending["created_at"])
 
 
 def _state(task: dict) -> JobState:
@@ -365,13 +374,15 @@ def _notes(task: dict) -> tuple[str, ...]:
     return tuple(line for line in (re.sub(r"[\s()]+$", "", _line(note)) for note in noted) if line)
 
 
-def _result(task: dict) -> str:
+def _result(task: dict, late: list[str]) -> str:
     """The answer as it can be said, whole up to `MOST_RESULT` characters, after a word that it may not be all. What its
     checker found wrong is for the page alone: told that the answer "lacks details", the talker made them up (live 17
     Dec, a price trend). Only a job with no answer says why."""
     answer, error = _said(_CHECKED.sub("", task["answer"] or "")), _said(task["error"])
     if answer == _STOPPED:
         return ""
+    if late:
+        answer = f"{_LATE.format(' '.join(late)[:200])} {answer or error}"
     missing = error if task["status"] in ("partial", "failed") and error != answer and answer != _CRASHED else ""
     if missing and answer:
         answer = f"{_PART if task['status'] == 'partial' else _NOT_DONE} {answer}"

@@ -413,6 +413,8 @@ async function api(path, opts = {}) {
 // The person's own words only: the voice adds what it understood for the agent ("(The talker understood: ...)",
 // "(The voice assistant understood: ...)") and the links they gave earlier, which the chat does not show (user 8 Dec:
 // keep what I said).
+// The edit box keeps the links given on a call: the edited words replace the message, and its links would go with it.
+const toEdit = s => String(s || "").split(/\s*\(The (?:talker|voice assistant) understood: /)[0].split("\n(A short follow-up")[0];
 const spokenOnly = s => String(s || "").split(/\s*\(The (?:talker|voice assistant) understood: /)[0].split("\n(A short follow-up")[0].split(/\s*Links the person gave: /)[0];
 const esc = s => (s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 // Links read like a person wrote them: [label](address) shows the label, and a bare address shows its short form
@@ -575,14 +577,14 @@ function renderChat() {
       : t.status === "waiting_user" ? (detail && detail.id === t.id && detail.pending && detail.pending.message
           ? `<span class="ans" dir="auto">${richText(detail.pending.message)}</span><div class="meta">Answer in the chat box below.</div>`
           : "<b>The agent asks you a question.</b> Answer in the chat box below.")
-      : t.status === "waiting_approval" ? "<b>Needs your OK.</b> Decide in the yellow box below, or write yes or what to change in the chat box." + nowLine(t)
+      : t.status === "waiting_approval" ? (callHere() ? "<b>Needs your OK.</b> Press Approve in the yellow box below, or say yes aloud." : "<b>Needs your OK.</b> Decide in the yellow box below, or write yes or what to change in the chat box.") + nowLine(t)
       : t.status === "paused" ? "<b>Paused.</b> Tell it what to do, or press Continue."
       : "Working on it…" + nowLine(t);
     const src = (t.sources || []).length ? `<div class="meta">Sources: ${(t.sources).map(s => linkify(s)).join(" · ")}</div>` : "";
     const meta = `<div class="meta">${t.steps_count} steps${t.tokens ? " · " + t.tokens.toLocaleString() + " tokens" : ""}</div>`;
     const done = FINAL_ST.includes(t.status);
     const user = MSG.edit === t.id
-      ? `<div class="editbox"><textarea id="edittext" dir="auto" maxlength="2000" aria-label="Edit your message">${esc(spokenOnly(t.request))}</textarea>
+      ? `<div class="editbox"><textarea id="edittext" dir="auto" maxlength="2000" aria-label="Edit your message">${esc(toEdit(t.request))}</textarea>
          <div class="row2"><span class="note">The agent does it again with the new words. This answer is replaced.</span>
          <button class="btn ghost small" data-editcancel>Cancel</button><button class="btn small" data-editsave="${t.id}">Save &amp; ask again</button></div></div>`
       : `<div class="msg user" dir="auto">${esc(spokenOnly(t.request))}</div>` + (!done ? "" : MSG.confirm === t.id
@@ -1139,6 +1141,7 @@ const AR = t => /[؀-ۿ]/.test(t || "");
 const CALL_STATE = {listening: "Listening…", thinking: "Thinking…", speaking: "Speaking…",
                     confirming: "Waiting for your yes or no…"};
 const CALL_ENDED = {idle: "The call ended: nobody spoke for a while.", max_call: "The call ended: it reached the longest time a call may last.",
+                    microphone: "The call ended: the microphone was disconnected.",
                     transport: "The call was cut: the connection was lost."};
 let CALL = null;           // the one call, from the press that starts it to its end
 let callNote = "";         // why a call did not start or how it ended, until you press OK
@@ -1188,7 +1191,7 @@ async function callStart(chat) {
         unduck: on(() => { c.hearing = false; }),
         caption: on(x => callCaption(c, x)),
         notice: on(x => { if (x.kind !== "ended") c.reply = {id: null, said: {0: x.text}}; }),
-        ended: x => callOver(c, x.reason),
+        ended: x => callOver(c, x.reason === "hangup" ? "microphone" : x.reason),   // a hangup of ours has let go of it already
       },
     });
     if (CALL !== c) { client.hangup(); return; }   // ended while it was still connecting
@@ -1361,6 +1364,7 @@ async function checkAuth() {
   return true;
 }
 function showAuth(mode) {
+  if (CALL) callOver(CALL, "hangup");   // signed out: the call is not the next person's
   if (mode) authMode = mode;
   const only = !!(authInfo && authInfo.email_only);   // testing: the email alone, no password
   if (only) authMode = "in";

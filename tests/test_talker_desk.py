@@ -2,6 +2,7 @@
 counts as told, when an order goes and with which words and links, and whole calls in text, where the talker, its tools
 and the output guard are the real ones."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from webagent.talker.desks import Desks  # noqa: E402
 from webagent.talker.numbers import spoken  # noqa: E402
 from webagent.talker.orders import STOPPED  # noqa: E402
 from webagent.talker.shapes import RefusedError, Snapshot  # noqa: E402
-from webagent.talker.tools import STOP, THANKS, WELCOME, WHEN, statements  # noqa: E402
+from webagent.talker.tools import STOP, THANKS, WELCOME, WHEN, desk_tools, statements  # noqa: E402
 from webagent.talker.words import READING, as_said, carried, with_links  # noqa: E402
 
 LONG = [Step(f"Reading page {n}", 30) for n in range(1, 8)]
@@ -129,6 +130,8 @@ async def test_a_call_that_begins_later_is_told_what_it_missed_and_the_next_one_
     ("under four thousand riyals", "Under 40,000 SAR", False),
     ("zero five five one two three", "055123", True),
     ("the cheaper", "The cheaper one", True),
+    ("after it", "A hotel in Jeddah under 500 riyals", True),   # the number is of what they said before
+    ("no, the second one", "The HP at 3,199", True),
 ])
 def test_a_reading_with_a_number_they_never_said_stays_behind(heard, reading, goes):
     assert (READING in carried("both", heard, reading)) is goes
@@ -309,7 +312,7 @@ async def test_a_job_beside_one_changes_nothing_until_they_chose_and_then_begins
     await scene.answered(await scene.ended("what is the dollar rate"), "Instead of it, or after it?")
     assert scene.worker.snapshot().state == "working" and scene.desk.jobs.next_up is None
     assert "choose_job" in scene.board("After it.")
-    await scene.desk.choose(scene.ctx("After it."), "after")
+    await scene.desk.choose(scene.ctx("After it."), "both", "after", "")
     await scene.ended("After it.")
     waits = scene.desk.jobs.next_up
     assert as_said(waits) == "what is the dollar rate" and "The dollar rate)" in waits
@@ -341,6 +344,65 @@ def test_a_job_they_were_asked_about_begins_by_itself_when_the_other_ends(which,
             assert call.state == ends and call.worker.task_id == begun   # never begun twice
             assert call.desk.jobs.next_up is None
     asyncio.run(go())
+
+
+def test_a_job_that_once_began_by_itself_can_be_asked_for_again():
+    async def go():
+        orders = {**START, "the weather": ("start_task", {"message": "the weather"})}
+        async with DeskCall([Step("Opening the shop", 20), Finish(RESULT)], [Finish("It is hot.")],
+                            [Finish("It is cold.")], orders=orders) as call:
+            await call.user(FIND)
+            await call.user("the weather")
+            await call.advance(50)
+            assert call.told("It is hot.") == 1
+            await call.user("the weather")
+            await call.advance(20)
+            assert call.told("It is cold.") == 1
+    asyncio.run(go())
+
+
+def test_what_they_add_as_they_choose_goes_with_the_new_job():
+    async def go():
+        choice = "after it, but only direct ones"
+        orders = {**START, "flights to Dubai": ("start_task", {"message": "Find flights to Dubai"}),
+                  choice: ("choose_job", {"which": "after it", "also": "Only direct flights"})}
+        async with DeskCall([Step("Opening the shop", 60)], orders=orders) as call:
+            await call.user(FIND)
+            await call.user("flights to Dubai")
+            await call.user(choice)
+            await call.advance(1)
+            waits = call.desk.jobs.next_up
+            assert as_said(waits) == f"flights to Dubai\n{choice}"
+            assert waits.endswith("Find flights to Dubai. Also: Only direct flights)") and call.job.goal == FIND
+    asyncio.run(go())
+
+
+@in_a_loop
+async def test_an_order_is_never_for_the_job_after_the_one_they_meant():
+    scene = Scene([Finish("Found.")], LONG)
+    await scene.connect()
+    await scene.worker.start("compare laptops")
+    ctx = scene.ctx("cancel it")
+    await scene.desk.cancel(ctx, "current")
+    await scene.clock.advance(1)
+    await scene.worker.start("the weather")   # the first ended, and the next began, before their turn did
+    await scene.ended("cancel it")
+    assert scene.worker.snapshot().state == "working" and "the weather" in scene.worker.snapshot().goal
+
+
+@in_a_loop
+async def test_how_the_job_goes_tells_no_news_of_another():
+    scene = Scene([Finish("The lamp is 20 pounds.")], LONG)
+    await scene.connect()
+    await scene.worker.start("find a lamp")
+    scene.desk.jobs.next_up = "the weather"
+    scene.desk.bell.live = lambda _: None   # they are speaking: no turn of ours comes between
+    await scene.clock.advance(1)   # the first ended as they spoke, and the next has begun
+    assert "The lamp is 20 pounds." in scene.board("how is it going")
+    tool = next(t for t in desk_tools(SimpleNamespace(of=lambda ctx: scene.desk), "both") if t.name == "task_status")
+    await tool.function(scene.ctx("how is it going"))
+    await scene.answered(await scene.ended("how is it going"), "I am still on the weather.")
+    assert any("The lamp is 20 pounds." in item.text for item in scene.desk.bell.news.untold())
 
 
 def test_the_choice_about_a_second_job_is_asked_in_one_request():
@@ -474,6 +536,20 @@ def test_a_thanks_or_a_goodbye_ends_nothing(tool, language, thanks):
             assert WELCOME[language == "en"].split("،")[0].split("!")[0] in call.said
             await call.advance(40)
             assert call.told(RESULT) == 1
+    asyncio.run(go())
+
+
+def test_a_thanks_to_a_paused_job_never_promises_to_carry_on():
+    async def go():
+        orders = {**START, "stop": ("stop_task", {"they_said": STOP}),
+                  "that's all, thanks": ("stop_task", {"they_said": THANKS, "say": "Okay, I dropped it."})}
+        async with DeskCall(LONG, orders=orders) as call:
+            await call.user(FIND)
+            await call.user("stop")
+            await call.advance(6)
+            await call.user("that's all, thanks")
+            await call.advance(6)
+            assert call.state == "stopped" and "carry on, and tell you" not in call.said
     asyncio.run(go())
 
 

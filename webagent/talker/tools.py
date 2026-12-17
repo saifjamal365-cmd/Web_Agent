@@ -102,6 +102,13 @@ Choice = Annotated[
         )
     ),
 ]
+Also = Annotated[
+    str,
+    Field(
+        max_length=1500,
+        description='What they added about the new job as they chose ("after it, but only direct ones"), else leave it out.',
+    ),
+]
 Why = Annotated[
     Literal[
         "greeting or thanks",
@@ -258,8 +265,8 @@ def _start(desks: Desks, words: Words) -> Tool:
     return _order("start_task", description, worded)
 
 
-def _choose(desks: Desks) -> Tool:
-    async def chosen(ctx: CallContext, which: Choice, say: Spoken) -> ToolResult:
+def _choose(desks: Desks, words: Words) -> Tool:
+    async def chosen(ctx: CallContext, which: Choice, say: Spoken, also: Also = "") -> ToolResult:
         desk = desks.of(ctx)
         if not desk.turns.of(ctx.heard).offered:
             raise ToolError("No new job waits for a choice. For a new one: start_task.")
@@ -274,7 +281,7 @@ def _choose(desks: Desks) -> Tool:
             desk.ask_again()
             return _said(desk, ctx, {"status": "the new job is dropped"}, say)
         beside: Beside = "after" if which == "after it" else "replace"
-        return _said(desk, ctx, await desk.choose(ctx, beside), say)
+        return _said(desk, ctx, await desk.choose(ctx, words, beside, also), say)
 
     return _order(
         "choose_job",
@@ -370,9 +377,9 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
 
     async def cancelled(ctx: CallContext, they_said: Meant, say: Spoken, which: WhichField = "current") -> ToolResult:
         desk = desks.of(ctx)
-        if they_said == THANKS and desk.jobs.under_way is not None:
-            return goes_on(ctx)
         job = desk.jobs.under_way
+        if they_said == THANKS and job is not None and job.state != "paused":   # "no, thanks" to a paused one drops it
+            return goes_on(ctx)
         if job is not None and job.state != "paused" and (they_said == STOP or only_stop(ctx.heard)):
             answer = await desk.control(ctx, "pause")
             return _said(desk, ctx, answer, PAUSED[ctx.language == "en"], asks=True)
@@ -388,7 +395,8 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
 
     async def paused(ctx: CallContext, they_said: Meant, say: SpokenChoice) -> ToolResult:
         desk = desks.of(ctx)
-        if they_said == THANKS and desk.jobs.under_way is not None:
+        job = desk.jobs.under_way
+        if they_said == THANKS and job is not None and job.state != "paused":
             return goes_on(ctx)
         return _said(desk, ctx, await desk.control(ctx, "pause"), say, asks=True)
 
@@ -411,7 +419,10 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
         return ToolResult(data={"status": "said"}, say=say.strip() or None)
 
     async def status_now(ctx: CallContext) -> Answer:
-        job = desks.of(ctx).worker.snapshot()
+        desk = desks.of(ctx)
+        job = desk.worker.snapshot()
+        if job is not None and not job.over:
+            desk.only_said(ctx)   # it tells how this job goes: the end of the one before is still to be told
         return {"status": status(job), "now": MORE if job is not None and job.over else SPEAK}
 
     return [
@@ -426,7 +437,7 @@ def desk_tools(desks: Desks, words: Words) -> list[Tool | Action]:
             model_line=False,
         ),
         _start(desks, words),
-        _choose(desks),
+        _choose(desks, words),
         _carrying(
             desks,
             words,

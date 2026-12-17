@@ -514,7 +514,7 @@ def run_task(task_id: str, *, resume: bool = False, llm: LLM | None = None,
                 cmd = Command(resume={**last["answer"], "waited": waited})
                 ctx.resuming = True
                 resumed_with = last
-                if last["kind"] == "approval" and not last["answer"].get("withdrawn"):   # withdrawn: nothing to match
+                if last["kind"] == "approval":   # a withdrawn one too: else the step ran, with no yes, on what has its ref now
                     ctx.resume_key = (last["action"] or {}).get("key", "")
         else:
             if resume or (saved and saved.values):

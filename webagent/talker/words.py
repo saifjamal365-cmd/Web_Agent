@@ -50,9 +50,20 @@ def _another_number(heard: str, message: str) -> bool:
     """Whether the talker's reading holds a number the person did not say (live 17 Dec: "عيار واحد وعشرين" was read as
     22, and the web agent went by the reading). The digits of a phone number may be said one by one."""
     said = spoken(heard)
+    if not set(said) - {"1"}:   # "after it", "try that again": the number is of something said before
+        return False
     together = "".join(said)
     return any(number not in said and (len(number) < 3 or number not in together)
                for number in spoken(message) if number != "1")   # "one" counts nothing in "the cheaper one"
+
+
+def with_more(text: str, heard: str, also: str) -> str:
+    """The `text` of a new job that waited for their choice, and what they added to it as they chose, heard as `heard`
+    and worded by the talker as `also`."""
+    said, mark, reading = text.partition(READING)
+    if mark and not _another_number(heard, also):
+        reading = f"{reading[:-1]}. Also: {also.strip()})"
+    return f"{said}\n{heard.strip()}{mark}{reading}"
 
 
 def with_links(text: str, links: Iterable[str]) -> str:

@@ -115,7 +115,7 @@ class Desks:
         assert place is not None
         if not call.began:   # its CallStarted is still on its way
             self._begin(call, ctx.call_id)
-        elif place.desk.bell.call_id not in (None, ctx.call_id):
+        elif place.desk.bell.call_id != ctx.call_id:   # a newer call of this chat took it, and may be over
             raise ToolError(ELSEWHERE)
         return place
 

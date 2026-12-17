@@ -97,6 +97,7 @@ class Turns:
         """The talker reads the board for the turn `heard`, with the news `shown` on it."""
         turn = self.of(heard)
         turn.shown, turn.readings = frozenset(shown), turn.readings + 1
+        turn.sent_back = False  # once for each reply: an earlier one may have been thrown away unheard
         self._stop = None  # the talker's to answer
 
     def ended(self, heard: str, turn_id: int) -> None:
@@ -154,7 +155,7 @@ class Turns:
 
     def send_back(self, heard: str) -> bool:
         """Whether to send the talker's answer to the turn `heard` back to be thought over: once a
-        turn, since a second time would leave the person with no answer at all."""
+        reply, since a second time would leave the person with no answer at all."""
         turn = self.of(heard)
         first, turn.sent_back = not turn.sent_back, True
         return first

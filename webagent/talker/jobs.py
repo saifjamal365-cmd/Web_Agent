@@ -41,7 +41,11 @@ class Jobs:
             self.next_up = request
         else:
             waits, self.next_up = self.next_up, None  # still the one after the new one
-            await self._worker.stop()
+            try:
+                await self._worker.stop()
+            except RefusedError:   # it ended by itself this very moment
+                if self.under_way is not None:
+                    raise
             await self._start(request)
             self.next_up = waits
 

@@ -199,6 +199,56 @@ def test_the_result_is_words_and_the_checkers_reason_stays_on_the_page(chat):
     asyncio.run(go())
 
 
+def test_words_the_agent_never_read_are_not_told_as_done(chat):
+    """Passed on while the job was finishing: the old result was told as the answer to them."""
+    async def go():
+        tid = job(chat)
+        w = WebAgentWorker(chat, None)
+        await w.look()
+        db.add_instruction(tid, "under 2000")
+        db.take_instructions(tid)
+        db.add_instruction(tid, "only Lenovo")
+        db.update_task(tid, status="done", answer="The HP is 1,999.\n\n(Note: not checked fully: Open the next page.)")
+        await w.look()
+        job_ = w.snapshot()
+        assert "under 2000" in job_.goal and "Lenovo" not in job_.goal
+        assert job_.result.startswith("(NOT done") and '"only Lenovo"' in job_.result
+        assert job_.result.endswith("The HP is 1,999.")
+    asyncio.run(go())
+
+
+def test_a_number_used_again_never_lends_its_words_to_another_step(chat):
+    """SQLite gives a deleted approval's number to the next one: a payment was read out as "send the contact form"."""
+    async def go():
+        model = Words()
+        w = WebAgentWorker(chat, None, model=model)
+        tid = job(chat)
+        approval(tid)
+        while w.snapshot() is None or w.snapshot().open is None:
+            await w.look()
+            await asyncio.sleep(0.02)
+        assert not w.snapshot().open.pays
+        db.update_task(tid, status="cancelled")
+        main.delete_task(tid)
+        model.reply = {"en": "pay 900 SAR", "ar": "دفع 900 ريال", "pays": True}
+        approval(job(chat), 'Click button "Pay 900 SAR"')
+        for _ in range(50):
+            await w.look()
+            await asyncio.sleep(0.02)
+        assert w.snapshot().open.pays and "900" in w.snapshot().open.text
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("kind", ["approval", "question"])
+def test_an_answer_on_the_page_ends_a_pause(chat, kind):
+    """Approved on the page after "wait", the job did the step, then stood still until it was cancelled."""
+    tid = job(chat)
+    approval(tid) if kind == "approval" else db.open_interaction(tid, "question", "Which city?", {})
+    main.pause(tid)
+    main.approve(tid, main.Approval(approved=True)) if kind == "approval" else main.reply(tid, main.ReplyIn(text="Jeddah"))
+    assert not db.get_task(tid)["paused"]
+
+
 def test_a_failed_job_and_a_long_answer(chat):
     async def go():
         tid = job(chat)

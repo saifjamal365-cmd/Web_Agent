@@ -45,7 +45,7 @@ from webagent.talker.news import MOST_TRIES
 from webagent.talker.orders import PASSED_ON, STOPPED, Order, Orders
 from webagent.talker.shapes import Clock, MachineClock, Open, RefusedError, Worker, WorkerEvent
 from webagent.talker.turns import Turns
-from webagent.talker.words import Words, as_said, carried, only_stop, with_links
+from webagent.talker.words import Words, as_said, carried, only_stop, with_links, with_more
 
 OBSERVED: Final[tuple[type[Event], ...]] = (
     CallStarted,
@@ -177,7 +177,7 @@ class Desk:
     # From the worker
 
     def _happened(self, event: WorkerEvent) -> None:
-        if event.kind != "paused":
+        if event.kind not in ("paused", "step"):  # the step they stopped it in still ends
             self.bell.news.over("paused")  # it goes on, or is over
         if event.kind == "started":
             self.bell.job_began()
@@ -245,11 +245,16 @@ class Desk:
             heard = f"{offered}. {heard}"  # "after it" alone does not say what
         return await self._begin(ctx, message, carried(words, heard, message), beside)
 
-    async def choose(self, ctx: CallContext, beside: Beside) -> dict[str, JsonValue]:
-        """The new job they were asked about, begun as they chose, in the words it was asked in."""
+    async def choose(self, ctx: CallContext, words: Words, beside: Beside, also: str) -> dict[str, JsonValue]:
+        """The new job they were asked about, begun as they chose, in the words it was asked in, and with what they
+        added as they chose (`also`, "" for nothing)."""
         if self.offer_begun(ctx):
+            if also.strip():
+                return await self.change(ctx, words, also)
             return {"status": "it has begun already: the other job had ended"}
-        answer = await self._begin(ctx, "", self.turns.of(ctx.heard).offered, beside)
+        offered = self.turns.of(ctx.heard).offered
+        request = with_more(offered, self.turns.whole(ctx.heard), also) if also.strip() else offered
+        answer = await self._begin(ctx, "", request, beside, chosen=offered)
         if beside == "after":
             self.ask_again()
         return answer
@@ -259,15 +264,16 @@ class Desk:
         return bool(self._begun_offer) and self.turns.of(ctx.heard).offered == self._begun_offer
 
     async def _begin(
-        self, ctx: CallContext, message: str, request: str, beside: Beside
+        self, ctx: CallContext, message: str, request: str, beside: Beside, *, chosen: str = ""
     ) -> dict[str, JsonValue]:
+        """Begin `request`; `chosen`, the job they were asked about, when it is that one."""
         waits = self.jobs.next_up
         if self.jobs.under_way is not None and beside == "after" and waits is not None:
             raise ToolError(f'One job already waits: "{cut(waits, 100)}". Tell them.')
-        offered, request = request, self._with_links(ctx.heard, request)
+        request = self._with_links(ctx.heard, request)
 
         async def begin() -> None:
-            if offered != self._begun_offer:   # else the other job ended before this turn did
+            if not chosen or chosen != self._begun_offer:   # else the other job ended before this turn did
                 await self.jobs.begin(request, beside)
 
         return await self._order(ctx, "start_task", message, request, begin)
@@ -278,7 +284,19 @@ class Desk:
         job = self.jobs.under_way
         has = "" if job is None else f"{job.goal}\n{self.jobs.sent}"
         text = self._with_links(ctx.heard, carried(words, self.turns.whole(ctx.heard), message), has)
-        return await self._order(ctx, "change_task", message, text, lambda: self.jobs.change(text))
+        send = self._of_this_job(lambda: self.jobs.change(text))
+        return await self._order(ctx, "change_task", message, text, send)
+
+    def _of_this_job(self, send: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+        """`send`, for the job under way now alone: an order waits for its turn's end, and the next job may have begun."""
+        job = self.worker.task_id
+
+        async def checked() -> None:
+            if self.worker.task_id != job:
+                raise RefusedError("that job had just ended, and another is under way now")
+            await send()
+
+        return checked
 
     def _with_links(self, heard: str, text: str, has: str = "") -> str:
         """`text` with every link the person gave that neither it nor the job (`has`) holds."""
@@ -316,7 +334,7 @@ class Desk:
         """Pause the job, or go on with it."""
         self._under_way(NO_JOB)
         self.bell.news.over("paused")  # the talker has their stop, or their answer to it
-        return await self._order(ctx, f"{what}_task", "", "", getattr(self.worker, what))
+        return await self._order(ctx, f"{what}_task", "", "", self._of_this_job(getattr(self.worker, what)))
 
     def only_said(self, ctx: CallContext) -> None:
         """The reply to this turn is the order's own line: no news was told in it, so what its
@@ -335,8 +353,9 @@ class Desk:
                 raise ToolError("No job waits after this one. Nothing was cancelled.")
             return await self._order(ctx, "drop_next", "", "", lambda: self.jobs.drop_next(waits))
         self._under_way(NO_JOB)
-        stop = self.worker.stop if which == "current" else self.jobs.stop_both
-        return await self._order(ctx, "stop_task", "", "", stop)
+        if which == "both":
+            return await self._order(ctx, "stop_task", "", "", self.jobs.stop_both)
+        return await self._order(ctx, "stop_task", "", "", self._of_this_job(self.worker.stop))
 
     def step_to_approve(self) -> Open:
         """The step a spoken yes may approve: the one that waits, unless it spends money."""
